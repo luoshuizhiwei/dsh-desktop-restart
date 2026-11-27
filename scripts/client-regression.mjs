@@ -3440,6 +3440,44 @@ if (!process.env.DSHDR_FIRSTOPEN_CASE || process.env.DSHDR_FIRSTOPEN_CASE === 'G
   passed++;console.log(`ok ${passed} - G5 late menu arrival caught within the window`)
 }
 
+// H7（2026-11-27 真机验收）：折叠态摘要不能写「还没有记录」——历史有 10 条时
+// 那是假话（面板那一行就显示着中位）。折叠态不发 /api/history 明细，但必须用
+// /status 里同一份摘要把数字填上；展开后才发明细请求。
+if (!process.env.DSHDR_HISTORY_CASE || process.env.DSHDR_HISTORY_CASE === 'H7') {
+  const urls = []
+  const harness = makeHarness(async (url) => {
+    urls.push(url)
+    if (/\/api\/history/u.test(url)) {
+      return reply(200, {
+        ok: true,
+        count: 1,
+        stats: { n: 1, medianMs: 30200, avgMs: 30200, minMs: 30200, maxMs: 30200 },
+        items: [{ at: '2026-11-27T01:31:35.000Z', result: 'ok', reason: null, totalMs: 39200, readyWaitMs: 30200 }],
+      })
+    }
+    return reply(200, statusBody('off', { historyStats: { n: 10, medianMs: 22400, avgMs: 25000, minMs: 19600, maxMs: 34300 } }))
+  })
+  const section = harness.render(harness.settingsComponent).tree
+  const row = walk(section, node => node.type?.name === 'RestartHistory')
+  assert.ok(row, 'H7: the plugin settings must expose the restart-history fold')
+  const mounted = harness.render(row.type)
+  await flush()
+  let tree = harness.render(row.type, mounted.hook).tree
+  assert.match(textContent(tree), /median 22\.4s/u, 'H7: the collapsed summary must show the /status median, not an empty-history claim')
+  assert.doesNotMatch(textContent(tree), /No records yet/u, 'H7: records exist, so the collapsed row must not claim there are none')
+  assert.ok(!urls.some((url) => /\/api\/history/u.test(url)), 'H7: a collapsed fold must not request the detail list')
+  const control = walk(tree, node => (node.type === 'input' && node.props.type === 'checkbox') || /Switch/u.test(String(node.type?.name ?? '')))
+  assert.ok(control, 'H7: the fold needs a control to expand it')
+  if (control.type === 'input') control.props.onChange({ target: { checked: true } })
+  else control.props.onChange(true)
+  await flush()
+  tree = harness.render(row.type, mounted.hook).tree
+  assert.match(textContent(tree), /Plugin-initiated restarts only/u, 'H7: expanding must reveal the detail body')
+  assert.ok(urls.some((url) => /\/api\/history/u.test(url)), 'H7: the detail list is requested only after expanding')
+  harness.unmount(mounted.hook)
+  passed++;console.log(`ok ${passed} - H7 collapsed restart-history summary comes from /status instead of claiming "no records"`)
+}
+
 const {menuFirstOpen2Checks}=await import('./menu-firstopen2-regression.mjs')
 passed+=menuFirstOpen2Checks
 const {hoverChecks}=await import('./hover-flicker-regression.mjs')
