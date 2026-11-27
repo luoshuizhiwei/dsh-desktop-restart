@@ -17,7 +17,7 @@ function makeProcess(pid, parentPid, path, createdAt, commandLine = 'app.exe') {
   return { pid, parentPid, path, createdAt: new Date(createdAt).toISOString(), commandLine }
 }
 
-function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null }) {
+function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null, stopOnly = false }) {
   let clock = Date.now()
   const main = makeProcess(100, 1, targetExe, clock - 20_000, '"C:\\DSH\\app.exe" --user-data-dir=C:\\profile-A')
   const host = makeProcess(101, 100, targetExe, clock - 15_000, '"C:\\DSH\\app.exe" --expose-internals')
@@ -259,6 +259,8 @@ const taskkillCalls = []
     portRelistenTimeoutMs: 3,
     alertOnFailure: notifications,
     profileId: 'engine-fixture',
+    // 2026-11-27：定时关闭只结束进程、不拉起。
+    stopOnly,
   }
   if (authCookieFailure) {
     operationFiles.set('C:\\profile-A\\Network\\Cookies','fixture')
@@ -356,6 +358,20 @@ assert.equal(proxyUnknown.launchEnvs[0].HTTP_PROXY, 'http://127.0.0.1:7890', 'pr
 assert.ok(!proxyUnknown.notes.some(l => l.includes('system proxy')), 'proxy unknown: no claim is made')
 
 console.log('PASS PROXY: off clears inherited values; on follows the system setting; unreadable leaves them alone')
+
+// ── 2026-11-27：定时关闭（stopOnly）—— 关键安全性：绝不能顺手拉起新实例 ──
+{
+  const shutdownRun = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, stopOnly: true,
+  })
+  assert.equal(shutdownRun.launchCalls.length, 0, 'scheduled shutdown must not spawn a replacement instance')
+  assert.ok(shutdownRun.killed.includes(100), 'the verified main process is still stopped')
+  const record = shutdownRun.operation
+  assert.equal(record.result, 'ok', 'a completed shutdown is recorded as ok, not failed')
+  assert.equal(record.reason, 'stopped-by-schedule', 'the reason code distinguishes shutdown from restart')
+  assert.equal(record.readyPort, null, 'no port is claimed for a process that was never started')
+  console.log('PASS SHUTDOWN: stopOnly stops the app without ever spawning a replacement')
+}
 
 const newHostReady = await runHelperScenario({ foreignPath: targetExe, foreignListener: false, startNewHost: true })
 assert(newHostReady.notes.some((line) => line.includes('acknowledged recovery on port 19001')), 'nonce-bound host and client acknowledge the verified transport')

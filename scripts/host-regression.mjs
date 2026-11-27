@@ -1699,6 +1699,50 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   results.push({case:'2026-11-24: orphaned resume-*.json files from the removed auto-resume feature are cleaned',passed:true})
 }
 {
+  // 2026-11-27：定时重启 / 定时关闭的规则判定（纯函数）。
+  // 这些用例钉住的是**安全性质**：不循环、不补触发、关闭优先。
+  const host=await boot({restartId:null})
+  const {scheduleDecision, localTimeOf}=host.module.namespace.__test
+  const cfg=(o)=>Object.assign({restartHours:0,restartAt:'',shutdownAt:''},o)
+  const HOUR=3600*1000
+  const base=new Date(2026,10,27,4,0,0,0).getTime()   // 2026-11-27 04:00 本地
+
+  // ① 保险一：刚启动 10 分钟内一律不动（这是「重启→立刻再触发」死循环的第一道闸）
+  assert.equal(scheduleDecision(cfg({restartHours:1}),{nowMs:base,startedAtMs:base-5*60*1000,lastAutoRestartMs:0,fired:new Set()}).action,null,'within 10min of boot: nothing fires')
+
+  // ② 每隔 N 小时：够钟才触发；不够钟不触发
+  assert.equal(scheduleDecision(cfg({restartHours:8}),{nowMs:base,startedAtMs:base-7*HOUR,lastAutoRestartMs:0,fired:new Set()}).action,null,'7h uptime with 8h rule: not yet')
+  assert.equal(scheduleDecision(cfg({restartHours:8}),{nowMs:base,startedAtMs:base-9*HOUR,lastAutoRestartMs:0,fired:new Set()}).action,'restart','9h uptime with 8h rule: due')
+
+  // ③ 保险二：两次自动重启至少隔 4 小时（防「刚重启完又立刻重启」）
+  assert.equal(scheduleDecision(cfg({restartHours:8}),{nowMs:base,startedAtMs:base-9*HOUR,lastAutoRestartMs:base-1*HOUR,fired:new Set()}).action,null,'an auto restart 1h ago blocks the next one')
+
+  // ④ 每天固定时间：到点触发
+  const due=scheduleDecision(cfg({restartAt:'04:00'}),{nowMs:base+30*1000,startedAtMs:base-3*HOUR,lastAutoRestartMs:0,fired:new Set()})
+  assert.equal(due.action,'restart','daily 04:00 fires at 04:00:30')
+  assert.equal(due.key,'2026-11-27 04:00','the fired key is date+time')
+
+  // ⑤ 错过不补：启动前就过点 → 今天不触发
+  assert.equal(scheduleDecision(cfg({restartAt:'04:00'}),{nowMs:base+60*60*1000,startedAtMs:base+30*60*1000,lastAutoRestartMs:0,fired:new Set()}).action,null,'a time that passed before boot is not caught up')
+  // ⑥ 错过不补：睡醒时早已过点（超过触发窗口）→ 不触发，并记住已过
+  const fired=new Set()
+  assert.equal(scheduleDecision(cfg({restartAt:'04:00'}),{nowMs:base+10*60*1000,startedAtMs:base-3*HOUR,lastAutoRestartMs:0,fired}).action,null,'waking up 10min late skips instead of firing')
+  assert.ok(fired.has('2026-11-27 04:00'),'the missed slot is marked so it will not fire later today')
+
+  // ⑦ 关闭优先：同一分钟两个规则都到，关闭赢
+  const both=scheduleDecision(cfg({restartAt:'04:00',shutdownAt:'04:00'}),{nowMs:base+30*1000,startedAtMs:base-3*HOUR,lastAutoRestartMs:0,fired:new Set()})
+  assert.equal(both.action,'shutdown','shutdown wins when both are due in the same minute')
+
+  // ⑧ 空配置：什么都不做
+  assert.equal(scheduleDecision(cfg({}),{nowMs:base+30*1000,startedAtMs:base-3*HOUR,lastAutoRestartMs:0,fired:new Set()}).action,null,'no schedule configured: nothing fires')
+
+  // ⑨ 非法时间不炸
+  assert.equal(localTimeOf('2026-11-27','25:00'),null,'invalid hour yields null')
+  assert.equal(localTimeOf('2026-11-27','4:00'),null,'single-digit hour is rejected')
+  for(const dispose of host.disposers)dispose()
+  results.push({case:'2026-11-27: schedule rules never loop, never catch up a missed slot, and let shutdown win ties',passed:true})
+}
+{
   const host=await boot({restartId:null})
   const status=(await host.request('/dsh-desktop-restart/api/status','GET','/dsh-desktop-restart/api/status')).body
   assert.equal(status.requestExpiry,true);assert.ok(Number.isFinite(status.serverNow))

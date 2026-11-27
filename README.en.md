@@ -198,6 +198,27 @@ tell which copy another instance is still using. It reports how many candidates 
 roughly how much space they take; deleting is your call (enabled separately, with a second
 confirmation).
 
+### Scheduled restart and scheduled shutdown
+
+Restarting after a long session clears accumulated memory and context; at the end of
+the day you may want it to close itself. Both are opt-in and off by default.
+
+- **Scheduled restart**: every N hours, or daily at a fixed time — both can be on.
+  When work is running it waits for idle (up to 30 minutes) and skips that round.
+- **Scheduled shutdown**: daily at a fixed time only. If work is running it skips
+  immediately. It will not reopen by itself — you open the app next day, and it
+  closes itself again.
+
+Three guards stop a restart loop: nothing fires within 10 minutes of boot, two
+automatic restarts are at least 4 hours apart, and two within one hour switch the
+schedule off with a diagnostic explaining why.
+
+### Restart history
+
+The panel shows a "last 10 runs average" column; settings has the detail list with
+time, total, ready-wait and result per run. It records **plugin-initiated** restarts
+only — a manual quit and reopen is not logged, which is why it is labelled that way.
+
 ### Hide "Feedback" in the account menu
 
 "Feedback" sits right under "Settings" in the account menu and opens an external page — easy
