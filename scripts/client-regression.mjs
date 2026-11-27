@@ -1220,7 +1220,7 @@ if (!process.env.DSHDR_SKIP_R6 && (!process.env.DSHDR_ENTRY_CASE || process.env.
   await flush()
   assert.equal(posts.length,0,'R6: the first click goes straight to warn with no request')
   tree=h.render(h.panelComponent,mount.hook).tree
-  assert.match(textContent(buttons(tree).find(b=>b.props['data-variant']==='primary')),/restart anyway|仍要重启/ui,'R6: 第一击后按钮为「仍要重启？」')
+  assert.match(textContent(buttons(tree).find(b=>b.props['data-variant']==='primary')),/anyway|仍要/ui,'R6: 第一击后按钮为「仍要？」')
   // warn 态武装（900ms 冷却）：烧掉 timer。
   const armDelay=h.timerDelays().find(ms=>ms===900)
   if(armDelay!==undefined) h.fireTimer(900)
@@ -1881,7 +1881,7 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N2') {
   await flush()
   assert.equal(posts.length, 0, 'N2: 第一击不发任何请求（直接进 warn，不撞宿主 409）')
   tree = h.render(h.panelComponent, mount.hook).tree
-  assert.match(textContent(primary()), /restart anyway|仍要重启/ui, 'N2: 第一击后按钮显示「仍要重启？」')
+  assert.match(textContent(primary()), /anyway|仍要/ui, 'N2: 第一击后按钮显示「仍要？」')
   h.unmount(mount.hook)
   passed++;console.log(`ok ${passed} - N2 the first click goes straight to warn without a request`)
 }
@@ -1994,7 +1994,7 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N7') {
   const btn = buttons(tree).find(b => b.props['data-variant'] === 'primary')
   const cls = String(btn.props.className ?? '')
   assert.ok(cls.includes('dshdr-danger'), `N7: warn 态主按钮必须带 danger 色（got "${cls}"）`)
-  assert.match(textContent(btn), /restart anyway|仍要重启/ui, 'N7: warn 态按钮文字为「仍要重启？」')
+  assert.match(textContent(btn), /anyway|仍要/ui, 'N7: warn 态按钮文字为「仍要？」')
   h.unmount(mount.hook)
   passed++;console.log(`ok ${passed} - N7 the warn-state main button turns danger red`)
 }
@@ -2020,14 +2020,14 @@ if (!process.env.DSHDR_EXPIRE_CASE || process.env.DSHDR_EXPIRE_CASE === 'E1') {
   await flush()
   if (h.timerDelays().includes(900)) h.fireTimer(900)
   tree = h.render(h.panelComponent, mount.hook).tree
-  assert.match(textContent(primary()), /restart anyway|仍要重启/ui, 'E1: 首击进入 warn')
+  assert.match(textContent(primary()), /anyway|仍要/ui, 'E1: 首击进入 warn')
   assert.ok(String(primary().props.className).includes('dshdr-danger'), 'E1: warn 态红色')
   // 快进 15 秒：推进假时钟 + 烧掉过期定时器。
   clock.now += 15_000
   h.fireTimer(15000)
   await flush()
   tree = h.render(h.panelComponent, mount.hook).tree
-  assert.doesNotMatch(textContent(primary()), /restart anyway|仍要重启/ui, 'E1: 过期后不再显示确认词')
+  assert.doesNotMatch(textContent(primary()), /anyway|仍要/ui, 'E1: 过期后不再显示确认词')
   assert.ok(!String(primary().props.className).includes('dshdr-danger'), 'E1: 过期后去掉红色')
   h.unmount(mount.hook)
   passed++;console.log(`ok ${passed} - E1 warn expires back to idle after 15s (fake clock)`)
@@ -2052,13 +2052,13 @@ if (!process.env.DSHDR_EXPIRE_CASE || process.env.DSHDR_EXPIRE_CASE === 'E2') {
   h.fireTimer(15000)
   await flush()
   tree = h.render(h.panelComponent, mount.hook).tree
-  assert.doesNotMatch(textContent(primary()), /restart anyway|仍要重启/ui, 'E2: 已过期回 idle')
+  assert.doesNotMatch(textContent(primary()), /anyway|仍要/ui, 'E2: 已过期回 idle')
   // 过期后的「第一击」：重新进 warn。
   primary().props.onClick()
   await flush()
   if (h.timerDelays().includes(900)) h.fireTimer(900)
   tree = h.render(h.panelComponent, mount.hook).tree
-  assert.match(textContent(primary()), /restart anyway|仍要重启/ui, 'E2: 过期后首击重新进入 warn')
+  assert.match(textContent(primary()), /anyway|仍要/ui, 'E2: 过期后首击重新进入 warn')
   assert.ok(String(primary().props.className).includes('dshdr-danger'), 'E2: 重新变红')
   assert.equal(posts.length, 0, 'E2: 重新进入 warn 不发请求')
   h.unmount(mount.hook)
@@ -2159,7 +2159,7 @@ if (!process.env.DSHDR_EXPIRE_CASE || process.env.DSHDR_EXPIRE_CASE === 'E6') {
   harness.fireTimer(15000)
   await flush()
   tree = harness.render(harness.panelComponent, mount.hook).tree
-  assert.doesNotMatch(textContent(primary()), /restart anyway|仍要重启/ui, 'E6: 默认 15 秒后过期回 idle')
+  assert.doesNotMatch(textContent(primary()), /anyway|仍要/ui, 'E6: 默认 15 秒后过期回 idle')
   harness.unmount(mount.hook)
   passed++;console.log(`ok ${passed} - E6 old host disables saving and falls back to the 15s default`)
 }
@@ -2265,7 +2265,8 @@ for (const elapsed of [5100, 1000]) {
   assert.match(dom.injected()[0].style.color, /error-primary/u)
   assert.equal(dom.injected()[0].disabled, true, 'warn cooldown is shared')
   h.fireTimer(900)
-  assert.match(dom.injected()[0].textContent, /restart anyway/ui)
+  // 2026-11-27：主按钮固定 100px，warn 态文案缩短成「仍要？」（英文 Anyway?）。
+  assert.match(dom.injected()[0].textContent, /anyway/ui)
   assert.equal(dom.injected()[0].disabled, false)
   const observed = dom.observations()
   assert.ok(observed.some(item => item.target === dom.document.body && item.options.childList && !item.options.subtree))
@@ -2310,10 +2311,10 @@ for (const elapsed of [5100, 1000]) {
   await flush()
   const mainOf = () => buttons(h.render(h.panelComponent, panel.hook).tree).find((b) => b.props["data-variant"] === "primary")
   const headerText = () => textContent(h.render(h.headerComponent, header.hook).tree)
-  assert.doesNotMatch(headerText(), /Restart now\?/u, "the header starts without an armed confirmation")
+  assert.doesNotMatch(headerText(), /Confirm\?|确认？/u, "the header starts without an armed confirmation")
   mainOf().props.onClick()
   await flush()
-  assert.match(headerText(), /Restart now\?/u, "arming in the panel shows up in the header (shared confirmation)")
+  assert.match(headerText(), /Confirm\?/u, "arming in the panel shows up in the header (shared confirmation)")
   h.unmount(panel.hook); h.unmount(header.hook); h.dispose()
 }
 passed += 1
@@ -2985,7 +2986,7 @@ for(const supported of [true,false]) {
   headerMainTrigger(h.render(h.headerComponent,mount.hook).tree).props.onClick()
   h.fireTimer(900)
   const button=headerMainTrigger(h.render(h.headerComponent,mount.hook).tree)
-  assert.match(textContent(headerStateNodes(button)[0]),/Restart anyway|仍要重启/u)
+  assert.match(textContent(headerStateNodes(button)[0]),/Anyway|仍要/u)
   assert.doesNotMatch(textContent(headerStateNodes(button)[0]),/Work in progress|有任务在跑/u)
   assert.ok(button.props['aria-describedby'],'guard details remain available to screen readers')
   h.unmount(mount.hook);h.dispose();passed++;console.log(`ok ${passed} - warning header keeps a short action and accessible details`)
@@ -3033,7 +3034,7 @@ for(const triggerConnected of [true,false]) {
   assert.equal(button.props.disabled,false)
   button.props.onClick()
   tree=h.render(component,mounted.hook).tree
-  assert.match(textContent(tree),/Restart now\?|确认/u)
+  assert.match(textContent(tree),/Confirm\?|确认？/u)
   assert.equal(writes,0,'first click only arms confirmation')
   h.unmount(mounted.hook);h.dispose()
   passed++;console.log(`ok ${passed} - settings title restart uses shared two-click confirmation without submitting on first click`)
@@ -3557,19 +3558,6 @@ if (!process.env.DSHDR_SCHEDGRID_CASE || process.env.DSHDR_SCHEDGRID_CASE === 'H
   passed++;console.log(`ok ${passed} - H9 schedule rows keep the unit label on one line (content-sized control column)`)
 }
 
-// H10（2026-11-27 第二轮真机反馈）：主按钮 148 → 124 还是偏宽，要求「贴合」。
-// 去掉最小宽度，按钮跟着文案走；同时明细列表限高滚动，别把设置页撑长。
-if (!process.env.DSHDR_BTNHUG_CASE || process.env.DSHDR_BTNHUG_CASE === 'H10') {
-  const harness = makeHarness(async () => reply(200, statusBody('off')))
-  const css = harness.cssText()
-  assert.ok(css.includes('.dshdr-main-btn{justify-content:center}'), 'H10: the primary button must size to its label')
-  assert.ok(!/min-width:1[24][48]px/u.test(css), 'H10: no fixed minimum width on the primary button')
-  assert.ok(/\.dshdr-history-list\{[^}]*max-height:176px/u.test(css), 'H10: the history list must cap its height instead of stretching the settings page')
-  assert.ok(/\.dshdr-history-list\{[^}]*overflow-y:auto/u.test(css), 'H10: the capped history list must scroll')
-  harness.dispose()
-  passed++;console.log(`ok ${passed} - H10 primary button hugs its label and the history list is height-capped`)
-}
-
 // H12（2026-11-27 第三轮真机反馈）：定时那两行原来用 input[type=time]，点右边那个
 // 小时钟会弹出 Chromium 自己的滚轮（黑底两列数字、溢出模态）。改成两个原生 select，
 // 并且**允许保存空值** —— 原来「空值就禁用保存」，等于设过之后再也关不掉。
@@ -3580,7 +3568,7 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
       posts.push(url)
       return reply(200, { ok: true })
     }
-    return reply(200, statusBody('off', { schedule: { restartHours: 0, restartAt: '18:22', shutdownAt: '' } }))
+    return reply(200, statusBody('off', { schedule: { restartHours: 0, restartAt: '18:22', shutdownAt: '', force: false } }))
   })
   const section = harness.render(harness.settingsComponent).tree
   const row = walk(section, node => node.type?.name === 'ScheduleRows')
@@ -3590,7 +3578,7 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   let tree = harness.render(row.type, mounted.hook).tree
   assert.equal(walk(tree, node => node.type === 'input' && node.props.type === 'time'), null,
     'H12: no input[type=time] — its native wheel overflows the modal')
-  // TimeField 是子组件：夹具的 render() 不展开子组件，先按名找到再各自渲染。
+
   const fields = []
   const collectFields = (node) => {
     if (node === null || node === undefined || typeof node !== 'object') return
@@ -3616,7 +3604,6 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   }
   assert.equal(selects, 4, 'H12: two time rows, four selects in total')
 
-  // 清空时也能保存（改成「关闭」），保存按钮不再被空值禁用。
   const shutdownRow = walk(tree, node => String(node.props.className ?? '').includes('dshdr-restart-setting')
     && textContent(node).includes('Scheduled shutdown: daily at'))
   assert.ok(shutdownRow, 'H12: the shutdown row must exist')
@@ -3629,6 +3616,48 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
 
   harness.unmount(mounted.hook)
   passed++;console.log(`ok ${passed} - H12 schedule times use native selects and an empty value can be saved`)
+}
+
+// H13（2026-11-27 新需求）：定时任务不再「一有活就跳过」。默认到点先等空闲，
+// 等不到才跳过；要「有任务也照做」必须显式打开「允许强制执行」。
+if (!process.env.DSHDR_SCHEDFORCE_CASE || process.env.DSHDR_SCHEDFORCE_CASE === 'H13') {
+  const posts = []
+  const harness = makeHarness(async (url, options) => {
+    if (options.method === 'POST') {
+      posts.push(url)
+      return reply(200, { ok: true })
+    }
+    return reply(200, statusBody('off', { schedule: { restartHours: 0, restartAt: '', shutdownAt: '', force: false } }))
+  })
+  const section = harness.render(harness.settingsComponent).tree
+  const row = walk(section, node => node.type?.name === 'ScheduleRows')
+  const mounted = harness.render(row.type)
+  await flush()
+  const tree = harness.render(row.type, mounted.hook).tree
+  assert.match(textContent(tree), /Allow forcing through running work/u, 'H13: the schedule rows need an explicit forcing switch')
+  const control = walk(tree, node => (node.type === 'input' && node.props.type === 'checkbox')
+    || (/Switch/u.test(String(node.type?.name ?? '')) && node.props.checked === false))
+  assert.ok(control, 'H13: the forcing switch must default to off')
+  if (control.type === 'input') control.props.onChange({ target: { checked: true } })
+  else control.props.onChange(true)
+  await flush()
+  assert.ok(posts.some((url) => /schedForce=1/u.test(url)), 'H13: turning the switch on must persist schedForce=1')
+  harness.unmount(mounted.hook)
+  passed++;console.log(`ok ${passed} - H13 schedule forcing is an explicit opt-in switch (default off)`)
+}
+
+// H10（2026-11-27 第三轮定稿，方案 C）：主按钮固定 100px、两态同宽 ——
+// 点一下不会把旁边的按钮推走；内边距收到 10，确认/warn 文案缩短到三个字以内。
+// 历史明细列表限高滚动。
+if (!process.env.DSHDR_BTNHUG_CASE || process.env.DSHDR_BTNHUG_CASE === 'H10') {
+  const harness = makeHarness(async () => reply(200, statusBody('off')))
+  const css = harness.cssText()
+  assert.ok(/\.dshdr-main-btn\{[^}]*width:100px/u.test(css), 'H10: the primary button is a fixed 100px in every phase')
+  assert.ok(!/min-width:1[24][48]px/u.test(css), 'H10: the old 124/148px minimum widths are gone')
+  assert.ok(/\.dshdr-history-list\{[^}]*max-height:176px/u.test(css), 'H10: the history list must cap its height instead of stretching the settings page')
+  assert.ok(/\.dshdr-history-list\{[^}]*overflow-y:auto/u.test(css), 'H10: the capped history list must scroll')
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H10 primary button is a fixed 100px and the history list is height-capped`)
 }
 
 const {menuFirstOpen2Checks}=await import('./menu-firstopen2-regression.mjs')

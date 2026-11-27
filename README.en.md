@@ -204,10 +204,14 @@ Restarting after a long session clears accumulated memory and context; at the en
 the day you may want it to close itself. Both are opt-in and off by default.
 
 - **Scheduled restart**: every N hours, or daily at a fixed time — both can be on.
-  When work is running it waits for idle (up to 30 minutes) and skips that round.
-- **Scheduled shutdown**: daily at a fixed time only. If work is running it skips
-  immediately. It will not reopen by itself — you open the app next day, and it
-  closes itself again.
+  When work is running it waits for idle (up to 30 minutes), and only skips that
+  round if it never gets idle.
+- **Scheduled shutdown**: daily at a fixed time only. It waits for idle the same way
+  (up to 30 minutes) instead of giving up the moment work is running. It will not
+  reopen by itself — you open the app next day, and it closes itself again.
+- **Allow forcing through running work** (off by default): the waiting above is what
+  happens when the time comes while work is running. Turn this on and it fires on time
+  regardless, interrupting whatever is being generated — for restarts and shutdowns alike.
 
 Three guards stop a restart loop: nothing fires within 10 minutes of boot, two
 automatic restarts are at least 4 hours apart, and two within one hour switch the

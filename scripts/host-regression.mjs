@@ -1743,6 +1743,33 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   results.push({case:'2026-11-27: schedule rules never loop, never catch up a missed slot, and let shutdown win ties',passed:true})
 }
 {
+  // 2026-11-27（新需求）：定时关闭不再「一有活就跳过」。这条闸门是纯函数，
+  // 真机上要等 30 分钟才看得到结果，所以在这里把矩阵钉死。
+  const host=await boot({restartId:null})
+  const {shutdownGate, scheduleConfigOf, WAIT_MAX_MS: waitMax}=host.module.namespace.__test
+  const idle={active:false,tasks:{known:true}};
+  const busy={active:true,tasks:{known:true}};
+  const unknown={active:false,tasks:{known:false}};
+  const now=Date.now()
+
+  assert.equal(shutdownGate(idle,null,now,false),'run','idle: close right away')
+  assert.equal(shutdownGate(busy,null,now,false),'wait','busy, no forcing: wait for idle instead of skipping')
+  assert.equal(shutdownGate(unknown,null,now,false),'wait','unverifiable counts as busy: wait')
+  assert.equal(shutdownGate(busy,null,now,true),'run','forcing on: close even with work running')
+  assert.equal(shutdownGate(busy,now-60*1000,now,false),'wait','still inside the 30min window: keep waiting')
+  assert.equal(shutdownGate(busy,now-waitMax-1000,now,false),'skip','once the window is used up: give up this round')
+  assert.equal(shutdownGate(idle,now-waitMax-1000,now,false),'run','it went idle before the deadline: still close')
+  assert.equal(shutdownGate(busy,now-waitMax-1000,now,true),'run','forcing wins over the expired window')
+
+  // 设置解析：默认关，只有显式 true 才算开。
+  assert.equal(scheduleConfigOf({}).force,false,'forcing defaults to off')
+  assert.equal(scheduleConfigOf({schedForce:true}).force,true,'schedForce:true enables forcing')
+  assert.equal(scheduleConfigOf({schedForce:'1'}).force,false,'a string is not a boolean setting')
+
+  for(const dispose of host.disposers)dispose()
+  results.push({case:'2026-11-27: scheduled shutdown waits for idle by default and only forces when explicitly enabled',passed:true})
+}
+{
   const host=await boot({restartId:null})
   const status=(await host.request('/dsh-desktop-restart/api/status','GET','/dsh-desktop-restart/api/status')).body
   assert.equal(status.requestExpiry,true);assert.ok(Number.isFinite(status.serverNow))

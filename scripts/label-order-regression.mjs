@@ -44,7 +44,7 @@ function footButton(tree) {
 
   // 先确认基线：终态 ok、未点击时，按钮应显示常态词「重启」。
   assert.match(textContent(tree), /重启/u, 'A: 基线应显示常态词');
-  assert.doesNotMatch(textContent(tree), /确认重启|仍要重启/u, 'A: 基线不得显示确认态文案');
+  assert.doesNotMatch(textContent(tree), /确认\?|确认？|仍要/u, 'A: 基线不得显示确认态文案');
 
   const button = footButton(tree);
   assert.ok(button !== null, 'A: 侧栏底部按钮应存在');
@@ -53,11 +53,11 @@ function footButton(tree) {
 
   tree = h.render(h.sidebarComponent, instance.hook).tree;
   const text = textContent(tree);
-  assert.match(text, /确认重启/u, 'A: 首击后必须显示「确认重启？」（issue #6 的原始缺陷是这里仍是「重启」）');
+  assert.match(text, /确认/u, 'A: 首击后必须显示确认态文案（issue #6 的原始缺陷是这里仍是「重启」）');
   assert.doesNotMatch(text, /仍要重启/u, 'A: 无任务在跑时不应进入「仍要重启」');
   h.dispose();
   passed += 1;
-  console.log(`ok ${passed} - A 终态 ok 之后首击显示「确认重启？」`);
+  console.log(`ok ${passed} - A 终态 ok 之后首击显示确认态文案（「确认？」）`);
 }
 
 // ── B. 反向约束：done 相位不得盖掉失败的终态结论 ───────────────────────
