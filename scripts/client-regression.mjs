@@ -3457,25 +3457,112 @@ if (!process.env.DSHDR_HISTORY_CASE || process.env.DSHDR_HISTORY_CASE === 'H7') 
     }
     return reply(200, statusBody('off', { historyStats: { n: 10, medianMs: 22400, avgMs: 25000, minMs: 19600, maxMs: 34300 } }))
   })
-  const section = harness.render(harness.settingsComponent).tree
-  const row = walk(section, node => node.type?.name === 'RestartHistory')
-  assert.ok(row, 'H7: the plugin settings must expose the restart-history fold')
-  const mounted = harness.render(row.type)
+  // 组件类型必须来自**同一个** harness —— 每个 harness 有自己的一套 React 最小实现，
+  // 拿 A 的类型去 B 里渲染，hook 游标是 undefined。
+  const historyComponentOf = (h) => {
+    const tree = h.render(h.settingsComponent).tree
+    const node = walk(tree, (item) => item.type?.name === 'RestartHistory')
+    return node ? node.type : null
+  }
+  const rowType = historyComponentOf(harness)
+  assert.ok(rowType, 'H7: the plugin settings must expose the restart-history fold')
+
+  // 折叠态：用一个显式「上次收起」的偏好，验证摘要来自 /status 且不发明细请求。
+  const collapsed = makeHarness(async (url) => {
+    if (/\/api\/history/u.test(url)) { urls.push(url); return reply(200, { ok: true, count: 0, stats: null, items: [] }) }
+    return reply(200, statusBody('off', { historyStats: { n: 10, medianMs: 22400, avgMs: 25000, minMs: 19600, maxMs: 34300 } }))
+  }, {
+    storage: {
+      getItem: (key) => (key === 'dsh-desktop-restart.history-detail' ? '0' : null),
+      setItem() {},
+    },
+  })
+  const collapsedType = historyComponentOf(collapsed)
+  const closedMounted = collapsed.render(collapsedType)
   await flush()
-  let tree = harness.render(row.type, mounted.hook).tree
+  let tree = collapsed.render(collapsedType, closedMounted.hook).tree
   assert.match(textContent(tree), /median 22\.4s/u, 'H7: the collapsed summary must show the /status median, not an empty-history claim')
   assert.doesNotMatch(textContent(tree), /No records yet/u, 'H7: records exist, so the collapsed row must not claim there are none')
   assert.ok(!urls.some((url) => /\/api\/history/u.test(url)), 'H7: a collapsed fold must not request the detail list')
-  const control = walk(tree, node => (node.type === 'input' && node.props.type === 'checkbox') || /Switch/u.test(String(node.type?.name ?? '')))
-  assert.ok(control, 'H7: the fold needs a control to expand it')
-  if (control.type === 'input') control.props.onChange({ target: { checked: true } })
-  else control.props.onChange(true)
+
+  // 展开态：默认就是开着的（第二轮真机反馈：退出设置后必须还开着）。
+  const mounted = harness.render(rowType)
   await flush()
-  tree = harness.render(row.type, mounted.hook).tree
-  assert.match(textContent(tree), /Plugin-initiated restarts only/u, 'H7: expanding must reveal the detail body')
-  assert.ok(urls.some((url) => /\/api\/history/u.test(url)), 'H7: the detail list is requested only after expanding')
+  tree = harness.render(rowType, mounted.hook).tree
+  assert.match(textContent(tree), /Plugin-initiated restarts only/u, 'H7: the fold opens by default and reveals the detail body')
+  assert.ok(urls.some((url) => /\/api\/history/u.test(url)), 'H7: the detail list is requested once the fold is open')
+
+  // 收起一次必须写进本地偏好，否则「退出设置就又关了」会复发。
+  const writes = []
+  const remembering = makeHarness(async (url) => {
+    if (/\/api\/history/u.test(url)) return reply(200, { ok: true, count: 0, stats: null, items: [] })
+    return reply(200, statusBody('off', { historyStats: null }))
+  }, { storage: { getItem: () => null, setItem: (key, value) => writes.push([key, value]) } })
+  const remType = historyComponentOf(remembering)
+  const remMounted = remembering.render(remType)
+  await flush()
+  const remTree = remembering.render(remType, remMounted.hook).tree
+  const control = walk(remTree, node => (node.type === 'input' && node.props.type === 'checkbox') || /Switch/u.test(String(node.type?.name ?? '')))
+  assert.ok(control, 'H7: the fold needs a control to expand or collapse it')
+  if (control.type === 'input') control.props.onChange({ target: { checked: false } })
+  else control.props.onChange(false)
+  assert.deepEqual(writes.find(([key]) => key === 'dsh-desktop-restart.history-detail'), ['dsh-desktop-restart.history-detail', '0'], 'H7: collapsing must be remembered locally')
+
+  collapsed.unmount(closedMounted.hook)
   harness.unmount(mounted.hook)
-  passed++;console.log(`ok ${passed} - H7 collapsed restart-history summary comes from /status instead of claiming "no records"`)
+  remembering.unmount(remMounted.hook)
+  passed++;console.log(`ok ${passed} - H7 history fold: summary from /status, open by default, and the choice is remembered`)
+}
+
+// H8（2026-11-27 真机反馈）：面板一边写「任务检查：无任务在跑」，一边又警告
+// 「有任务在跑（1 项正在生成或运行工具）」。known 只表示「核得出来」，active
+// 才是「真的有任务」——三态必须分开，不能拿 known 冒充「没有任务」。
+if (!process.env.DSHDR_TASKROW_CASE || process.env.DSHDR_TASKROW_CASE === 'H8') {
+  const cases = [
+    { name: 'busy', tasks: { known: true, active: true, turns: 1, queued: 0, jobs: 0 }, expect: 'Tasks running' },
+    { name: 'idle', tasks: { known: true, active: false, turns: 0, queued: 0, jobs: 0 }, expect: 'None running' },
+    { name: 'unknown', tasks: { known: false, active: false, turns: 0, queued: 0, jobs: 0 }, expect: 'Not yet verified' },
+  ]
+  for (const c of cases) {
+    const harness = makeHarness(async () => reply(200, statusBody('off', {
+      guard: { active: c.tasks.active, tasks: c.tasks, installs: { active: false, running: false } },
+    })))
+    const instance = harness.render(harness.panelComponent)
+    await flush()
+    const tree = harness.render(harness.panelComponent, instance.hook).tree
+    const facts = walk(tree, (node) => node.props.className === 'dshdr-panel-facts')
+    assert.ok(facts, `H8 ${c.name}: the panel must keep the facts row`)
+    const firstValue = walk(facts, (node) => node.type === 'dd')
+    assert.ok(firstValue, `H8 ${c.name}: the task-check value must render`)
+    assert.equal(textContent(firstValue), c.expect, `H8 ${c.name}: task check must read "${c.expect}"`)
+    harness.unmount(instance.hook)
+  }
+  passed++;console.log(`ok ${passed} - H8 panel task check follows guard.tasks.active (busy / idle / unknown)`)
+}
+
+// H9（2026-11-27 真机反馈）：设置页「定时重启：每隔」那一行的「小时」被挤成两行
+// （第二列写死 88px，装不下 88 的输入框 + 6 间距 + 「小时」）。列宽改 max-content。
+// jsdom 没有排版，这里只能守结构：三行共用的模板必须给第二列自适应宽度。
+if (!process.env.DSHDR_SCHEDGRID_CASE || process.env.DSHDR_SCHEDGRID_CASE === 'H9') {
+  const harness = makeHarness(async () => reply(200, statusBody('off')))
+  const css = harness.cssText()
+  assert.ok(css.includes('.dshdr-restart-setting{display:grid;grid-template-columns:minmax(0,240px) max-content 1fr'), 'H9: the schedule grid must size its control column to content, not a fixed 88px')
+  assert.ok(!css.includes('grid-template-columns:minmax(0,240px) 88px'), 'H9: the fixed 88px column is what wrapped the unit label')
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H9 schedule rows keep the unit label on one line (content-sized control column)`)
+}
+
+// H10（2026-11-27 第二轮真机反馈）：主按钮 148 → 124 还是偏宽，要求「贴合」。
+// 去掉最小宽度，按钮跟着文案走；同时明细列表限高滚动，别把设置页撑长。
+if (!process.env.DSHDR_BTNHUG_CASE || process.env.DSHDR_BTNHUG_CASE === 'H10') {
+  const harness = makeHarness(async () => reply(200, statusBody('off')))
+  const css = harness.cssText()
+  assert.ok(css.includes('.dshdr-main-btn{justify-content:center}'), 'H10: the primary button must size to its label')
+  assert.ok(!/min-width:1[24][48]px/u.test(css), 'H10: no fixed minimum width on the primary button')
+  assert.ok(/\.dshdr-history-list\{[^}]*max-height:176px/u.test(css), 'H10: the history list must cap its height instead of stretching the settings page')
+  assert.ok(/\.dshdr-history-list\{[^}]*overflow-y:auto/u.test(css), 'H10: the capped history list must scroll')
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H10 primary button hugs its label and the history list is height-capped`)
 }
 
 const {menuFirstOpen2Checks}=await import('./menu-firstopen2-regression.mjs')
