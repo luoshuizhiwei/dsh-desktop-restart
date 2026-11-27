@@ -3570,6 +3570,67 @@ if (!process.env.DSHDR_BTNHUG_CASE || process.env.DSHDR_BTNHUG_CASE === 'H10') {
   passed++;console.log(`ok ${passed} - H10 primary button hugs its label and the history list is height-capped`)
 }
 
+// H12（2026-11-27 第三轮真机反馈）：定时那两行原来用 input[type=time]，点右边那个
+// 小时钟会弹出 Chromium 自己的滚轮（黑底两列数字、溢出模态）。改成两个原生 select，
+// 并且**允许保存空值** —— 原来「空值就禁用保存」，等于设过之后再也关不掉。
+if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H12') {
+  const posts = []
+  const harness = makeHarness(async (url, options) => {
+    if (options.method === 'POST') {
+      posts.push(url)
+      return reply(200, { ok: true })
+    }
+    return reply(200, statusBody('off', { schedule: { restartHours: 0, restartAt: '18:22', shutdownAt: '' } }))
+  })
+  const section = harness.render(harness.settingsComponent).tree
+  const row = walk(section, node => node.type?.name === 'ScheduleRows')
+  assert.ok(row, 'H12: the plugin settings must expose the schedule rows')
+  const mounted = harness.render(row.type)
+  await flush()
+  let tree = harness.render(row.type, mounted.hook).tree
+  assert.equal(walk(tree, node => node.type === 'input' && node.props.type === 'time'), null,
+    'H12: no input[type=time] — its native wheel overflows the modal')
+  // TimeField 是子组件：夹具的 render() 不展开子组件，先按名找到再各自渲染。
+  const fields = []
+  const collectFields = (node) => {
+    if (node === null || node === undefined || typeof node !== 'object') return
+    if (node.type?.name === 'TimeField') fields.push(node)
+    for (const child of (Array.isArray(node.children) ? node.children : [node.children])) collectFields(child)
+  }
+  collectFields(tree)
+  assert.equal(fields.length, 2, 'H12: two time rows must each use the TimeField control')
+  let selects = 0
+  for (const field of fields) {
+    const built = harness.render(() => field.type(field.props)).tree
+    const found = []
+    const collect = (node) => {
+      if (node === null || node === undefined || typeof node !== 'object') return
+      if (node.type === 'select') found.push(node)
+      for (const child of (Array.isArray(node.children) ? node.children : [node.children])) collect(child)
+    }
+    collect(built)
+    assert.equal(found.length, 2, 'H12: each time field is an hour select plus a minute select')
+    assert.ok(found.every((select) => /^\d{2}$/u.test(String(select.props.value)) || select.props.value === ''),
+      'H12: selects carry HH / MM values')
+    selects += found.length
+  }
+  assert.equal(selects, 4, 'H12: two time rows, four selects in total')
+
+  // 清空时也能保存（改成「关闭」），保存按钮不再被空值禁用。
+  const shutdownRow = walk(tree, node => String(node.props.className ?? '').includes('dshdr-restart-setting')
+    && textContent(node).includes('Scheduled shutdown: daily at'))
+  assert.ok(shutdownRow, 'H12: the shutdown row must exist')
+  const saveButton = buttons(shutdownRow)[0]
+  assert.ok(saveButton, 'H12: the shutdown row needs a save button')
+  assert.equal(saveButton.props.disabled, false, 'H12: an empty schedule must still be saveable (that is how you turn it off)')
+  saveButton.props.onClick()
+  await flush()
+  assert.ok(posts.some((url) => /schedShutdownAt=/u.test(url)), 'H12: saving an empty time must reach the host')
+
+  harness.unmount(mounted.hook)
+  passed++;console.log(`ok ${passed} - H12 schedule times use native selects and an empty value can be saved`)
+}
+
 const {menuFirstOpen2Checks}=await import('./menu-firstopen2-regression.mjs')
 passed+=menuFirstOpen2Checks
 const {hoverChecks}=await import('./hover-flicker-regression.mjs')
