@@ -3440,78 +3440,83 @@ if (!process.env.DSHDR_FIRSTOPEN_CASE || process.env.DSHDR_FIRSTOPEN_CASE === 'G
   passed++;console.log(`ok ${passed} - G5 late menu arrival caught within the window`)
 }
 
-// H7（2026-11-27 真机验收）：折叠态摘要不能写「还没有记录」——历史有 10 条时
-// 那是假话（面板那一行就显示着中位）。折叠态不发 /api/history 明细，但必须用
-// /status 里同一份摘要把数字填上；展开后才发明细请求。
+// H7（2026-11-27 第三轮）：设置页那一行只留摘要 + 「在面板显示」开关。
+// 摘要必须来自 /status（不能写「还没有记录」）；开关要写进本地偏好，
+// 否则「退出设置又关了」那种事会复发。
 if (!process.env.DSHDR_HISTORY_CASE || process.env.DSHDR_HISTORY_CASE === 'H7') {
-  const urls = []
-  const harness = makeHarness(async (url) => {
-    urls.push(url)
-    if (/\/api\/history/u.test(url)) {
-      return reply(200, {
-        ok: true,
-        count: 1,
-        stats: { n: 1, medianMs: 30200, avgMs: 30200, minMs: 30200, maxMs: 30200 },
-        items: [{ at: '2026-11-27T01:31:35.000Z', result: 'ok', reason: null, totalMs: 39200, readyWaitMs: 30200 }],
-      })
-    }
-    return reply(200, statusBody('off', { historyStats: { n: 10, medianMs: 22400, avgMs: 25000, minMs: 19600, maxMs: 34300 } }))
-  })
-  // 组件类型必须来自**同一个** harness —— 每个 harness 有自己的一套 React 最小实现，
-  // 拿 A 的类型去 B 里渲染，hook 游标是 undefined。
-  const historyComponentOf = (h) => {
-    const tree = h.render(h.settingsComponent).tree
-    const node = walk(tree, (item) => item.type?.name === 'RestartHistory')
-    return node ? node.type : null
-  }
-  const rowType = historyComponentOf(harness)
-  assert.ok(rowType, 'H7: the plugin settings must expose the restart-history fold')
-
-  // 折叠态：用一个显式「上次收起」的偏好，验证摘要来自 /status 且不发明细请求。
-  const collapsed = makeHarness(async (url) => {
-    if (/\/api\/history/u.test(url)) { urls.push(url); return reply(200, { ok: true, count: 0, stats: null, items: [] }) }
-    return reply(200, statusBody('off', { historyStats: { n: 10, medianMs: 22400, avgMs: 25000, minMs: 19600, maxMs: 34300 } }))
-  }, {
-    storage: {
-      getItem: (key) => (key === 'dsh-desktop-restart.history-detail' ? '0' : null),
-      setItem() {},
-    },
-  })
-  const collapsedType = historyComponentOf(collapsed)
-  const closedMounted = collapsed.render(collapsedType)
-  await flush()
-  let tree = collapsed.render(collapsedType, closedMounted.hook).tree
-  assert.match(textContent(tree), /median 22\.4s/u, 'H7: the collapsed summary must show the /status median, not an empty-history claim')
-  assert.doesNotMatch(textContent(tree), /No records yet/u, 'H7: records exist, so the collapsed row must not claim there are none')
-  assert.ok(!urls.some((url) => /\/api\/history/u.test(url)), 'H7: a collapsed fold must not request the detail list')
-
-  // 展开态：默认就是开着的（第二轮真机反馈：退出设置后必须还开着）。
-  const mounted = harness.render(rowType)
-  await flush()
-  tree = harness.render(rowType, mounted.hook).tree
-  assert.match(textContent(tree), /Plugin-initiated restarts only/u, 'H7: the fold opens by default and reveals the detail body')
-  assert.ok(urls.some((url) => /\/api\/history/u.test(url)), 'H7: the detail list is requested once the fold is open')
-
-  // 收起一次必须写进本地偏好，否则「退出设置就又关了」会复发。
   const writes = []
-  const remembering = makeHarness(async (url) => {
-    if (/\/api\/history/u.test(url)) return reply(200, { ok: true, count: 0, stats: null, items: [] })
-    return reply(200, statusBody('off', { historyStats: null }))
-  }, { storage: { getItem: () => null, setItem: (key, value) => writes.push([key, value]) } })
-  const remType = historyComponentOf(remembering)
-  const remMounted = remembering.render(remType)
+  const harness = makeHarness(async () => reply(200, statusBody('off', {
+    historyStats: { n: 10, medianMs: 22400, avgMs: 25000, minMs: 19600, maxMs: 34300 },
+    historyItems: [{ at: '2026-11-27T02:28:52.000Z', result: 'ok', reason: null, totalMs: 46800, readyWaitMs: 36700 }],
+  })), { storage: { getItem: () => null, setItem: (key, value) => writes.push([key, value]) } })
+  const section = harness.render(harness.settingsComponent).tree
+  const row = walk(section, node => node.type?.name === 'RestartHistory')
+  assert.ok(row, 'H7: the plugin settings must expose the restart-history row')
+  const mounted = harness.render(row.type)
   await flush()
-  const remTree = remembering.render(remType, remMounted.hook).tree
-  const control = walk(remTree, node => (node.type === 'input' && node.props.type === 'checkbox') || /Switch/u.test(String(node.type?.name ?? '')))
-  assert.ok(control, 'H7: the fold needs a control to expand or collapse it')
+  const tree = harness.render(row.type, mounted.hook).tree
+  assert.match(textContent(tree), /median 22\.4s/u, 'H7: the settings row must show the /status median')
+  assert.doesNotMatch(textContent(tree), /No records yet/u, 'H7: records exist, so the row must not claim there are none')
+  assert.doesNotMatch(textContent(tree), /Plugin-initiated restarts only/u, 'H7: the 10-row table must not live on the settings page any more')
+  const control = walk(tree, node => (node.type === 'input' && node.props.type === 'checkbox') || /Switch/u.test(String(node.type?.name ?? '')))
+  assert.ok(control, 'H7: the row needs a switch controlling the panel card')
   if (control.type === 'input') control.props.onChange({ target: { checked: false } })
   else control.props.onChange(false)
-  assert.deepEqual(writes.find(([key]) => key === 'dsh-desktop-restart.history-detail'), ['dsh-desktop-restart.history-detail', '0'], 'H7: collapsing must be remembered locally')
-
-  collapsed.unmount(closedMounted.hook)
+  assert.deepEqual(writes.find(([key]) => key === 'dsh-desktop-restart.history-panel'), ['dsh-desktop-restart.history-panel', '0'], 'H7: turning the panel card off must be remembered locally')
   harness.unmount(mounted.hook)
-  remembering.unmount(remMounted.hook)
-  passed++;console.log(`ok ${passed} - H7 history fold: summary from /status, open by default, and the choice is remembered`)
+  passed++;console.log(`ok ${passed} - H7 settings row keeps only the summary and remembers the panel-card switch`)
+}
+
+// H11（2026-11-27 第三轮）：明细搬进面板 —— 数据跟着 /status 那条唯一轮询走，
+// 面板绝不能再单发一条历史请求（那会多一条超时定时器，破坏轮询约束）。
+if (!process.env.DSHDR_HISTCARD_CASE || process.env.DSHDR_HISTCARD_CASE === 'H11') {
+  const items = [
+    { at: '2026-11-27T02:28:52.000Z', result: 'ok', reason: null, totalMs: 46800, readyWaitMs: 36700 },
+    { at: '2026-11-27T01:31:35.000Z', result: 'ok', reason: null, totalMs: 39200, readyWaitMs: 30200 },
+    { at: '2026-11-23T15:25:23.000Z', result: 'failed', reason: 'helper-exit', totalMs: 30500, readyWaitMs: 22400 },
+  ]
+  const stats = { n: 3, medianMs: 30200, avgMs: 29767, minMs: 22400, maxMs: 36700 }
+  const urls = []
+  const on = makeHarness(async (url) => {
+    urls.push(url)
+    return reply(200, statusBody('off', { historyStats: stats, historyItems: items }))
+  })
+  const instance = on.render(on.panelComponent)
+  await flush()
+  const tree = on.render(on.panelComponent, instance.hook).tree
+  // 夹具的 render() 不展开子组件，所以先按组件名找到它，再单独渲染。
+  const cardEl = walk(tree, node => node.type?.name === 'RestartHistoryCard')
+  assert.ok(cardEl, 'H11: the panel must mount the restart-history card')
+  assert.equal((cardEl.props.history?.items ?? []).length, 3, 'H11: the card reads its rows from the single /status poll')
+  const card = on.render(() => cardEl.type(cardEl.props)).tree
+  assert.ok(card, 'H11: the panel must show a restart-history card')
+  assert.match(textContent(card), /median 30\.2s/u, 'H11: the card headline is the median')
+  assert.match(textContent(card), /This run 36\.7s/u, 'H11: the card compares this run with the median')
+  const list = walk(card, node => node.props.className === 'dshdr-history-list')
+  assert.ok(list, 'H11: the card needs a list container')
+  const collectRows = (node, out = []) => {
+    if (node === null || node === undefined || typeof node !== 'object') return out
+    const cls = String(node.props?.className ?? '')
+    if (cls.includes('dshdr-history-row') && !cls.includes('dshdr-history-head')) out.push(node)
+    for (const child of (Array.isArray(node.children) ? node.children : [node.children])) collectRows(child, out)
+    return out
+  }
+  const dataRows = collectRows(list)
+  assert.equal(dataRows.length, 3, 'H11: one row per recorded restart')
+  assert.ok(!urls.some((url) => /\/api\/history/u.test(url)), 'H11: the panel must not fetch history separately')
+  on.unmount(instance.hook)
+
+  // 关掉开关 → 卡片不渲染，但记录本身照旧在 /status 里。
+  const off = makeHarness(async () => reply(200, statusBody('off', { historyStats: stats, historyItems: items })), {
+    storage: { getItem: (key) => (key === 'dsh-desktop-restart.history-panel' ? '0' : null), setItem() {} },
+  })
+  const offInstance = off.render(off.panelComponent)
+  await flush()
+  const offTree = off.render(off.panelComponent, offInstance.hook).tree
+  assert.equal(walk(offTree, node => node.type?.name === 'RestartHistoryCard'), null, 'H11: turning the switch off hides the card')
+  off.unmount(offInstance.hook)
+
+  passed++;console.log(`ok ${passed} - H11 panel history card renders from /status only, and obeys the switch`)
 }
 
 // H8（2026-11-27 真机反馈）：面板一边写「任务检查：无任务在跑」，一边又警告

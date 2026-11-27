@@ -215,9 +215,13 @@ schedule off with a diagnostic explaining why.
 
 ### Restart history
 
-The panel shows a "last 10 runs average" column; settings has the detail list with
-time, total, ready-wait and result per run. It records **plugin-initiated** restarts
-only — a manual quit and reopen is not logged, which is why it is labelled that way.
+The panel shows a "last 10 runs average" column and, below it, a history card: the
+summary (median, fastest, slowest over the last 10), this run against the median, and one
+row per run (time, total, ready-wait, result).
+
+It records **plugin-initiated** restarts only — a manual quit and reopen is not logged,
+which is why it is labelled that way. **Recording always runs**; the switch on the
+settings page only decides whether the panel shows the card.
 
 ### Hide "Feedback" in the account menu
 
