@@ -3492,7 +3492,7 @@ if (!process.env.DSHDR_HISTCARD_CASE || process.env.DSHDR_HISTCARD_CASE === 'H11
   const card = on.render(() => cardEl.type(cardEl.props)).tree
   assert.ok(card, 'H11: the panel must show a restart-history card')
   assert.match(textContent(card), /median 30\.2s/u, 'H11: the card headline is the median')
-  assert.match(textContent(card), /This run 36\.7s/u, 'H11: the card compares this run with the median')
+  assert.match(textContent(card), /This run, ready wait 36\.7s/u, 'H11: the card compares this run with the median')
   const list = walk(card, node => node.props.className === 'dshdr-history-list')
   assert.ok(list, 'H11: the card needs a list container')
   const collectRows = (node, out = []) => {
@@ -3644,6 +3644,41 @@ if (!process.env.DSHDR_SCHEDFORCE_CASE || process.env.DSHDR_SCHEDFORCE_CASE === 
   assert.ok(posts.some((url) => /schedForce=1/u.test(url)), 'H13: turning the switch on must persist schedForce=1')
   harness.unmount(mounted.hook)
   passed++;console.log(`ok ${passed} - H13 schedule forcing is an explicit opt-in switch (default off)`)
+}
+
+// H14（2026-11-27 第四轮真机反馈）：面板顶部原来那格写「最近 10 次平均」，紧挨「下次空闲后
+// 倒计时」，最容易被读成「预计还要等 30.1 秒」；而真正的「本次」在历史卡里离不开中位。
+// 改成：顶部那格只讲「上次重启」，10 次样本的中位/平均/最快/最慢全收进历史卡标题行 ——
+// 同一批数只出现一处。顺带守差值口径：都显示一位小数时 27.7 − 25.1 = 2.6，不能写 2.5。
+if (!process.env.DSHDR_HISTPLACE_CASE || process.env.DSHDR_HISTPLACE_CASE === 'H14') {
+  const items = [{ at: '2026-11-27T11:33:47.000Z', result: 'ok', reason: null, totalMs: 33800, readyWaitMs: 36700 }]
+  const stats = { n: 10, medianMs: 30200, avgMs: 31800, minMs: 21500, maxMs: 51000 }
+  const harness = makeHarness(async () => reply(200, statusBody('off', { historyStats: stats, historyItems: items })))
+  const instance = harness.render(harness.panelComponent)
+  await flush()
+  const tree = harness.render(harness.panelComponent, instance.hook).tree
+  const facts = walk(tree, (node) => node.props.className === 'dshdr-panel-facts')
+  assert.ok(facts, 'H14: the panel must keep the facts row')
+  const factsText = textContent(facts)
+  assert.match(factsText, /Last restart/u, 'H14: the top row speaks about the last run, not a 10-run average')
+  assert.match(factsText, /36\.7s/u, 'H14: the last run waited 36.7s to become ready')
+  assert.doesNotMatch(factsText, /runs avg/u, 'H14: the sample average belongs to the history card, not the status row')
+
+  const cardEl = walk(tree, node => node.type?.name === 'RestartHistoryCard')
+  assert.ok(cardEl, 'H14: the panel must mount the restart-history card')
+  const card = harness.render(() => cardEl.type({
+    history: {
+      stats: { n: 10, medianMs: 27700, avgMs: 30100, minMs: 21500, maxMs: 51000 },
+      items: [{ at: '2026-11-27T11:33:47.000Z', result: 'ok', reason: null, totalMs: 33800, readyWaitMs: 25150 }],
+    },
+  })).tree
+  const cardText = textContent(card)
+  assert.match(cardText, /avg 30\.1s/u, 'H14: the headline carries the sample average next to the median')
+  assert.match(cardText, /This run, ready wait 25\.1s/u, 'H14: the card names which column "this run" uses')
+  assert.match(cardText, /2\.6s faster than median/u, 'H14: the gap follows the one-decimal values on screen (27.7 − 25.1)')
+  assert.doesNotMatch(cardText, /2\.5s faster/u, 'H14: the gap must not round to 2.5 while the two numbers print 27.7 and 25.1')
+  harness.unmount(instance.hook)
+  passed++;console.log(`ok ${passed} - H14 top row shows the last run, the spread lives in one place, and the gap matches the printed numbers`)
 }
 
 // H10（2026-11-27 第三轮定稿，方案 C）：主按钮固定 100px、两态同宽 ——

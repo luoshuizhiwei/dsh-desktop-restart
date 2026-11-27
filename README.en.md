@@ -219,9 +219,12 @@ schedule off with a diagnostic explaining why.
 
 ### Restart history
 
-The panel shows a "last 10 runs average" column and, below it, a history card: the
-summary (median, fastest, slowest over the last 10), this run against the median, and one
-row per run (time, total, ready-wait, result).
+The panel's top row carries a "last restart" cell: how long the most recent restart took to
+become ready, so you can tell how long this one will roughly take. It sits next to the idle
+countdown, so it speaks about the last run only — the 10-run average lives in the card below,
+where it cannot be misread as "expected wait". That card's headline gives the median, average,
+fastest and slowest over the last 10 (one sample set, one place); then this run's ready-wait
+against the median; then one row per run (time, total, ready-wait, result).
 
 It records **plugin-initiated** restarts only — a manual quit and reopen is not logged,
 which is why it is labelled that way. **Recording always runs**; the switch on the
