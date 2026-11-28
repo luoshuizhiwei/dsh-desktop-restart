@@ -3711,6 +3711,48 @@ if (!process.env.DSHDR_HISTSHUT_CASE || process.env.DSHDR_HISTSHUT_CASE === 'H15
   passed++;console.log(`ok ${passed} - H15 a scheduled shutdown does not blank the last-restart cell`)
 }
 
+// H16（2026-11-28 真机反馈）：昨天把 confirmRestart 直接改短成「确认？」，
+// 而标题栏、账号菜单、设置行都共用这个键 —— 标题栏也跟着变成了「确认？」。
+// 用户原话：「为什么会话标题的重启按钮变成了确定？我不是说不让你改吗」。
+// 现在短文案只给面板那个固定 100px 的按钮，其余位置恢复「确认重启？」。
+if (!process.env.DSHDR_LABELS_CASE || process.env.DSHDR_LABELS_CASE === 'H16') {
+  const h = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN' })
+
+  // 标题栏：第一击武装确认态，文字必须是完整的「确认重启？」
+  const headerMount = h.render(h.headerComponent)
+  await flush()
+  const header0 = h.render(h.headerComponent, headerMount.hook).tree
+  const headerBtn = buttons(header0).find(b => String(b.props.className).trim() === 'dshdr-trigger')
+  assert.ok(headerBtn, 'H16: the header needs its restart trigger')
+  headerBtn.props.onClick()
+  await flush()
+  const header1 = h.render(h.headerComponent, headerMount.hook).tree
+  const headerText = textContent(header1)
+  assert.match(headerText, /确认重启/u, 'H16: the session header keeps the full "确认重启？" wording')
+  assert.doesNotMatch(headerText, /确认？/u, 'H16: the header must not inherit the short panel label')
+  h.unmount(headerMount.hook)
+
+  // 面板：同一个相位，主按钮是 100px，只能两个字
+  const panelMount = h.render(h.panelComponent)
+  await flush()
+  const panel0 = h.render(h.panelComponent, panelMount.hook).tree
+  const primary = buttons(panel0).find(b => b.props['data-variant'] === 'primary')
+  assert.ok(primary, 'H16: the panel needs its primary button')
+  primary.props.onClick()
+  await flush()
+  const panel1 = h.render(h.panelComponent, panelMount.hook).tree
+  const primary1 = buttons(panel1).find(b => b.props['data-variant'] === 'primary')
+  const primaryText = textContent(primary1).trim()
+  assert.equal(primaryText, '确认？', `H16: the 100px panel button keeps the two-character label (got "${primaryText}")`)
+  h.unmount(panelMount.hook)
+
+  // 时间行的「保存」曾被挤成两行（控件更宽，第三列被压到 0）
+  assert.ok(/\.dshdr-restart-setting>button\{[^}]*white-space:nowrap/u.test(h.cssText()),
+    'H16: the save button must never wrap into two lines')
+  h.dispose()
+  passed++;console.log(`ok ${passed} - H16 header keeps 确认重启？while only the 100px panel button is shortened`)
+}
+
 // H10（2026-11-27 第三轮定稿，方案 C）：主按钮固定 100px、两态同宽 ——
 // 点一下不会把旁边的按钮推走；内边距收到 10，确认/warn 文案缩短到三个字以内。
 // 历史明细列表限高滚动。
