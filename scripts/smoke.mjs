@@ -817,6 +817,33 @@ await ok('平台门：两代接口都在时 admit 优先，旧接口不再被调
   assert.equal(legacy, 0, '0.2.2-rc.2 过渡版两个都有，必须先看新接口')
 })
 
+await ok('平台门：0.2.3 的 admit 从注入上下文发起（注入可用时不再直接调）', async () => {
+  let direct = 0
+  const ctx = {
+    get: (name) => (name === 'connection'
+      ? { admit: () => { direct += 1; return { peer: {} } } }
+      : undefined),
+  }
+  // 0.2.3 真机 2026-11-28：直接调 admit 会抛 cannot get property
+  // "connection.authentication" without inject —— 必须走注入上下文。
+  __test.setAdmitCall(() => ({ peer: {} }))
+  try {
+    const fence = __test.platformFence(ctx, makeReq('POST'))
+    assert.deepEqual(fence, { available: true, verdict: null, error: null })
+    assert.equal(direct, 0, '注入可用时不该再直接调 admit')
+  } finally {
+    __test.setAdmitCall(null)
+  }
+})
+
+await ok('平台门：apply 里可选注入 connection.authentication，而不是写成硬依赖', async () => {
+  const source = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8')
+  assert.match(source, /ctx\.inject\(\['connection\.authentication'\]/u,
+    '0.2.3 的 admit 要读这个服务，必须注入；0.2.0/0.2.1 没有它，所以只能用可选注入')
+  assert.match(source, /admitCall !== null \? admitCall\(req\)/u,
+    '注入可用时必须优先走它')
+})
+
 await ok('平台门：admit 回未识别形状时拒绝执行，而不是静默放行', async () => {
   for (const admission of [undefined, null, {}, { rejection: 500 }, { peer: null }, true]) {
     const fence = __test.platformFence({

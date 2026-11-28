@@ -517,6 +517,15 @@ has no such service” (a configuration problem). A return value that is neither
 a known `rejection` is **refused**: `admit` is the only credential gate on the write routes,
 so an unrecognised shape must not count as a pass.
 
+On 0.2.3, `admit` must also be called from a context that **injects**
+`connection.authentication`: Cordis only lets a fiber that declared that dependency read it,
+and otherwise throws `cannot get property "connection.authentication" without inject`, which
+still turns every write route into `503` (reproduced on alpha.2 and alpha.3, 2026-11-28).
+That service does not exist in 0.2.0 / 0.2.1, so the dependency is injected **optionally**
+rather than required. From 0.2.3 the host also applies a default “authentication required”
+policy to plugin routes, so requests without a session credential are refused with `401`
+before the handler runs; this plugin's gate is a second line of defence on new hosts.
+
 Settings writes likewise require same-origin POST and accept exactly one
 key per request: unknown entries, `command`, multiple keys, duplicate keys and malformed
 JSON all return `400`.
