@@ -543,7 +543,7 @@ not seen yet, and clearing it would be hiding it.
 
 ## Testing and acceptance boundaries
 
-- Package version `0.4.13`.
+- Package version `0.4.14`.
 - **Verified on a real machine**: the full restart chain (including downtime measurement and
   receipts), toggles surviving a hard kill, a late receipt no longer being misreported as
   "unknown", pre-kill identity verification, account-menu first-open injection, panel button
