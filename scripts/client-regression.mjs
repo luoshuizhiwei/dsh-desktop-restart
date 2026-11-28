@@ -3681,6 +3681,36 @@ if (!process.env.DSHDR_HISTPLACE_CASE || process.env.DSHDR_HISTPLACE_CASE === 'H
   passed++;console.log(`ok ${passed} - H14 top row shows the last run, the spread lives in one place, and the gap matches the printed numbers`)
 }
 
+// H15（2026-11-28 自查）：定时关闭也写一条 op（result=ok、reason=stopped-by-schedule），
+// 它没有「等就绪」这一段。原来顶部取 items[0]，于是关一次应用回来，
+// 「上次重启」变成「—」、「本次等就绪」整行消失 —— 看着像重启数据丢了。
+// 现在按「有没有等就绪」筛最新一条真重启。
+if (!process.env.DSHDR_HISTSHUT_CASE || process.env.DSHDR_HISTSHUT_CASE === 'H15') {
+  const items = [
+    { at: '2026-11-28T02:00:00.000Z', result: 'ok', reason: 'stopped-by-schedule', totalMs: 4200, readyWaitMs: null },
+    { at: '2026-11-27T11:33:47.000Z', result: 'ok', reason: null, totalMs: 33800, readyWaitMs: 25150 },
+  ]
+  const stats = { n: 10, medianMs: 27700, avgMs: 30100, minMs: 21500, maxMs: 51000 }
+  const harness = makeHarness(async () => reply(200, statusBody('off', { historyStats: stats, historyItems: items })))
+  const instance = harness.render(harness.panelComponent)
+  await flush()
+  const tree = harness.render(harness.panelComponent, instance.hook).tree
+  const facts = walk(tree, (node) => node.props.className === 'dshdr-panel-facts')
+  assert.ok(facts, 'H15: the panel must keep the facts row')
+  const factsText = textContent(facts)
+  assert.match(factsText, /Last restart/u, 'H15: the last-restart cell stays')
+  assert.match(factsText, /25\.1s/u, 'H15: a scheduled shutdown must not blank the last restart time')
+  assert.doesNotMatch(factsText, /Last restart\s*—/u, 'H15: the cell must not fall back to a dash because the newest row is a shutdown')
+
+  const cardEl = walk(tree, node => node.type?.name === 'RestartHistoryCard')
+  const card = harness.render(() => cardEl.type(cardEl.props)).tree
+  const cardText = textContent(card)
+  assert.match(cardText, /This run, ready wait 25\.1s/u, 'H15: the this-run line still compares the last real restart')
+  assert.match(cardText, /2\.6s faster than median/u, 'H15: the comparison survives a scheduled shutdown')
+  harness.unmount(instance.hook)
+  passed++;console.log(`ok ${passed} - H15 a scheduled shutdown does not blank the last-restart cell`)
+}
+
 // H10（2026-11-27 第三轮定稿，方案 C）：主按钮固定 100px、两态同宽 ——
 // 点一下不会把旁边的按钮推走；内边距收到 10，确认/warn 文案缩短到三个字以内。
 // 历史明细列表限高滚动。

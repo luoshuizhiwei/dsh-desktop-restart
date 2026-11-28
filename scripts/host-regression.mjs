@@ -1766,6 +1766,14 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   assert.equal(scheduleConfigOf({schedForce:true}).force,true,'schedForce:true enables forcing')
   assert.equal(scheduleConfigOf({schedForce:'1'}).force,false,'a string is not a boolean setting')
 
+  // 2026-11-28：光把 force 传下去不算数 —— advanceRequest 不看 force，
+  // 真正跳过等待的是 force+wait:false。这条缝就是「强制开关对定时重启无效」的根因。
+  const {scheduledRestartOptions}=host.module.namespace.__test
+  // 沙箱里的对象来自另一个 realm，deepEqual 会因为原型不同而误报，按 JSON 比。
+  assert.equal(JSON.stringify(scheduledRestartOptions(true)),'{"force":true,"wait":false}','forcing on: the scheduled restart must skip the idle wait, not just carry a flag')
+  assert.equal(JSON.stringify(scheduledRestartOptions(false)),'{}','forcing off: the scheduled restart keeps the normal wait-for-idle path')
+  assert.equal(JSON.stringify(scheduledRestartOptions(undefined)),'{}','missing setting behaves like off')
+
   for(const dispose of host.disposers)dispose()
   results.push({case:'2026-11-27: scheduled shutdown waits for idle by default and only forces when explicitly enabled',passed:true})
 }
