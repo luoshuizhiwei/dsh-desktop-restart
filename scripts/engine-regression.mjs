@@ -17,7 +17,7 @@ function makeProcess(pid, parentPid, path, createdAt, commandLine = 'app.exe') {
   return { pid, parentPid, path, createdAt: new Date(createdAt).toISOString(), commandLine }
 }
 
-function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null, stopOnly = false }) {
+function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null, stopOnly = false, redactHandoff = false }) {
   let clock = Date.now()
   const main = makeProcess(100, 1, targetExe, clock - 20_000, '"C:\\DSH\\app.exe" --user-data-dir=C:\\profile-A')
   const host = makeProcess(101, 100, targetExe, clock - 15_000, '"C:\\DSH\\app.exe" --expose-internals')
@@ -274,8 +274,19 @@ const taskkillCalls = []
 if (captureChildOutput) handoff.captureChildOutput = true
   if (badHandoff) handoff.mainPid=0
   if (throwCore) handoff.mainPid={valueOf(){throw new Error('fixture unexpected core failure')}}
+  // 2026-11-29 通读自查：交接描述脱敏回归。默认不给 handoffPath（= 老形态，脱敏函数直接返回），
+  // 显式传 redactHandoff 才把一份含私有路径的交接文件放进 fake fs，跑完后由返回值暴露它的终态。
+  const handoffPath = 'C:\\virtual\\desktop-restart\\handoff-fixture.json'
+  if (redactHandoff) {
+    handoff.handoffPath = handoffPath
+    handoff.logPath = 'C:\\virtual\\desktop-restart\\restart-fixture.log'
+    handoff.restartLock = handoff.restartLock ?? { path: lockPath, token: 'restart-test-123' }
+    handoff.authCookie = handoff.authCookie ?? { databasePath: 'C:\\Users\\someone\\AppData\\Roaming\\@deepseek-ai\\dsh-desktop\\Network\\Cookies', statePath: 'C:\\virtual\\health.json', backupDir: 'C:\\virtual\\backups', backup: true }
+    operationFiles.set(lockPath, JSON.stringify({ pid: 101, token: 'restart-test-123', at: new Date(clock).toISOString() }))
+    operationFiles.set(handoffPath, JSON.stringify(handoff))
+  }
   let coreError=null
-  return helperApi.performRestart(handoff, (line) => notes.push(line)).catch(error=>{if(!throwCore)throw error;coreError=error.message}).then(() => ({ coreError, noticesSent, noticeRecords:[...operationFiles.entries()].filter(([file])=>win32.basename(file).startsWith('notice-') && file.endsWith('.json')).map(([,value])=>JSON.parse(value)), originalOp, rawOp:operationFiles.get(opPath), lockPresent:operationFiles.has(lockPath), cookieHealth:authCookieFailure?JSON.parse(operationFiles.get('C:\\virtual\\health.json')):null, killed, taskkillCalls, notes, launchEnvs, launchCalls, openCalls, closeCalls, processes: [...processes.keys()], listeners: [...listeners], operation: legacyHandoff ? null : (opReadError === 'json' ? null : JSON.parse(operationFiles.get(opPath))), cimReads, cimReadResult: helperApi.queryApplicationProcesses('app.exe') }))
+  return helperApi.performRestart(handoff, (line) => notes.push(line)).catch(error=>{if(!throwCore)throw error;coreError=error.message}).then(() => ({ coreError, noticesSent, noticeRecords:[...operationFiles.entries()].filter(([file])=>win32.basename(file).startsWith('notice-') && file.endsWith('.json')).map(([,value])=>JSON.parse(value)), originalOp, rawOp:operationFiles.get(opPath), lockPresent:operationFiles.has(lockPath), cookieHealth:authCookieFailure?JSON.parse(operationFiles.get('C:\\virtual\\health.json')):null, killed, taskkillCalls, notes, launchEnvs, launchCalls, openCalls, closeCalls, processes: [...processes.keys()], listeners: [...listeners], operation: legacyHandoff ? null : (opReadError === 'json' ? null : JSON.parse(operationFiles.get(opPath))), cimReads, cimReadResult: helperApi.queryApplicationProcesses('app.exe'), handoffFile: operationFiles.get(handoffPath) ?? null }))
 }
 
 // Same image and same executable, different profile: only the old host tree is eligible.
@@ -371,6 +382,29 @@ console.log('PASS PROXY: off clears inherited values; on follows the system sett
   assert.equal(record.reason, 'stopped-by-schedule', 'the reason code distinguishes shutdown from restart')
   assert.equal(record.readyPort, null, 'no port is claimed for a process that was never started')
   console.log('PASS SHUTDOWN: stopOnly stops the app without ever spawning a replacement')
+}
+
+// ── 2026-11-29 通读自查：交接描述读完即脱敏 ──
+// 交接文件带着 Cookie 库路径、状态目录、锁路径（含用户名），却要在磁盘上躺满 STATE_KEEP 组（20 份）。
+// helper 只在启动时读它一次，之后全靠局部变量 —— 读完就该把文件改写成只含 pid/端口/时刻的回执。
+{
+  const redacted = await runHelperScenario({ foreignPath: targetExe, foreignListener: false, startNewHost: true, redactHandoff: true })
+  assert.equal(redacted.operation.result, 'ok', 'redaction must not change the restart outcome')
+  assert.ok(redacted.notes.some((line) => line.includes('handoff description redacted in place')), 'the helper says it redacted the handoff')
+  const file = JSON.parse(redacted.handoffFile)
+  assert.equal(file.redacted, true, 'the handoff file is marked as redacted')
+  assert.equal(file.mainPid, 100); assert.equal(file.hostPid, 101); assert.equal(file.port, 18000)
+  assert.equal(file.restartId, 'restart-test-123', 'the nonce stays — it is what ties the receipt to this run')
+  assert.equal(file.exe, 'app.exe', 'only the executable name survives, never the full path')
+  for (const key of ['authCookie', 'logPath', 'opPath', 'restartLock', 'handoffPath']) {
+    assert.equal(Object.hasOwn(file, key), false, `the redacted handoff must not carry ${key}`)
+  }
+  assert.doesNotMatch(redacted.handoffFile, /someone|Users|virtual|Cookies/u, 'no private path survives in the handoff file')
+  // 不传 redactHandoff（老形态、没有 handoffPath）→ 什么都不做，不能因为脱敏去动一个不存在的文件。
+  const untouched = await runHelperScenario({ foreignPath: targetExe, foreignListener: false, startNewHost: true })
+  assert.equal(untouched.handoffFile, null, 'a handoff without handoffPath is left alone')
+  assert.ok(!untouched.notes.some((line) => line.includes('handoff description redacted')), 'no handoff-redaction claim when there was no handoff file')
+  console.log('PASS HANDOFF REDACTION: the helper rewrites its consumed handoff into a path-free receipt; legacy handoffs are untouched')
 }
 
 const newHostReady = await runHelperScenario({ foreignPath: targetExe, foreignListener: false, startNewHost: true })

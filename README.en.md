@@ -234,6 +234,8 @@ shutdown, or a failure that never recorded it) keep a dashed slot instead of a z
 bar — zero would read as "this one was fast". Fewer than three samples draws nothing.
 
 It records **plugin-initiated** restarts only — a manual quit and reopen is not logged,
+and failed / "unknown" runs still count toward the ten (their row shows "—" and they sit out
+of the median and average), so fewer than ten rows may carry a time.
 which is why it is labelled that way. **Recording always runs**; the switch on the
 settings page only decides whether the panel shows the card.
 

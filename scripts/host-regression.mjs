@@ -1868,6 +1868,29 @@ assert.equal(takeoverResult.stale,true)
   console.log('PASS BATCH2-14: seven-day terminal orphan records retire; recent/pending/unknown evidence stays')
 }
 
+// 2026-11-29 通读自查：定时那几行的「保存」读的是 prefs 响应里的 schedule，而这个响应一直没有它 ——
+// 宿主写成功了，客户端却因为缺字段报「宿主太旧」并把整块定时设置变灰。用**真实宿主**（不 mock）
+// 钉住三件事：保存后的响应必须带 schedule；schedule 必须反映刚写入的值；清空（=关闭）也要能回填。
+{
+  const h=await boot({restartId:null}),route='/dsh-desktop-restart/api/prefs'
+  const saved=await h.request(route,'POST',route+'?schedRestartAt=11%3A00')
+  assert.equal(saved.status,200,'saving a schedule time must succeed')
+  assert.ok(saved.body.schedule && typeof saved.body.schedule==='object','the prefs response must carry schedule back — the settings rows read it, not /status')
+  assert.equal(saved.body.schedule.restartAt,'11:00','schedule reflects the value just written')
+  const forced=await h.request(route,'POST',route+'?schedForce=1')
+  assert.equal(forced.body.schedule.force,true,'the forcing switch round-trips')
+  const hours=await h.request(route,'POST',route+'?schedRestartHours=6')
+  assert.equal(hours.body.schedule.restartHours,6,'the every-N-hours field round-trips')
+  const cleared=await h.request(route,'POST',route+'?schedRestartAt=')
+  assert.equal(cleared.body.schedule.restartAt,'','an empty value (= turn it off) round-trips as an empty string')
+  assert.equal(cleared.body.schedule.restartHours,6,'clearing one field leaves the others alone')
+  // 非法值照旧 400，不能因为补字段而放宽校验。
+  const bad=await h.request(route,'POST',route+'?schedRestartAt=25%3A00')
+  assert.equal(bad.status,400,'validation is unchanged')
+  for(const dispose of h.disposers)dispose()
+  console.log('PASS SCHED-1: the prefs response carries schedule so saving a schedule row no longer reads as "host too old"')
+}
+
 for(const [value,expected] of [[undefined,false],[false,false],[true,true],['true',false]]) {
   const h=await boot({restartId:null,entryConfig:{headerRefresh:value}})
   const result=await h.request('/dsh-desktop-restart/api/status','GET')

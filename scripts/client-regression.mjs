@@ -3618,6 +3618,69 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   passed++;console.log(`ok ${passed} - H12 schedule times use native selects and an empty value can be saved`)
 }
 
+// H18（2026-11-29 通读自查）：ScheduleRows.save 读的是 prefs 响应里的 schedule，而 0.4.15 之前的
+// 宿主 prefs 响应**没有**这个字段（写其实成功了）—— 客户端却据此报「宿主太旧」并把整块定时
+// 设置变灰，要刷新页面才恢复。H12 把 POST 响应 mock 成 {ok:true} 且只断言「请求发出了」，
+// 没走到 save 的回填分支，所以一直没抓到。这里用**真实旧宿主的响应形状**喂进去：
+//   · 不许再把 supported 置 false（那是「/status 没有 schedule」的语义，不是「这次保存的响应缺字段」）；
+//   · 回填值从 /status 拿（保存后一次 5 秒轮询等不起）；
+//   · 新宿主（响应带 schedule）照旧直接用，不多发请求。
+if (!process.env.DSHDR_SCHEDSAVE_CASE || process.env.DSHDR_SCHEDSAVE_CASE === 'H18') {
+  const posts = []
+  let statusCalls = 0
+  const schedule = { restartHours: 0, restartAt: '11:00', shutdownAt: '', force: false }
+  const harness = makeHarness(async (url, options) => {
+    if (options.method === 'POST') { posts.push(url); return reply(200, { ok: true, authCookie: {}, enabled: true, sweepDelete: false, last: null, countdownSeconds: 0, warnExpireSeconds: 15 }) }  // ← 0.4.15 之前宿主的真实形状：没有 schedule
+    statusCalls += 1
+    return reply(200, statusBody('off', { schedule }))
+  })
+  const section = harness.render(harness.settingsComponent).tree
+  const row = walk(section, node => node.type?.name === 'ScheduleRows')
+  const mounted = harness.render(row.type)
+  await flush()
+  let tree = harness.render(row.type, mounted.hook).tree
+  const rowOf = (text) => walk(tree, node => String(node.props.className ?? '').includes('dshdr-restart-setting') && textContent(node).includes(text))
+  const atRow = rowOf('Scheduled restart: daily at')
+  assert.ok(atRow, 'H18: the daily restart row must exist')
+  const saveButton = buttons(atRow)[0]
+  assert.equal(saveButton.props.disabled, false, 'H18: the row is enabled before saving')
+  const statusBefore = statusCalls
+  saveButton.props.onClick()
+  await flush()
+  tree = harness.render(row.type, mounted.hook).tree
+  assert.ok(posts.some((url) => /schedRestartAt=11%3A00/u.test(url)), 'H18: the save reached the host')
+  const after = rowOf('Scheduled restart: daily at')
+  assert.ok(after, 'H18: the row still renders after saving')
+  assert.equal(buttons(after)[0].props.disabled, false,
+    'H18: a response without schedule must NOT grey out the whole schedule block')
+  const text = textContent(tree)
+  assert.doesNotMatch(text, /old process|宿主还是旧进程/u,
+    'H18: a missing schedule in the prefs response is not "host too old"')
+  assert.doesNotMatch(text, /role="alert"|data-tone="error"/u, 'H18: no error is shown after a successful save')
+  assert.ok(statusCalls > statusBefore, 'H18: the values were refilled from /status instead of being guessed')
+
+  // 新宿主：响应带 schedule → 不多发 /status 请求。
+  const posts2 = []
+  let statusCalls2 = 0
+  const harness2 = makeHarness(async (url, options) => {
+    if (options.method === 'POST') { posts2.push(url); return reply(200, { ok: true, schedule: { ...schedule, restartAt: '11:00' } }) }
+    statusCalls2 += 1
+    return reply(200, statusBody('off', { schedule }))
+  })
+  const section2 = harness2.render(harness2.settingsComponent).tree
+  const row2 = walk(section2, node => node.type?.name === 'ScheduleRows')
+  const mounted2 = harness2.render(row2.type)
+  await flush()
+  let tree2 = harness2.render(row2.type, mounted2.hook).tree
+  const before2 = statusCalls2
+  buttons(walk(tree2, node => String(node.props.className ?? '').includes('dshdr-restart-setting') && textContent(node).includes('Scheduled restart: daily at')))[0].props.onClick()
+  await flush()
+  assert.equal(statusCalls2, before2, 'H18: when the response carries schedule, no extra /status round-trip is made')
+  harness.unmount(mounted.hook); harness.dispose()
+  harness2.unmount(mounted2.hook); harness2.dispose()
+  passed++;console.log(`ok ${passed} - H18 a prefs response without schedule refills from /status instead of claiming the host is too old`)
+}
+
 // H13（2026-11-27 新需求）：定时任务不再「一有活就跳过」。默认到点先等空闲，
 // 等不到才跳过；要「有任务也照做」必须显式打开「允许强制执行」。
 if (!process.env.DSHDR_SCHEDFORCE_CASE || process.env.DSHDR_SCHEDFORCE_CASE === 'H13') {
