@@ -3818,6 +3818,12 @@ if (!process.env.DSHDR_TREND_CASE || process.env.DSHDR_TREND_CASE === 'H17') {
   // 样式必须真的存在，否则柱列会挤成一条。
   assert.ok(/\.dshdr-trend\{[^}]*display:flex/u.test(harness.cssText()), 'H17: the bar row needs its flex layout')
   assert.ok(/\.dshdr-trend-gap::after\{[^}]*dashed/u.test(harness.cssText()), 'H17: the empty slot needs its dashed baseline')
+  // 2026-11-29 真机：`[data-latest=1]` 的 1 不是合法标识符，选择器整条被丢弃 →
+  // 最新那根没有加深，10 根柱子看起来一模一样。必须带引号。
+  assert.ok(/\.dshdr-trend-bar\[data-latest="1"\]\{[^}]*opacity:1/u.test(harness.cssText()),
+    'H17: the latest bar must actually brighten — an unquoted [data-latest=1] is invalid CSS')
+  assert.doesNotMatch(harness.cssText(), /\[data-latest=1\]/u,
+    'H17: never leave the unquoted selector in the stylesheet')
 
   harness.unmount(instance.hook)
   harness.dispose()
