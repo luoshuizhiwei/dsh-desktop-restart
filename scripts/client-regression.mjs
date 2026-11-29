@@ -3753,6 +3753,69 @@ if (!process.env.DSHDR_LABELS_CASE || process.env.DSHDR_LABELS_CASE === 'H16') {
   passed++;console.log(`ok ${passed} - H16 header keeps 确认重启？while only the 100px panel button is shortened`)
 }
 
+// H17（2026-11-29）：历史卡新增「等就绪趋势」柱列。三条口径必须钉住：
+//   ① 和摘要行、「本次 vs 中位」读同一批样本、同一个字段（readyWaitMs），否则同一张卡里
+//      会出现两个「最慢」；② 左→右由旧到新；③ 没有耗时的条目（定时关闭）留空位，
+//      不能按 0 画 —— 0 高度会被读成「这次很快」。
+if (!process.env.DSHDR_TREND_CASE || process.env.DSHDR_TREND_CASE === 'H17') {
+  const stats = { n: 3, medianMs: 30000, avgMs: 33667, minMs: 20000, maxMs: 51000 }
+  const items = [
+    { at: '2026-11-28T10:00:00.000Z', result: 'ok', reason: null, totalMs: 30000, readyWaitMs: 20000 },
+    { at: '2026-11-27T10:00:00.000Z', result: 'failed', reason: null, totalMs: 60000, readyWaitMs: 51000 },
+    { at: '2026-11-26T10:00:00.000Z', result: 'ok', reason: 'stopped-by-schedule', totalMs: 4000, readyWaitMs: null },
+    { at: '2026-11-25T10:00:00.000Z', result: 'ok', reason: null, totalMs: 33000, readyWaitMs: 30000 },
+  ]
+  const harness = makeHarness(async () => reply(200, statusBody('off', { historyStats: stats, historyItems: items })))
+  const instance = harness.render(harness.panelComponent)
+  await flush()
+  const tree = harness.render(harness.panelComponent, instance.hook).tree
+  const cardEl = walk(tree, node => node.type?.name === 'RestartHistoryCard')
+  assert.ok(cardEl, 'H17: the panel must mount the restart-history card')
+
+  const card = harness.render(() => cardEl.type({ history: { stats, items } })).tree
+  // 卡片里嵌的是 HistoryTrend 这个函数组件，harness 不会自动展开，得手动调一次。
+  const trendComp = walk(card, node => node.type?.name === 'HistoryTrend')
+  assert.ok(trendComp, 'H17: three or more samples must mount the trend component')
+  const trendTree = harness.render(() => trendComp.type(trendComp.props)).tree
+  const trend = walk(trendTree, node => node.props.className === 'dshdr-trend')
+  assert.ok(trend, 'H17: three or more samples must draw the trend')
+  const bars = (Array.isArray(trend.children) ? trend.children : [trend.children]).filter(Boolean)
+  assert.equal(bars.length, items.length, 'H17: one column per record, so gaps keep their slot')
+
+  // 左→右由旧到新：最左是 11-25 那次（30.0s），最右是 11-28 那次（20.0s）。
+  assert.equal(bars[0].props.className, 'dshdr-trend-bar', 'H17: the oldest record sits on the left')
+  assert.equal(bars[0].props.style.height, '59%', 'H17: 30.0 / 51.0 of the slowest bar')
+  assert.equal(bars[3].props.style.height, '39%', 'H17: 20.0 / 51.0 — the newest record is the rightmost bar')
+  assert.equal(bars[3].props['data-latest'], '1', 'H17: the newest bar is emphasised so it matches the first table row')
+  assert.equal(bars[0].props['data-latest'], undefined, 'H17: only one bar is the latest')
+
+  // 定时关闭没有等就绪：留空位 + 虚线，不画成 0 高度。（左起第 2 根 = 11-26 那次关闭）
+  assert.equal(bars[1].props.className, 'dshdr-trend-gap', 'H17: a shutdown keeps its slot as an empty gap')
+  assert.equal(bars[1].props.style, undefined, 'H17: a gap carries no height at all')
+  assert.match(String(bars[1].props.title), /no ready-wait time/u, 'H17: the gap says why it is empty')
+
+  // 颜色按结果走，失败那次标红；51.0 秒就是归一化的满格。
+  assert.equal(bars[2].props.style.height, '100%', 'H17: the slowest sample fills the column')
+  assert.equal(bars[2].props['data-tone'], 'error', 'H17: a failed restart reads as an error column')
+  assert.equal(bars[0].props['data-tone'], 'ok', 'H17: a successful restart reads as an ok column')
+  assert.match(String(bars[2].props.title), /ready wait 51\.0s/u, 'H17: hovering spells out the exact time')
+
+  // 少于 3 个样本不画（和「本次 vs 中位」同一个门槛）。
+  const fewCard = harness.render(() => cardEl.type({ history: { stats, items: items.slice(0, 2) } })).tree
+  const fewComp = walk(fewCard, node => node.type?.name === 'HistoryTrend')
+  assert.ok(fewComp, 'H17: the card still mounts the trend slot for two samples')
+  assert.equal(fewComp.type(fewComp.props), null,
+    'H17: two samples are not a trend — leave the card as it was')
+
+  // 样式必须真的存在，否则柱列会挤成一条。
+  assert.ok(/\.dshdr-trend\{[^}]*display:flex/u.test(harness.cssText()), 'H17: the bar row needs its flex layout')
+  assert.ok(/\.dshdr-trend-gap::after\{[^}]*dashed/u.test(harness.cssText()), 'H17: the empty slot needs its dashed baseline')
+
+  harness.unmount(instance.hook)
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H17 ready-wait trend: same metric as the headline, oldest to newest, gaps stay gaps`)
+}
+
 // H10（2026-11-27 第三轮定稿，方案 C）：主按钮固定 100px、两态同宽 ——
 // 点一下不会把旁边的按钮推走；内边距收到 10，确认/warn 文案缩短到三个字以内。
 // 历史明细列表限高滚动。

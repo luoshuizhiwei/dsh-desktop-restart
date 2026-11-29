@@ -226,6 +226,13 @@ where it cannot be misread as "expected wait". That card's headline gives the me
 fastest and slowest over the last 10 (one sample set, one place); then this run's ready-wait
 against the median; then one row per run (time, total, ready-wait, result).
 
+Above the rows sits a **ready-wait trend**: oldest on the left, newest on the right, bar
+height normalised against the slowest of those ten, colour by result (green ok, red failed,
+yellow scheduled shutdown). It reads the same field as the headline and the this-run line, so
+the card never shows two different "slowest". Runs with no ready-wait time (a scheduled
+shutdown, or a failure that never recorded it) keep a dashed slot instead of a zero-height
+bar — zero would read as "this one was fast". Fewer than three samples draws nothing.
+
 It records **plugin-initiated** restarts only — a manual quit and reopen is not logged,
 which is why it is labelled that way. **Recording always runs**; the switch on the
 settings page only decides whether the panel shows the card.
