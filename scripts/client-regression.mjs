@@ -3732,7 +3732,7 @@ if (!process.env.DSHDR_LABELS_CASE || process.env.DSHDR_LABELS_CASE === 'H16') {
   assert.doesNotMatch(headerText, /确认？/u, 'H16: the header must not inherit the short panel label')
   h.unmount(headerMount.hook)
 
-  // 面板：同一个相位，主按钮是 100px，只能两个字
+  // 面板：同一个相位，主按钮是 100px，但文字和标题栏完全一致（2026-11-29 统一）
   const panelMount = h.render(h.panelComponent)
   await flush()
   const panel0 = h.render(h.panelComponent, panelMount.hook).tree
@@ -3743,14 +3743,22 @@ if (!process.env.DSHDR_LABELS_CASE || process.env.DSHDR_LABELS_CASE === 'H16') {
   const panel1 = h.render(h.panelComponent, panelMount.hook).tree
   const primary1 = buttons(panel1).find(b => b.props['data-variant'] === 'primary')
   const primaryText = textContent(primary1).trim()
-  assert.equal(primaryText, '确认？', `H16: the 100px panel button keeps the two-character label (got "${primaryText}")`)
+  assert.equal(primaryText, '确认重启？', `H16: the 100px panel button spells it out too (got "${primaryText}")`)
+  // 真正要守的一条：两处字面量不许再分叉。
+  assert.equal(primaryText, textContent(header1).match(/确认重启？/u)?.[0],
+    'H16: the panel and the header must show the same confirmation wording')
+  // 宽度不变，靠收内边距 + 间隙腾出装 5 个字的地方（不能靠缩文案）。
+  assert.ok(/\.dshdr-main-btn\{[^}]*width:100px/u.test(h.cssText()), 'H16: the main button stays 100px')
+  assert.ok(/\.dshdr-main-btn\{[^}]*padding-left:4px/u.test(h.cssText()), 'H16: tighter padding makes room for the full label')
+  assert.ok(/\.dshdr-main-btn\{[^}]*gap:2px/u.test(h.cssText()), 'H16: the icon gap shrinks too — 16 + 2 + 70 must fit in 92')
+  assert.ok(/\.dshdr-main-btn\{[^}]*white-space:nowrap/u.test(h.cssText()), 'H16: the label must never wrap to two lines')
   h.unmount(panelMount.hook)
 
   // 时间行的「保存」曾被挤成两行（控件更宽，第三列被压到 0）
   assert.ok(/\.dshdr-restart-setting>button\{[^}]*white-space:nowrap/u.test(h.cssText()),
     'H16: the save button must never wrap into two lines')
   h.dispose()
-  passed++;console.log(`ok ${passed} - H16 header keeps 确认重启？while only the 100px panel button is shortened`)
+  passed++;console.log(`ok ${passed} - H16 header and the 100px panel button both say 确认重启？`)
 }
 
 // H17（2026-11-29）：历史卡新增「等就绪趋势」柱列。三条口径必须钉住：
