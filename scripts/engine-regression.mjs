@@ -945,8 +945,14 @@ const timedCookie=await runHelperScenario({foreignListener:false,startNewHost:tr
 assert.equal(timedCookie.cookieHealth.reason,'check-timeout')
 assert.equal(timedCookie.operation.result,'ok')
 assert.equal(timedCookie.launchEnvs.length,1)
-assert.ok(timedCookie.notes.findIndex(n=>n.includes('worker terminated'))<timedCookie.notes.findIndex(n=>n.includes('relaunched "')))
-console.log('PASS COOKIE BUDGET FLOW: timed-out optional check stops worker before app launch; restart still succeeds')
+// 2026-11-30：Cookie 体检已挪到**拉起之后**（它只是诊断，卡在拉起前白挡 1.5 秒）。
+// 契约随之变为：拉起先发生；体检超时仍要终止 worker、仍要落 unavailable、重启仍成功。
+const relaunchIdx = timedCookie.notes.findIndex(n => n.includes('relaunched "'))
+const terminateIdx = timedCookie.notes.findIndex(n => n.includes('worker terminated'))
+assert.ok(relaunchIdx !== -1 && terminateIdx !== -1, 'both the relaunch and the worker termination are logged')
+assert.ok(relaunchIdx < terminateIdx, 'the optional Cookie check no longer blocks the relaunch')
+assert.equal(timedCookie.cookieHealth.reason, 'check-timeout')
+console.log('PASS COOKIE BUDGET FLOW: the optional check runs after the relaunch; a timed-out worker is still terminated and recorded')
 
 // 2026-11-02 自检发现的两条「杀完主进程后不拉起」路径；修复后必须有回归覆盖。
 const terminateFails=await runHelperScenario({foreignListener:false,startNewHost:true,authCookieFailure:'terminate-fails'})
@@ -955,7 +961,9 @@ assert.equal(terminateFails.launchEnvs.length,1)
 assert.equal(terminateFails.operation.result,'ok')
 assert.equal(terminateFails.cookieHealth.reason,'check-aborted')
 assert.ok(terminateFails.notes.some(n=>n.includes('check aborted')&&n.includes('restart continues')))
-assert.ok(terminateFails.notes.findIndex(n=>n.includes('check aborted'))<terminateFails.notes.findIndex(n=>n.includes('relaunched "')))
+assert.ok(terminateFails.notes.findIndex(n=>n.includes('relaunched "'))<terminateFails.notes.findIndex(n=>n.includes('check aborted')),
+  'with the check behind the relaunch, a rejected terminate still cannot abort it')
+assert.equal(terminateFails.launchEnvs.length, 1, 'exactly one relaunch happened')
 console.log('PASS COOKIE TERMINATE-REJECT: rejecting terminate can no longer abort the relaunch; unavailable record keeps the last sample contract')
 
 const launchWriteFails=await runHelperScenario({foreignListener:false,startNewHost:true,failLaunchWrite:true})
