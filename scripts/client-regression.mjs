@@ -3561,6 +3561,10 @@ if (!process.env.DSHDR_SCHEDGRID_CASE || process.env.DSHDR_SCHEDGRID_CASE === 'H
 // H12（2026-11-27 第三轮真机反馈）：定时那两行原来用 input[type=time]，点右边那个
 // 小时钟会弹出 Chromium 自己的滚轮（黑底两列数字、溢出模态）。改成两个原生 select，
 // 并且**允许保存空值** —— 原来「空值就禁用保存」，等于设过之后再也关不掉。
+// H12（2026-11-27 第三轮 → 2026-11-30 重写）：定时时间原来用 input[type=time]，点右边那个
+// 小时钟会弹出 Chromium 自己的滚轮（黑底两列数字、溢出模态）；换成原生 <select> 之后，
+// 弹出列表变成白底、25 项、顶出设置弹窗还盖住内容（真机截图 2026-11-30 09:22）。
+// 现在是一个触发器 + 自绘深色面板：两列各自滚动、限高 180px，点外面/Esc 收起。
 if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H12') {
   const posts = []
   const harness = makeHarness(async (url, options) => {
@@ -3575,57 +3579,98 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   assert.ok(row, 'H12: the plugin settings must expose the schedule rows')
   const mounted = harness.render(row.type)
   await flush()
-  let tree = harness.render(row.type, mounted.hook).tree
+  const tree = harness.render(row.type, mounted.hook).tree
+
+  // 1) 原生控件全部退场：select 的白底长列表与 time 的滚轮都不可接受
+  assert.equal(walk(tree, node => node.type === 'select'), null,
+    'H12: no native select — its popup is a white 25-item list that spills outside the modal')
   assert.equal(walk(tree, node => node.type === 'input' && node.props.type === 'time'), null,
     'H12: no input[type=time] — its native wheel overflows the modal')
 
   const fields = []
-  const collectFields = (node) => {
+  const collect = (node) => {
     if (node === null || node === undefined || typeof node !== 'object') return
     if (node.type?.name === 'TimeField') fields.push(node)
-    for (const child of (Array.isArray(node.children) ? node.children : [node.children])) collectFields(child)
+    for (const child of (Array.isArray(node.children) ? node.children : [node.children])) collect(child)
   }
-  collectFields(tree)
+  collect(tree)
   assert.equal(fields.length, 2, 'H12: two time rows must each use the TimeField control')
-  let selects = 0
-  for (const field of fields) {
-    const built = harness.render(() => field.type(field.props)).tree
-    const found = []
-    const collect = (node) => {
-      if (node === null || node === undefined || typeof node !== 'object') return
-      if (node.type === 'select') found.push(node)
-      for (const child of (Array.isArray(node.children) ? node.children : [node.children])) collect(child)
-    }
-    collect(built)
-    // 2026-11-30：时/分合成一个外框后，空值只渲染一个占满的「—」，有值才拆成两个。
-    const empty = String(field.props.value ?? '') === ''
-    assert.equal(found.length, empty ? 1 : 2,
-      empty ? 'H12: an unset time is a single full-width "—" select' : 'H12: a set time is an hour select plus a minute select')
-    assert.ok(found.every((select) => /^\d{2}$/u.test(String(select.props.value)) || select.props.value === ''),
-      'H12: selects carry HH / MM values')
-    // 2026-11-30 真机：内层 select 还带着 dshdr-number，`.dshdr-restart-setting .dshdr-number`
-    // 优先级更高，把它们撑成 88px 并各带一圈边框 —— 「一个框」变成了「框里套两个框」。
-    assert.ok(found.every((select) => !String(select.props.className ?? '').includes('dshdr-number')),
-      'H12: the inner selects must not inherit the number-input class (it re-adds a border and 88px width)')
-    // 一个外框：整组只该有一个带边框的容器，不再有两个各自带框的下拉。
-    const pair = walk(built, node => String(node.props.className ?? '').includes('dshdr-time-pair'))
-    assert.ok(pair, 'H12: the hour and minute share one bordered container')
-    selects += found.length
-  }
-  assert.equal(selects, 3, 'H12: one set time (2 selects) + one unset time (1 select)')
 
+  const triggerOf = (built) => walk(built, node => node.type === 'button' && String(node.props.className ?? '').includes('dshdr-time-trigger'))
+  const setField = fields.find(field => String(field.props.value ?? '') !== '')
+  const emptyField = fields.find(field => String(field.props.value ?? '') === '')
+  assert.ok(setField && emptyField, 'H12: one row has a time, the other is unset')
+
+  const setTree = harness.render(() => setField.type(setField.props)).tree
+  assert.match(textContent(triggerOf(setTree)), /18:22/u, 'H12: a set time reads HH:MM on one trigger')
+  const emptyTree = harness.render(() => emptyField.type(emptyField.props)).tree
+  assert.match(textContent(triggerOf(emptyTree)), /—/u, 'H12: an unset time reads a single dash')
+  assert.equal(walk(emptyTree, node => node.props?.className === 'dshdr-time-panel'), null,
+    'H12: the panel stays closed until the trigger is used')
+
+  // 2) 点触发器 → 面板；两列各自滚动，高度受限
+  const picked = []
+  const FieldComp = () => setField.type({ ...setField.props, onChange: (next) => picked.push(next) })
+  const mount = harness.render(FieldComp)
+  let live = mount.tree
+  triggerOf(live).props.onClick()
+  await flush()
+  live = harness.render(FieldComp, mount.hook).tree
+  const panel = walk(live, node => node.props?.className === 'dshdr-time-panel')
+  assert.ok(panel, 'H12: clicking the trigger opens the panel')
+  const cols = []
+  const collectCols = (node) => {
+    if (node === null || node === undefined || typeof node !== 'object') return
+    if (String(node.props?.className ?? '') === 'dshdr-time-col') cols.push(node)
+    for (const child of (Array.isArray(node.children) ? node.children : [node.children])) collectCols(child)
+  }
+  collectCols(panel)
+  assert.equal(cols.length, 2, 'H12: the panel is two columns — hour and minute')
+  const optionsOf = (col) => {
+    const found = []
+    const walkOpts = (node) => {
+      if (node === null || node === undefined || typeof node !== 'object') return
+      if (node.type === 'button' && String(node.props?.className ?? '').includes('dshdr-time-opt')) found.push(node)
+      for (const child of (Array.isArray(node.children) ? node.children : [node.children])) walkOpts(child)
+    }
+    walkOpts(col)
+    return found
+  }
+  const hourOpts = optionsOf(cols[0])
+  const minuteOpts = optionsOf(cols[1])
+  assert.equal(hourOpts.length, 25, 'H12: hour column is 24 hours plus the "—" (off) entry')
+  assert.equal(minuteOpts.length, 60, 'H12: minute column carries all 60 values')
+
+  // 3) 选值：小时保留分钟，分钟保留小时；「—」清空
+  hourOpts.find(opt => textContent(opt) === '12').props.onClick()
+  assert.deepEqual(picked, ['12:22'], 'H12: picking an hour keeps the existing minute')
+  minuteOpts.find(opt => textContent(opt) === '30').props.onClick()
+  assert.deepEqual(picked, ['12:22', '18:30'], 'H12: picking a minute keeps the existing hour')
+  hourOpts[0].props.onClick()
+  assert.deepEqual(picked, ['12:22', '18:30', ''], 'H12: the "—" entry clears the schedule (= turn it off)')
+
+  // 4) 样式必须真的在：fixed 面板、限高、选中态带引号
+  const css = harness.cssText()
+  assert.ok(/\.dshdr-time-panel\{[^}]*position:fixed/u.test(css), 'H12: the panel must be fixed so the scrollable modal cannot clip it')
+  assert.ok(/\.dshdr-time-col-list\{[^}]*max-height:180px[^}]*overflow-y:auto/u.test(css), 'H12: each column scrolls inside a 180px cap')
+  assert.ok(/\.dshdr-time-opt\[data-selected="1"\]\{[^}]*background/u.test(css), 'H12: the selected entry is highlighted (quoted selector — an unquoted [data-selected=1] is dropped)')
+  assert.doesNotMatch(css, /\[data-selected=1\]/u, 'H12: never ship the unquoted selector')
+
+  // 5) 空值仍然可以保存（这是「关掉定时」的唯一途径）
   const shutdownRow = walk(tree, node => String(node.props.className ?? '').includes('dshdr-restart-setting')
     && textContent(node).includes('Scheduled shutdown: daily at'))
   assert.ok(shutdownRow, 'H12: the shutdown row must exist')
   const saveButton = buttons(shutdownRow)[0]
   assert.ok(saveButton, 'H12: the shutdown row needs a save button')
-  assert.equal(saveButton.props.disabled, false, 'H12: an empty schedule must still be saveable (that is how you turn it off)')
+  assert.equal(saveButton.props.disabled, false, 'H12: an empty schedule must still be saveable')
   saveButton.props.onClick()
   await flush()
   assert.ok(posts.some((url) => /schedShutdownAt=/u.test(url)), 'H12: saving an empty time must reach the host')
 
   harness.unmount(mounted.hook)
-  passed++;console.log(`ok ${passed} - H12 schedule times use native selects and an empty value can be saved`)
+  harness.unmount(mount.hook)
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H12 the time picker is one trigger plus a dark in-app panel (no native list, no wheel)`)
 }
 
 // H18（2026-11-29 通读自查）：ScheduleRows.save 读的是 prefs 响应里的 schedule，而 0.4.15 之前的
