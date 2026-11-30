@@ -3603,6 +3603,10 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
       empty ? 'H12: an unset time is a single full-width "—" select' : 'H12: a set time is an hour select plus a minute select')
     assert.ok(found.every((select) => /^\d{2}$/u.test(String(select.props.value)) || select.props.value === ''),
       'H12: selects carry HH / MM values')
+    // 2026-11-30 真机：内层 select 还带着 dshdr-number，`.dshdr-restart-setting .dshdr-number`
+    // 优先级更高，把它们撑成 88px 并各带一圈边框 —— 「一个框」变成了「框里套两个框」。
+    assert.ok(found.every((select) => !String(select.props.className ?? '').includes('dshdr-number')),
+      'H12: the inner selects must not inherit the number-input class (it re-adds a border and 88px width)')
     // 一个外框：整组只该有一个带边框的容器，不再有两个各自带框的下拉。
     const pair = walk(built, node => String(node.props.className ?? '').includes('dshdr-time-pair'))
     assert.ok(pair, 'H12: the hour and minute share one bordered container')
