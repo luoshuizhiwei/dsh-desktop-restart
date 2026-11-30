@@ -1891,6 +1891,37 @@ assert.equal(takeoverResult.stale,true)
   console.log('PASS SCHED-1: the prefs response carries schedule so saving a schedule row no longer reads as "host too old"')
 }
 
+// 2026-11-30：历史统计口径换成「窗口关闭→窗口出现」（用户嘴里的重启时间）。
+// 三次重启的真实值是 4.2 / 5.1 / 3.8 秒，而旧的 readyWait 是 32/33/25 秒 —— 差了一个量级。
+// 钉住三件事：有 windowMs 就用它；统计只算有 windowMs 的样本；全都缺时才退回 readyWait 并标 metric。
+{
+  const h = await boot({ restartId: null })
+  const api = h.module.namespace.__test
+  // 用独立子目录：stateDir 里还有别的场景留下的 op，混进来会把样本数算错。
+  const dir = `${stateDir}\\winmetric`
+  const write = (id, op) => files.set(`${dir}\\op-${id}.json`, JSON.stringify({ schema: 1, id, profileId: 'p', result: 'ok', ...op }))
+  write('win-1', { startedAt: '2026-11-30T03:00:07.000Z', updatedAt: '2026-11-30T03:00:48.000Z', stages: { readyWait: 32196 }, windowMs: 4200, windowAt: '2026-11-30T03:00:15.200Z' })
+  write('win-2', { startedAt: '2026-11-30T02:16:13.000Z', updatedAt: '2026-11-30T02:16:56.000Z', stages: { readyWait: 33554 }, windowMs: 5100 })
+  write('win-3', { startedAt: '2026-11-30T01:20:33.000Z', updatedAt: '2026-11-30T01:21:07.000Z', stages: { readyWait: 25376 }, windowMs: 3800 })
+  write('old-1', { startedAt: '2026-11-20T01:20:33.000Z', updatedAt: '2026-11-20T01:21:07.000Z', stages: { readyWait: 30000 } })
+  const history = api.restartHistory(dir, 10)
+  const wins = history.items.filter((row) => Number.isFinite(row.windowMs))
+  assert.equal(wins.length, 3, 'the rows carry windowMs when the helper recorded it')
+  assert.equal(history.items.find((row) => row.at.startsWith('2026-11-20')).windowMs, null, 'an old record has no windowMs — it is not invented')
+  assert.equal(history.stats.metric, 'window', 'window spans win the metric when any exist')
+  assert.equal(history.stats.n, 3, 'the median counts window samples only — mixing readyWait would inflate it 6x')
+  assert.equal(history.stats.medianMs, 4200, 'median of 3.8 / 4.2 / 5.1 is 4.2s')
+  assert.equal(history.stats.maxMs, 5100, 'slowest window span')
+  // 全部缺 windowMs（老库）→ 退回 readyWait，并如实标 metric，界面才有依据说「约」。
+  const fallbackDir = `${dir}\\fallback`
+  files.set(`${fallbackDir}\\op-legacy.json`, JSON.stringify({ schema: 1, id: 'legacy', profileId: 'p', result: 'ok', startedAt: '2026-11-19T01:00:00.000Z', updatedAt: '2026-11-19T01:01:00.000Z', stages: { readyWait: 28000 } }))
+  const legacy = api.restartHistory(fallbackDir, 10)
+  assert.equal(legacy.stats.metric, 'readyWait', 'with no window data the metric falls back honestly')
+  assert.equal(legacy.stats.medianMs, 28000)
+  for (const dispose of h.disposers) dispose()
+  console.log('PASS WINDOW-METRIC: restart history reports window-close→window-shown, and falls back honestly')
+}
+
 for(const [value,expected] of [[undefined,false],[false,false],[true,true],['true',false]]) {
   const h=await boot({restartId:null,entryConfig:{headerRefresh:value}})
   const result=await h.request('/dsh-desktop-restart/api/status','GET')

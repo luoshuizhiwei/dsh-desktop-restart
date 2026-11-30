@@ -38,7 +38,8 @@ try {
       commandLine: '--token=abc',
     }, Date.now())
     assert.deepEqual(Object.keys(summary).sort(),
-      ['ageMs', 'argsPreserved', 'helperVerified', 'id', 'needsManualCheck', 'phase', 'reason', 'result', 'stages'].sort(),
+      // 2026-11-30：新增 windowMs（窗口关闭→出现），仍是数值字段，不是路径/命令行。
+      ['ageMs', 'argsPreserved', 'helperVerified', 'id', 'needsManualCheck', 'phase', 'reason', 'result', 'stages', 'windowMs'].sort(),
       '摘要字段固定，不夹带路径或命令行')
     assert.equal(summary.result, 'failed')
     assert.equal(summary.stages.stop, 20, '耗时取整到毫秒')

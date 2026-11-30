@@ -2352,9 +2352,23 @@ console.log(`ok ${passed} - collapsed sweep bar surfaces unreadable status and f
   const text = textContent(h.render(h.panelComponent, mount.hook).tree)
   const hits = text.split('Restarted').length - 1
   assert.equal(hits, 1, 'the restart outcome is stated once, not twice')
-  assert.match(text, /Down for 20s/u, 'the merged line keeps the downtime')
+  // 2026-11-30：这条 op 没有 windowMs（老记录），于是退回 downtimeMs 并带「约」。
+  assert.match(text, /in ~20s/u, 'without windowMs the line falls back to downtimeMs and marks it approximate')
   assert.match(text, /Check other plugins and tasks in the UI/u, 'the merged line keeps the reminder')
   h.unmount(mount.hook); h.dispose()
+
+  // 新记录带 windowMs（窗口关闭→出现）：必须是精确值、不带「约」，且不再出现"停机"。
+  const h2 = makeHarness(async () => reply(200, statusBody('off', {
+    restartOp: { id: 'ok-op2', result: 'ok', phase: 'ready', helperAlive: false, busy: false, windowMs: 4200 },
+    lastRestart: { hostReadyAt: '2026-11-19T02:59:23.000Z', downtimeMs: 20000 },
+  })))
+  await flush()
+  const mount2 = h2.render(h2.panelComponent)
+  await flush()
+  const text2 = textContent(h2.render(h2.panelComponent, mount2.hook).tree)
+  assert.match(text2, /in 4s \(window closed/u, 'windowMs wins over downtimeMs and names the window span')
+  assert.doesNotMatch(text2, /~4s/u, 'a measured window span is not approximate')
+  h2.unmount(mount2.hook); h2.dispose()
 }
 passed += 1
 console.log(`ok ${passed} - a successful restart states its outcome once, with downtime and reminder merged`)
@@ -3494,7 +3508,7 @@ if (!process.env.DSHDR_HISTCARD_CASE || process.env.DSHDR_HISTCARD_CASE === 'H11
   const card = on.render(() => cardEl.type(cardEl.props)).tree
   assert.ok(card, 'H11: the panel must show a restart-history card')
   assert.match(textContent(card), /median 30\.2s/u, 'H11: the card headline is the median')
-  assert.match(textContent(card), /This run, ready wait 36\.7s/u, 'H11: the card compares this run with the median')
+  assert.match(textContent(card), /This run 36\.7s/u, 'H11: the card compares this run with the median')
   const list = walk(card, node => node.props.className === 'dshdr-history-list')
   assert.ok(list, 'H11: the card needs a list container')
   const collectRows = (node, out = []) => {
@@ -3834,7 +3848,7 @@ if (!process.env.DSHDR_HISTPLACE_CASE || process.env.DSHDR_HISTPLACE_CASE === 'H
   })).tree
   const cardText = textContent(card)
   assert.match(cardText, /avg 30\.1s/u, 'H14: the headline carries the sample average next to the median')
-  assert.match(cardText, /This run, ready wait 25\.1s/u, 'H14: the card names which column "this run" uses')
+  assert.match(cardText, /This run 25\.1s/u, 'H14: the card names which column "this run" uses')
   assert.match(cardText, /2\.6s faster than median/u, 'H14: the gap follows the one-decimal values on screen (27.7 − 25.1)')
   assert.doesNotMatch(cardText, /2\.5s faster/u, 'H14: the gap must not round to 2.5 while the two numbers print 27.7 and 25.1')
   harness.unmount(instance.hook)
@@ -3865,7 +3879,7 @@ if (!process.env.DSHDR_HISTSHUT_CASE || process.env.DSHDR_HISTSHUT_CASE === 'H15
   const cardEl = walk(tree, node => node.type?.name === 'RestartHistoryCard')
   const card = harness.render(() => cardEl.type(cardEl.props)).tree
   const cardText = textContent(card)
-  assert.match(cardText, /This run, ready wait 25\.1s/u, 'H15: the this-run line still compares the last real restart')
+  assert.match(cardText, /This run 25\.1s/u, 'H15: the this-run line still compares the last real restart')
   assert.match(cardText, /2\.6s faster than median/u, 'H15: the comparison survives a scheduled shutdown')
   harness.unmount(instance.hook)
   passed++;console.log(`ok ${passed} - H15 a scheduled shutdown does not blank the last-restart cell`)
@@ -3960,13 +3974,13 @@ if (!process.env.DSHDR_TREND_CASE || process.env.DSHDR_TREND_CASE === 'H17') {
   // 定时关闭没有等就绪：留空位 + 虚线，不画成 0 高度。（左起第 2 根 = 11-26 那次关闭）
   assert.equal(bars[1].props.className, 'dshdr-trend-gap', 'H17: a shutdown keeps its slot as an empty gap')
   assert.equal(bars[1].props.style, undefined, 'H17: a gap carries no height at all')
-  assert.match(String(bars[1].props.title), /no ready-wait time/u, 'H17: the gap says why it is empty')
+  assert.match(String(bars[1].props.title), /no duration recorded/u, 'H17: the gap says why it is empty')
 
   // 颜色按结果走，失败那次标红；51.0 秒就是归一化的满格。
   assert.equal(bars[2].props.style.height, '100%', 'H17: the slowest sample fills the column')
   assert.equal(bars[2].props['data-tone'], 'error', 'H17: a failed restart reads as an error column')
   assert.equal(bars[0].props['data-tone'], 'ok', 'H17: a successful restart reads as an ok column')
-  assert.match(String(bars[2].props.title), /ready wait 51\.0s/u, 'H17: hovering spells out the exact time')
+  assert.match(String(bars[2].props.title), /51\.0s/u, 'H17: hovering spells out the exact time')
 
   // 少于 3 个样本不画（和「本次 vs 中位」同一个门槛）。
   const fewCard = harness.render(() => cardEl.type({ history: { stats, items: items.slice(0, 2) } })).tree

@@ -222,9 +222,18 @@ schedule off with a diagnostic explaining why.
 The panel's top row carries a "last restart" cell: how long the most recent restart took to
 become ready, so you can tell how long this one will roughly take. It sits next to the idle
 countdown, so it speaks about the last run only — the 10-run average lives in the card below,
-where it cannot be misread as "expected wait". That card's headline gives the median, average,
-fastest and slowest over the last 10 (one sample set, one place); then this run's ready-wait
-against the median; then one row per run (time, total, ready-wait, result).
+where it cannot be misread as "expected wait". The UI has exactly one notion of "how long did the restart take": **the window disappearing to
+the window coming back** (`windowMs`) — the span you perceive. It excludes the few seconds of
+identity checks and graceful shutdown beforehand, and the page load / handshake afterwards.
+
+That card's headline gives the median, average, fastest and slowest over the last 10 (one sample
+set, one place); then this run's duration against the median; then one row per run
+(time, duration, result). A leading "~" marks a pre-0.4.15 record whose window moment was never
+stamped, so the number falls back to launch→receipt.
+
+The diagnostic breakdown (pre-close, host ready, page receipt, total) still lands in
+`op-*.json` for troubleshooting but stays out of the UI — showing them side by side only invites
+"which one is the real restart time?".
 
 Above the rows sits a **ready-wait trend**: oldest on the left, newest on the right, bar
 height normalised against the slowest of those ten, colour by result (green ok, red failed,

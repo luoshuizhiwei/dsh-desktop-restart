@@ -84,6 +84,23 @@ const taskkillCalls = []
       // —— 解析不出 handle，等价「问不出来」；显式传 windowHandle 才回窗口结果。
       // 不递增 cimReads：这个调用不属于 CIM 身份查询，不能扰动 disappearBeforeKill
       // 一类按第 N 次 CIM 读取触发的时序。
+      // 2026-11-30：窗口句柄轮询（只读）也是 powershell，但它**不是** CIM 进程表查询 ——
+      // 不能计入 cimReads，否则「回执未齐前不轮询 CIM」那条性能断言会被它带偏。
+      if ((command === 'powershell.exe' || command === 'pwsh.exe')
+        && String(args[args.indexOf('-EncodedCommand') + 1] ?? '') !== '') {
+        const decoded = Buffer.from(String(args[args.indexOf('-EncodedCommand') + 1] ?? ''), 'base64').toString('utf16le')
+        const isWindowProbe = decoded.includes('MainWindowHandle')
+        const isForegroundProbe = decoded.includes('DshRestartForeground')
+        // 只有「只读句柄探测」在没设 windowHandle 时回 0；**抬窗口**那条
+        // （DshRestartForeground）必须维持原行为（落进 CIM → 解析不出 → 问不出来），
+        // 否则「问不出来时不写窗口字段」那条老断言会被推翻。
+        if (isWindowProbe && !isForegroundProbe && windowHandle === null) {
+          return '{"handle":0}'
+        }
+        if (isWindowProbe && windowHandle !== null && !isForegroundProbe) {
+          return JSON.stringify({ handle: windowHandle })
+        }
+      }
       if (windowHandle !== null && (command === 'powershell.exe' || command === 'pwsh.exe')) {
         const encoded = String(args[args.indexOf('-EncodedCommand') + 1] ?? '')
         if (Buffer.from(encoded, 'base64').toString('utf16le').includes('MainWindowHandle')) {
@@ -405,6 +422,23 @@ console.log('PASS PROXY: off clears inherited values; on follows the system sett
   assert.equal(untouched.handoffFile, null, 'a handoff without handoffPath is left alone')
   assert.ok(!untouched.notes.some((line) => line.includes('handoff description redacted')), 'no handoff-redaction claim when there was no handoff file')
   console.log('PASS HANDOFF REDACTION: the helper rewrites its consumed handoff into a path-free receipt; legacy handoffs are untouched')
+}
+
+// 2026-11-30：用户要的「重启时间」= 窗口关闭 → 窗口重新出现。helper 在杀主进程时打点，
+// 拉起后每 300ms 探一次窗口句柄（只读，不抬窗口），第一次非零即「窗口出现」。
+{
+  const withWindow = await runHelperScenario({ foreignPath: targetExe, foreignListener: false, startNewHost: true, windowHandle: 4321 })
+  assert.equal(typeof withWindow.operation.windowMs, 'number', 'the op records the window-close→window-shown span')
+  assert.ok(withWindow.operation.windowMs >= 0, 'the span is non-negative')
+  assert.equal(typeof withWindow.operation.windowAt, 'string', 'it also records when the window appeared, for diagnosis')
+  assert.ok(withWindow.notes.some((line) => line.includes('window shown after')), 'the log states the span')
+  assert.notEqual(withWindow.operation.result, 'unknown', 'probing the window must not disturb the restart conclusion')
+
+  // 探不到窗口（句柄恒为 0 / 查询失败）→ 不写 windowMs，绝不编一个数。
+  const noWindow = await runHelperScenario({ foreignPath: targetExe, foreignListener: false, startNewHost: true })
+  assert.equal(noWindow.operation.windowMs, undefined, 'no window handle means no duration — not a guess')
+  assert.ok(!noWindow.notes.some((line) => line.includes('window shown after')), 'no claim without evidence')
+  console.log('PASS WINDOW SPAN: the helper times close→shown, and stays silent when it cannot see the window')
 }
 
 const newHostReady = await runHelperScenario({ foreignPath: targetExe, foreignListener: false, startNewHost: true })
