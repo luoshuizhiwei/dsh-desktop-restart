@@ -3597,12 +3597,18 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
       for (const child of (Array.isArray(node.children) ? node.children : [node.children])) collect(child)
     }
     collect(built)
-    assert.equal(found.length, 2, 'H12: each time field is an hour select plus a minute select')
+    // 2026-11-30：时/分合成一个外框后，空值只渲染一个占满的「—」，有值才拆成两个。
+    const empty = String(field.props.value ?? '') === ''
+    assert.equal(found.length, empty ? 1 : 2,
+      empty ? 'H12: an unset time is a single full-width "—" select' : 'H12: a set time is an hour select plus a minute select')
     assert.ok(found.every((select) => /^\d{2}$/u.test(String(select.props.value)) || select.props.value === ''),
       'H12: selects carry HH / MM values')
+    // 一个外框：整组只该有一个带边框的容器，不再有两个各自带框的下拉。
+    const pair = walk(built, node => String(node.props.className ?? '').includes('dshdr-time-pair'))
+    assert.ok(pair, 'H12: the hour and minute share one bordered container')
     selects += found.length
   }
-  assert.equal(selects, 4, 'H12: two time rows, four selects in total')
+  assert.equal(selects, 3, 'H12: one set time (2 selects) + one unset time (1 select)')
 
   const shutdownRow = walk(tree, node => String(node.props.className ?? '').includes('dshdr-restart-setting')
     && textContent(node).includes('Scheduled shutdown: daily at'))
