@@ -2180,7 +2180,9 @@ if (!process.env.DSHDR_EXPIRE_CASE || process.env.DSHDR_EXPIRE_CASE === 'E7') {
   assert.equal(occurrences, 1, `E7: 「有任务在跑」只出现一次（实际 ${occurrences} 次）`)
   assert.doesNotMatch(text, /asked once more|再确认一次|确认要继续吗/u, 'E7: 不得再出现过时文案')
   assert.match(text, /valid for 15s|15 秒内有效/u, 'E7: 确认行必须带剩余秒数')
-  assert.match(text, /click twice to force-restart|点两次强制重启/u, 'E7: 黄色提示条为新文案')
+  // 2026-11-30：措辞从「点两次强制重启」改成「连点两次即强制执行」—— 原文读起来像
+  // 「点两次就会重启」，没点出「这是强制、会打断任务」。
+  assert.match(text, /click twice to force it|连点两次即强制执行/u, 'E7: 黄色提示条为新文案')
   h.unmount(mount.hook)
   passed++;console.log(`ok ${passed} - E7 the busy panel shows the guard once with the fresh copy`)
 }
@@ -3671,6 +3673,46 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   harness.unmount(mount.hook)
   harness.dispose()
   passed++;console.log(`ok ${passed} - H12 the time picker is one trigger plus a dark in-app panel (no native list, no wheel)`)
+}
+
+// H19（2026-11-30 真机）：三个只有截图/实机才能发现、单看数据看不出来的毛病。
+//   ① 点开 11:00 时小时列停在「—/00/01…」，11 在视口外、整列没有高亮 —— 用户看不到自己
+//      选的是几点（分钟列恰好 00 在顶部，所以只有小时列出问题）。
+//   ② 趋势柱被 flex:1 拉到 60.7 CSS px 宽、最高才 26px，读起来是一排色块而不是趋势。
+//   ③ 文案：摘要行「最快 25.1 · 最慢 51.0」缺单位、明细表却写英文 " s"；「点两次强制重启」
+//      读起来像「点两次就会重启」，没点出这是强制。
+if (!process.env.DSHDR_TEXTPOLISH_CASE || process.env.DSHDR_TEXTPOLISH_CASE === 'H19') {
+  const harness = makeHarness(async () => reply(200, statusBody('off')))
+  const clientSource = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
+
+  // ① 展开后必须把两列滚到选中项（手算 scrollTop；scrollIntoView 会把外层面板一起滚）
+  assert.match(clientSource, /list\.scrollTop = Math\.max\(0, itemTop - /u,
+    'H19: opening the picker must scroll each column to the selected entry')
+  assert.match(clientSource, /querySelector\('\[data-selected="1"\]'\)/u,
+    'H19: it looks for the selected entry by the quoted attribute selector')
+  assert.doesNotMatch(clientSource, /scrollIntoView\(/u,
+    'H19: scrollIntoView would also scroll the settings modal underneath — compute scrollTop instead')
+
+  // ② 柱宽固定 18px、整组贴右（右端是「现在」，对齐明细第一行）
+  const css = harness.cssText()
+  assert.ok(/\.dshdr-trend-bar\{[^}]*flex:0 0 18px/u.test(css),
+    'H19: each bar is a fixed 18px — flex:1 stretched them and turned the trend into blocks')
+  assert.ok(/\.dshdr-trend\{[^}]*justify-content:flex-end/u.test(css),
+    'H19: the group hugs the right edge')
+  assert.ok(/\.dshdr-trend-gap\{[^}]*flex:0 0 18px/u.test(css), 'H19: an empty slot keeps the same width as a bar')
+
+  // ③ 文案
+  assert.match(clientSource, /最快 \{min\} 秒 · 最慢 \{max\} 秒/u,
+    'H19: fastest/slowest carry the same unit as median/average')
+  assert.match(clientSource, /连点两次即强制执行/u,
+    'H19: "点两次强制重启" reads as "click twice and it restarts" — say it forces')
+  assert.match(clientSource, /schedOffOption: "关闭"/u,
+    'H19: the unset entry says 关闭, not a bare dash that looks like a divider')
+  assert.doesNotMatch(clientSource, /toFixed\(1\) \+ " s"/u,
+    'H19: the detail rows must not print a bare English " s" inside a Chinese UI')
+
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H19 picker scrolls to the selection; bars are 18px and right-aligned; units and wording fixed`)
 }
 
 // H18（2026-11-29 通读自查）：ScheduleRows.save 读的是 prefs 响应里的 schedule，而 0.4.15 之前的
