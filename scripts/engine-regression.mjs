@@ -53,6 +53,20 @@ const taskkillCalls = []
     static now() { return clock }
   }
   const childProcess = {
+    // 2026-11-30：窗口等待改用 execFile（异步，不阻塞就绪等待）。桩里同步回调，
+    // 由调用方的 microtask 继续；elapsedMs 固定 120ms 便于断言。
+    execFile(command, args, options, callback) {
+      if (command === 'powershell.exe' || command === 'pwsh.exe') {
+        const decoded = Buffer.from(String(args[args.indexOf('-EncodedCommand') + 1] ?? ''), 'base64').toString('utf16le')
+        if (decoded.includes('MainWindowHandle') && decoded.includes('Stopwatch')) {
+          const handle = windowHandle === null ? 0 : windowHandle
+          callback(null, JSON.stringify({ elapsedMs: windowHandle === null ? 20000 : 120, handle }))
+          return { kill() {} }
+        }
+      }
+      callback(Object.assign(new Error('fixture: unexpected execFile'), { code: 'ENOENT' }))
+      return { kill() {} }
+    },
     execFileSync(command, args) {
       // 2026-11-24：代理策略要读系统代理开关。默认（systemProxy === null）模拟
       // 「读不出来」——生产上会原样保留环境变量，与既有用例的期望一致。
@@ -303,7 +317,11 @@ if (captureChildOutput) handoff.captureChildOutput = true
     operationFiles.set(handoffPath, JSON.stringify(handoff))
   }
   let coreError=null
-  return helperApi.performRestart(handoff, (line) => notes.push(line)).catch(error=>{if(!throwCore)throw error;coreError=error.message}).then(() => ({ coreError, noticesSent, noticeRecords:[...operationFiles.entries()].filter(([file])=>win32.basename(file).startsWith('notice-') && file.endsWith('.json')).map(([,value])=>JSON.parse(value)), originalOp, rawOp:operationFiles.get(opPath), lockPresent:operationFiles.has(lockPath), cookieHealth:authCookieFailure?JSON.parse(operationFiles.get('C:\\virtual\\health.json')):null, killed, taskkillCalls, notes, launchEnvs, launchCalls, openCalls, closeCalls, processes: [...processes.keys()], listeners: [...listeners], operation: legacyHandoff ? null : (opReadError === 'json' ? null : JSON.parse(operationFiles.get(opPath))), cimReads, cimReadResult: helperApi.queryApplicationProcesses('app.exe'), handoffFile: operationFiles.get(handoffPath) ?? null }))
+  return helperApi.performRestart(handoff, (line) => notes.push(line)).catch(error=>{if(!throwCore)throw error;coreError=error.message}).then(async () => {
+    // 窗口监视是 fire-and-forget，读 op 前先让它那几个 microtask 落地。
+    for (let i = 0; i < 5; i += 1) await Promise.resolve()
+    return ({ coreError, noticesSent, noticeRecords:[...operationFiles.entries()].filter(([file])=>win32.basename(file).startsWith('notice-') && file.endsWith('.json')).map(([,value])=>JSON.parse(value)), originalOp, rawOp:operationFiles.get(opPath), lockPresent:operationFiles.has(lockPath), cookieHealth:authCookieFailure?JSON.parse(operationFiles.get('C:\\virtual\\health.json')):null, killed, taskkillCalls, notes, launchEnvs, launchCalls, openCalls, closeCalls, processes: [...processes.keys()], listeners: [...listeners], operation: legacyHandoff ? null : (opReadError === 'json' ? null : JSON.parse(operationFiles.get(opPath))), cimReads, cimReadResult: helperApi.queryApplicationProcesses('app.exe'), handoffFile: operationFiles.get(handoffPath) ?? null })
+  })
 }
 
 // Same image and same executable, different profile: only the old host tree is eligible.
