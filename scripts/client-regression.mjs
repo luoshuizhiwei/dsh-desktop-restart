@@ -3706,6 +3706,12 @@ if (!process.env.DSHDR_TEXTPOLISH_CASE || process.env.DSHDR_TEXTPOLISH_CASE === 
     'H19: it looks for the selected entry by the quoted attribute selector')
   assert.doesNotMatch(clientSource, /scrollIntoView\(/u,
     'H19: scrollIntoView would also scroll the settings modal underneath — compute scrollTop instead')
+  // 2026-11-30 真机：已设时间时点选择器「闪一下就收回」——面板自己把列滚到选中项，
+  // 那次 scroll 被 window 的捕获监听抓到，立刻收起。监听必须放过面板内部的滚动。
+  assert.match(clientSource, /const onScroll = \(event\) => \{[\s\S]{0,260}panelRef\.current\.contains\(target\)\) return;/u,
+    'H19: the scroll handler must ignore scrolls that happen inside the panel itself')
+  assert.doesNotMatch(clientSource, /const onScroll = \(\) => setOpen\(false\)/u,
+    'H19: a blanket scroll-to-close handler makes the picker flash shut whenever it centres a selected value')
 
   // ② 柱宽固定 18px、整组贴右（右端是「现在」，对齐明细第一行）
   const css = harness.cssText()
