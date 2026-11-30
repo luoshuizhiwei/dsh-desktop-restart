@@ -454,7 +454,10 @@ console.log('PASS PROXY: off clears inherited values; on follows the system sett
 
   // 探不到窗口（句柄恒为 0 / 查询失败）→ 不写 windowMs，绝不编一个数。
   const noWindow = await runHelperScenario({ foreignPath: targetExe, foreignListener: false, startNewHost: true })
-  assert.equal(noWindow.operation.windowMs, undefined, 'no window handle means no duration — not a guess')
+  // 2026-11-30：探不到时明确写 null + windowProbe:'timeout'，表示「这次没量到」，
+  // 而不是「量到 0 秒」；界面看到一个数字都不显示。
+  assert.equal(noWindow.operation.windowMs, null, 'no window handle means no duration — not a guess')
+  assert.equal(noWindow.operation.windowProbe, 'timeout', 'the record says the probe timed out instead of staying silent')
   assert.ok(!noWindow.notes.some((line) => line.includes('window shown after')), 'no claim without evidence')
   console.log('PASS WINDOW SPAN: the helper times close→shown, and stays silent when it cannot see the window')
 }
