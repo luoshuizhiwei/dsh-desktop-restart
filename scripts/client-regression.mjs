@@ -3689,6 +3689,69 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   passed++;console.log(`ok ${passed} - H12 the time picker is one trigger plus a dark in-app panel (no native list, no wheel)`)
 }
 
+// H20（2026-12-01 真机）：设了 8 点定时关闭，点保存后没有任何反馈，用户不知道到底存没存进去。
+// 现在两条：①保存成功后 2.5 秒内出现「已保存」；②下面常显「已生效：…」，随时能确认当前设置。
+if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20') {
+  const posts = []
+  let schedule = { restartHours: 0, restartAt: '', shutdownAt: '', force: false }
+  const harness = makeHarness(async (url, options) => {
+    if (options.method === 'POST') {
+      posts.push(url)
+      const q = new URL('http://x' + url).searchParams
+      // 模拟「用户把定时关闭设成 08:00 并保存」：宿主存下 08:00 并在响应里回填。
+      if (q.has('schedShutdownAt')) schedule = { ...schedule, shutdownAt: '08:00' }
+      if (q.has('schedForce')) schedule = { ...schedule, force: q.get('schedForce') === '1' }
+      return reply(200, { ok: true, schedule })
+    }
+    return reply(200, statusBody('off', { schedule }))
+  })
+  const section = harness.render(harness.settingsComponent).tree
+  const row = walk(section, node => node.type?.name === 'ScheduleRows')
+  const mounted = harness.render(row.type)
+  await flush()
+  let tree = harness.render(row.type, mounted.hook).tree
+
+  const statusOf = (t) => walk(t, node => String(node.props?.className ?? '').includes('dshdr-sched-status'))
+  // 初始（全空）：常显摘要必须说清楚「都是关闭的」，而不是留白。
+  const initial = textContent(statusOf(tree))
+  assert.match(initial, /Active: scheduled restart and shutdown are both off/u,
+    'H20: with nothing set the line says both are off, not blank')
+  assert.doesNotMatch(initial, /Saved/u, 'H20: no "Saved" before any save')
+
+  // 保存「定时关闭：每天 08:00」
+  const shutdownRow = walk(tree, node => String(node.props.className ?? '').includes('dshdr-restart-setting')
+    && textContent(node).includes('Scheduled shutdown'))
+  assert.ok(shutdownRow, 'H20: the shutdown row exists')
+  const saveBtn = buttons(shutdownRow)[0]
+  assert.ok(saveBtn, 'H20: the shutdown row has a save button')
+  saveBtn.props.onClick()
+  await flush()
+  tree = harness.render(row.type, mounted.hook).tree
+  assert.ok(posts.some((url) => /schedShutdownAt=/u.test(url)), 'H20: the save reached the host')
+  const afterSave = statusOf(tree)
+  assert.equal(afterSave.props['data-saved'], '1', 'H20: a successful save is marked as saved')
+  assert.equal(afterSave.props['data-tone'], 'ok', 'H20: the confirmation uses the ok tone, not the warning colour')
+  assert.match(textContent(afterSave), /Saved · Active:/u, 'H20: it says both "Saved" and what is now active')
+  // 真正要解决的那件事：设完之后能一眼看到「每天 08:00 定时关闭」已经生效。
+  assert.match(textContent(afterSave), /shut down daily at 08:00/u,
+    'H20: the standing summary names the schedule the user just set')
+  assert.equal(afterSave.props.role, 'status', 'H20: screen readers announce it')
+  assert.equal(afterSave.props['aria-live'], 'polite', 'H20: politely, without stealing focus')
+
+  // 2.5 秒后回到常驻摘要
+  harness.fireTimer(2500)
+  await flush()
+  tree = harness.render(row.type, mounted.hook).tree
+  const later = statusOf(tree)
+  assert.equal(later.props['data-saved'], undefined, 'H20: the confirmation clears itself')
+  assert.match(textContent(later), /Active:/u, 'H20: the standing summary stays')
+  assert.doesNotMatch(textContent(later), /Saved/u, 'H20: no stale "Saved" label')
+
+  harness.unmount(mounted.hook)
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H20 saving a schedule confirms with "Saved" and always shows what is active`)
+}
+
 // H19（2026-11-30 真机）：三个只有截图/实机才能发现、单看数据看不出来的毛病。
 //   ① 点开 11:00 时小时列停在「—/00/01…」，11 在视口外、整列没有高亮 —— 用户看不到自己
 //      选的是几点（分钟列恰好 00 在顶部，所以只有小时列出问题）。
