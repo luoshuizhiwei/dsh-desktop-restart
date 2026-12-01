@@ -3801,7 +3801,7 @@ if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 
   assert.equal(buttons(tree).filter(b => textContent(b) === 'Discard').length, 0, 'H21: no coupled form-wide discard')
   const css = harness.cssText()
   assert.ok(/\.dshdr-field-main\{[^}]*display:flex/u.test(css), 'H21: control and its save button share one row')
-  assert.ok(/\.dshdr-field-save\{[^}]*margin-left:auto/u.test(css), 'H21: all save buttons share the right edge')
+  assert.ok(/\.dshdr-field-buttons\{[^}]*margin-left:auto/u.test(css), "H21: every field button group shares the same right edge")
   assert.ok(/\.dshdr-field-save\{[^}]*min-width:64px/u.test(css), 'H21: saving/saved labels do not resize the button, and it matches the 34px control row')
   assert.doesNotMatch(css, /dshdr-form-footer|dshdr-sched-spacer|dshdr-restart-setting>/u, 'H21: no global footer or column hacks')
   setVal(inputById(tree, 'dshdr-countdown'), 9)
@@ -3838,6 +3838,45 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   harness.unmount(mounted.hook)
   harness.dispose()
   passed++;console.log(`ok ${passed} - H23 a failed field never rolls back or blocks another field`)
+}
+
+// H24（2026-12-01）：已生效的定时必须能一键取消，不必先打开选择器再保存。
+if (!process.env.DSHDR_SCHEDCANCEL_CASE || process.env.DSHDR_SCHEDCANCEL_CASE === 'H24') {
+  const posts = []
+  let schedule = { restartHours: 6, restartAt: '11:00', shutdownAt: '08:00', force: false }
+  const harness = makeHarness(async (url, options) => {
+    if (options.method === 'POST') {
+      posts.push(url)
+      const q = new URL('http://x' + url).searchParams
+      if (q.has('schedRestartHours')) schedule = { ...schedule, restartHours: Number(q.get('schedRestartHours')) }
+      if (q.has('schedRestartAt')) schedule = { ...schedule, restartAt: q.get('schedRestartAt') }
+      if (q.has('schedShutdownAt')) schedule = { ...schedule, shutdownAt: q.get('schedShutdownAt') }
+      return reply(200, { ok: true })
+    }
+    return reply(200, statusBody('off', { schedule }))
+  })
+  const section = harness.render(harness.settingsComponent).tree
+  const form = formOf(section)
+  const mounted = harness.render(form.type)
+  await flush()
+  let tree = harness.render(form.type, mounted.hook).tree
+  const cancelFor = (key) => buttons(fieldByKey(tree, key)).find(b => String(b.props?.className ?? '').includes('dshdr-field-cancel')) ?? null
+  for (const [key, query] of [['hours', 'schedRestartHours=0'], ['restartAt', 'schedRestartAt='], ['shutdownAt', 'schedShutdownAt=']]) {
+    const before = posts.length
+    const cancel = cancelFor(key)
+    assert.ok(cancel, `H24: ${key} exposes a direct cancellation action`)
+    cancel.props.onClick()
+    await flush()
+    tree = harness.render(form.type, mounted.hook).tree
+    assert.equal(posts.length, before + 1, `H24: ${key} writes exactly one preference`)
+    assert.ok(posts[posts.length - 1].endsWith(query), `H24: ${key} is disabled on the host`)
+    assert.equal(cancelFor(key), null, `H24: ${key} no longer offers cancellation once disabled`)
+  }
+  assert.match(textContent(walk(tree, node => String(node.props?.className ?? '').includes('dshdr-form-status'))),
+    /Active: scheduled restart and shutdown are both off/u, 'H24: the saved summary confirms all schedules are off')
+  harness.unmount(mounted.hook)
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H24 every active schedule can be cancelled with one independent click`)
 }
 
 // H22（2026-12-01 用户选 A）：时间选择器的细节照通用做法对齐 ——
