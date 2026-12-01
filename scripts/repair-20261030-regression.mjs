@@ -56,7 +56,7 @@ for(const kind of ['cookie','countdown','warn'])for(const stuck of ['transport',
     const tg=walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Show Cookie details')
     if(tg&&tg.props.checked!==true){tg.props.onChange({target:{checked:true}});await flush();tree=h.render(component,ui.hook).tree}
   }
-  const control=kind==='cookie'?buttons(tree).find(b=>b.props.onClick):buttons(tree).find(b=>/^(Save)$/i.test(textContent(b).trim()))
+  const control=kind==='cookie'?buttons(tree).find(b=>b.props.onClick):buttons(walk(tree,n=>n.props?.['data-field']===(kind==='countdown'?'countdown':'warnExpire'))).find(b=>/^(Save)$/i.test(textContent(b).trim()))
   assert.equal(control.props.disabled,false);control.props.onClick();await flush()
   h.fireTimer(10000);await flush()
   tree=h.render(component,ui.hook).tree
@@ -65,7 +65,7 @@ for(const kind of ['cookie','countdown','warn'])for(const stuck of ['transport',
     assert.match(textContent(tree),/Save outcome is unconfirmed/)
     assert.equal(walk(tree,n=>n.type==='input' && /back.?up/i.test(n.props['aria-label']??'')).props.checked,true)
   }else{
-    // 表单版：POST 悬挂 → 10 秒读回超时 → savePreference 返回 reconciled → 表单回滚到 saved 并报错；
+    // 表单版：POST 悬挂 → 10 秒读回超时 → savePreference 返回 reconciled → 只提交这个字段的服务端真值；
     // 夹具的 /status 在 wrote 后返回新值，所以读回应显示服务端的 12/20，而不是退回旧值。
     assert.equal(walk(tree,n=>n.type==='input'&&n.props?.id===fieldId).props.value,kind==='countdown'?'12':'20','lost POST response uses server value rather than false rollback')
     assert.match(textContent(tree),/Save outcome is unconfirmed|could not be confirmed|unconfirmed/iu,'the form says the outcome is unconfirmed')
