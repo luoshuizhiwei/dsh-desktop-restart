@@ -3709,6 +3709,12 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   // 4) 样式必须真的在：fixed 面板、限高、选中态带引号
   const css = harness.cssText()
   assert.ok(/\.dshdr-time-panel\{[^}]*position:fixed/u.test(css), 'H12: the panel must be fixed so the scrollable modal cannot clip it')
+  // 2026-12-01 真机：面板半透明，能透过它看到下面的行文字。bg-layer-2 是半透明叠层，
+  // 官方用它是「bg-base 垫底 + layer-2 叠加」两层；这里必须同样两层，否则就是透的。
+  assert.ok(/\.dshdr-time-panel\{[^}]*background-color:var\(--dsw-alias-bg-base/u.test(css),
+    'H12: the panel needs an opaque base colour underneath — layer-2 alone is translucent')
+  assert.ok(/\.dshdr-time-panel\{[^}]*background-image:linear-gradient\(var\(--dsw-alias-bg-layer-2/u.test(css),
+    'H12: and the layer-2 tint is painted on top of that base')
   assert.ok(/\.dshdr-time-col-list\{[^}]*max-height:180px[^}]*overflow-y:auto/u.test(css), 'H12: each column scrolls inside a 180px cap')
   assert.ok(/\.dshdr-time-opt\[data-selected="1"\]\{[^}]*background/u.test(css), 'H12: the selected entry is highlighted (quoted selector — an unquoted [data-selected=1] is dropped)')
   assert.doesNotMatch(css, /\[data-selected=1\]/u, 'H12: never ship the unquoted selector')
