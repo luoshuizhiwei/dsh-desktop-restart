@@ -3789,6 +3789,10 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
   assert.ok(posts.some((url) => /schedShutdownAt=08%3A00/u.test(url)), 'H20: the save reached the host with 08:00')
+  // 2026-12-01 用户问「每改一个就要保存整个重启行为吗？」—— 不是：只提交与上次保存值不同的字段。
+  assert.equal(posts.length, 1, 'H20: editing one field writes exactly one preference, not the whole block')
+  assert.doesNotMatch(posts[0], /countdown=|warnExpire=|schedRestartHours=|schedRestartAt=|schedForce=/u,
+    'H20: the untouched fields are not rewritten')
   const afterSave = statusOf(tree)
   assert.equal(afterSave.props['data-saved'], '1', 'H20: a successful save is marked as saved')
   assert.match(textContent(afterSave), /Saved · Active:/u, 'H20: it says both "Saved" and what is now active')
@@ -3854,8 +3858,15 @@ if (!process.env.DSHDR_TEXTPOLISH_CASE || process.env.DSHDR_TEXTPOLISH_CASE === 
   // ① 展开后必须把两列滚到选中项（手算 scrollTop；scrollIntoView 会把外层面板一起滚）
   // 2026-12-01：改成「第几项 × 实测行距」的算术（offsetTop 依赖 offsetParent，
   // 列表没定位时算出来是相对面板的，真机上滚不动）。
-  assert.match(clientSource, /list\.scrollTop = Math\.max\(0, index \* rowStep - /u,
+  // 2026-12-01 真机：两列选中块不在同一条水平线上（分钟 00 贴顶、小时 12 居中，差 135px）。
+  // 修法是两列上下各留 (180-行高)/2 的空白，然后 scrollTop = 序号 × 行距 —— 两列同一公式，
+  // 选中项必然对齐在同一条中线上。所以这里断言的是「不带居中偏移」的公式 + 留白存在。
+  assert.match(clientSource, /list\.scrollTop = Math\.max\(0, index \* rowStep\)/u,
     'H19: opening the picker must scroll each column to the selected entry')
+  assert.doesNotMatch(clientSource, /index \* rowStep - /u,
+    'H19: the centring offset now comes from the list padding, not from the scroll formula')
+  assert.ok(/\.dshdr-time-col-list\{[^}]*padding:76px/u.test(harness.cssText()),
+    'H19: each column keeps 76px of padding so any entry can sit on the centre line')
   assert.match(clientSource, /getAttribute\("data-index"\)/u,
     'H19: the target row is found by data-index, not by a layout query')
   assert.doesNotMatch(clientSource, /selected\.offsetTop/u,
