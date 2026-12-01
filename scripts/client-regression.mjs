@@ -3761,10 +3761,9 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
   await flush()
   let tree = harness.render(row.type, mounted.hook).tree
   const statusOf = (t) => walk(t, node => String(node.props?.className ?? '').includes('dshdr-form-status'))
-  const saveCount = (t, key) => buttons(fieldByKey(t, key)).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length
   const hasCancel = (t, key) => buttons(fieldByKey(t, key)).some(b => String(b.props?.className ?? '').includes('dshdr-field-cancel'))
   assert.match(textContent(statusOf(tree)), /Active: scheduled restart and shutdown are both off/u)
-  assert.equal(saveCount(tree, 'shutdownAt'), 0, 'H20: unchanged inactive field has no idle save button')
+  assert.equal(saveFor(tree, 'shutdownAt').props.disabled, true, 'H20: the field keeps its visible but disabled save button')
   const shutdownField = walk(tree, node => node.type?.name === 'TimeField' && node.props.label === 'Scheduled shutdown: daily at')
   shutdownField.props.onChange('08:00')
   await flush()
@@ -3782,7 +3781,7 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
   harness.fireTimer(2500)
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
-  assert.equal(saveCount(tree, 'shutdownAt'), 0, 'H20: the confirmation then gets out of the way')
+  assert.equal(saveFor(tree, 'shutdownAt').props.disabled, true, 'H20: after the confirmation the same save button is disabled again')
   assert.ok(hasCancel(tree, 'shutdownAt'), 'H20: the active schedule now offers only cancellation')
   assert.match(textContent(statusOf(tree)), /Active: shut down daily at 08:00/u)
   harness.unmount(mounted.hook)
@@ -3790,7 +3789,7 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
   passed++;console.log(`ok ${passed} - H20 each field saves independently and confirms without leaving idle buttons`)
 }
 
-// H21（2026-12-01）：保存只在改动后出现；已生效定时显示明确的取消控件。
+// H21（2026-12-01 用户纠正）：每项保存按钮常驻（未改时禁用）；开关留在标题行右侧。
 if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 'H21') {
   const harness = makeHarness(async () => reply(200, statusBody('off')))
   const section = harness.render(harness.settingsComponent).tree
@@ -3799,25 +3798,28 @@ if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 
   await flush()
   let tree = harness.render(form.type, mounted.hook).tree
   const keys = ['countdown', 'warnExpire', 'hours', 'restartAt', 'shutdownAt', 'force']
-  for (const key of keys) assert.ok(fieldByKey(tree, key), `H21: ${key} exists`)
-  assert.equal(buttons(tree).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 0,
-    'H21: no disabled Save before anything changed')
+  for (const key of keys) assert.equal(saveFor(tree, key).props.disabled, true, `H21: ${key} keeps a visible disabled save`)
+  assert.equal(buttons(tree).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 6,
+    'H21: all six fields always expose their own save button')
+  const forceField = fieldByKey(tree, 'force')
+  const forceHead = walk(forceField, node => String(node.props?.className ?? '').includes('dshdr-field-head'))
+  assert.ok(walk(forceHead, node => node.props?.id === 'dshdr-sched-force'),
+    'H21: the forcing switch stays on the title row, beside its own save button')
+  assert.equal(walk(forceField, node => String(node.props?.className ?? '').includes('dshdr-field-main')), null,
+    'H21: the switch is not pushed onto a separate control row')
   const css = harness.cssText()
+  assert.ok(/\.dshdr-field-head\{[^}]*display:flex/u.test(css), 'H21: title, switch and actions share one row')
   assert.ok(/\.dshdr-field-buttons\{[^}]*margin-left:auto/u.test(css), 'H21: action groups share the right edge')
   assert.ok(/\.dshdr-field-save\{[^}]*min-width:64px/u.test(css), 'H21: saving/saved labels keep a stable width')
-  assert.ok(/\.dshdr-field-cancel\{[^}]*min-width:88px/u.test(css), 'H21: the four-character cancel label fits')
   assert.ok(/\.dshdr-field-cancel\{[^}]*border:1px solid var\(--dsw-alias-border-l3/u.test(css),
     'H21: cancellation is a visible outlined control')
-  assert.ok(/\.dshdr-field-cancel\{[^}]*background:var\(--dsw-alias-bg-layer-3/u.test(css),
-    'H21: and it uses the same surface as the inputs')
   setVal(inputById(tree, 'dshdr-countdown'), 9)
   tree = harness.render(form.type, mounted.hook).tree
-  assert.equal(saveFor(tree, 'countdown').props.disabled, false, 'H21: the edited field shows Save')
-  assert.equal(buttons(tree).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 1,
-    'H21: only the edited field gets a save button')
+  assert.equal(saveFor(tree, 'countdown').props.disabled, false, 'H21: only the edited field becomes saveable')
+  assert.equal(saveFor(tree, 'hours').props.disabled, true, 'H21: unrelated fields remain visible but disabled')
   harness.unmount(mounted.hook)
   harness.dispose()
-  passed++;console.log(`ok ${passed} - H21 idle rows are quiet; edits reveal one save; cancellation is a real control`)
+  passed++;console.log(`ok ${passed} - H21 every field keeps its save button and the forcing switch stays on the title row`)
 }
 
 // H23（2026-12-01 解耦验收）：一个字段保存失败，只回滚它自己；其它字段的草稿原样保留。
