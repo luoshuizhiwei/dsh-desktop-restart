@@ -3616,8 +3616,9 @@ if (!process.env.DSHDR_SCHEDGRID_CASE || process.env.DSHDR_SCHEDGRID_CASE === 'H
   const harness = makeHarness(async () => reply(200, statusBody('off')))
   const css = harness.cssText()
   assert.ok(/\.dshdr-field\{[^}]*display:grid/u.test(css), 'H9: every setting uses one grid row')
-  assert.ok(/grid-template-columns:minmax\(0,1fr\) 240px 96px auto/u.test(css), 'H9: all rows share the same control, action and switch columns')
+  assert.ok(/grid-template-columns:minmax\(0,1fr\) 160px 72px auto/u.test(css), 'H9: all rows share the same control, action and switch columns')
   assert.ok(/\.dshdr-field-label\{[^}]*white-space:nowrap/u.test(css), 'H9: labels never wrap onto a second line')
+  assert.doesNotMatch(css, /\.dshdr-field-label\{[^}]*text-overflow:ellipsis/u, 'H9: labels are never ellipsized out of sight')
   assert.ok(/\.dshdr-field-value\{[^}]*font-variant-numeric:tabular-nums/u.test(css), 'H9: resting values use tabular numerals')
   assert.ok(/\.dshdr-field-switch\{[^}]*justify-content:flex-end/u.test(css), 'H9: switches share the module right edge')
   assert.ok(!css.includes('.dshdr-field-head{') && !css.includes('.dshdr-field-main{'), 'H9: no stacked head/main rows remain')
@@ -3760,9 +3761,9 @@ if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 
   for (const key of keys) assert.ok(fieldByKey(tree, key), `H21: ${key} exists`)
   assert.equal(walk(tree, node => node.props?.['data-action'] === 'save'), null, 'H21: no save buttons in resting mode')
   const css = harness.cssText()
-  assert.ok(/grid-template-columns:minmax\(0,1fr\) 240px 96px auto/u.test(css), 'H21: every row shares fixed value/action/switch columns')
+  assert.ok(/grid-template-columns:minmax\(0,1fr\) 160px 72px auto/u.test(css), 'H21: every row shares fixed value/action/switch columns')
   assert.ok(/\.dshdr-field-switch\{[^}]*justify-content:flex-end/u.test(css), 'H21: every switch shares the right edge')
-  assert.ok(/\.dshdr-field-icon\{[^}]*width:34px[^}]*height:34px/u.test(css), 'H21: edit actions are compact 34px icons')
+  assert.ok(/\.dshdr-field-icon\{[^}]*width:32px[^}]*height:32px/u.test(css), 'H21: edit actions are compact 32px icons')
   const forceSwitch = switchFor(tree, 'force')
   assert.ok(forceSwitch, 'H21: forcing remains an immediate switch')
   assert.equal(walk(fieldByKey(tree, 'force'), node => node.props?.['data-action'] === 'save'), null, 'H21: no save for the switch')
@@ -4119,7 +4120,7 @@ if (!process.env.DSHDR_LABELS_CASE || process.env.DSHDR_LABELS_CASE === 'H16') {
 
   // 时间行的「保存」曾被挤成两行（控件更宽，第三列被压到 0）。纵向表单后列不存在，
   // 这里改为守：底部保存/放弃不换行（按钮文案只有两个字）。
-  assert.ok(/\.dshdr-field-edit\{[^}]*min-height:34px/u.test(h.cssText()),
+  assert.ok(/\.dshdr-field-edit\{[^}]*min-height:32px/u.test(h.cssText()),
     'H16: the inline Edit action stays on the same row')
   h.dispose()
   passed++;console.log(`ok ${passed} - H16 header and the 100px panel button both say 确认重启？`)
