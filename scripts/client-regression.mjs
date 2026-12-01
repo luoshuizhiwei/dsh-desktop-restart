@@ -3845,6 +3845,56 @@ if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 
   passed++;console.log(`ok ${passed} - H21 one save, one discard, right-aligned footer; no column hacks`)
 }
 
+// H22（2026-12-01 用户选 A）：时间选择器的细节照通用做法对齐 ——
+// 选中态用「浅品牌底 + 品牌字 + 600」（antd 风格，替代整块实心蓝）、
+// 弹层与触发器同宽并两列等分、两列之间一条弱分隔线、滚动条细化、
+// 键盘 ↑↓ 改值 / ←→ 换列 / Enter 收起。
+if (!process.env.DSHDR_TIMEPOLISH_CASE || process.env.DSHDR_TIMEPOLISH_CASE === 'H22') {
+  const harness = makeHarness(async () => reply(200, statusBody('off')))
+  const css = harness.cssText()
+  const source = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
+
+  // 选中态：浅底 + 品牌字 + 加粗，且不再用实心品牌填充
+  const selectedRule = (css.match(/\.dshdr-time-opt\[data-selected="1"\]\{[^}]*\}/u) ?? [''])[0]
+  assert.match(selectedRule, /background:color-mix\(in srgb,var\(--dsw-alias-brand-primary/u,
+    'H22: the selected entry is a light brand wash (color-mix), not a solid fill')
+  assert.match(selectedRule, /color:var\(--dsw-alias-brand-primary/u,
+    'H22: and the text takes the brand colour')
+  assert.match(selectedRule, /font-weight:600/u, 'H22: bold, so selection reads without relying on colour alone')
+  assert.doesNotMatch(selectedRule, /color:var\(--dsw-alias-label-primary-foreground/u,
+    'H22: no more white-on-solid-brand cell')
+
+  // 弹层与触发器同宽，两列等分，列间有分隔线
+  assert.ok(/\.dshdr-time-panel\{[^}]*width:180px/u.test(css), 'H22: the panel matches the 180px trigger')
+  assert.ok(/\.dshdr-time-col\{[^}]*flex:1 1 0/u.test(css), 'H22: the two columns split the panel evenly')
+  assert.ok(/\.dshdr-time-col\+\.dshdr-time-col\{[^}]*border-left/u.test(css),
+    'H22: a hairline separates the hour and minute columns')
+
+  // 滚动条细化
+  assert.ok(/\.dshdr-time-col-list\{[^}]*scrollbar-width:thin/u.test(css), 'H22: the column scrollbar is thin')
+  assert.ok(/::-webkit-scrollbar\{width:6px\}/u.test(css), 'H22: and 6px wide in Chromium')
+
+  // 键盘：↑↓ 改值不关面板、←→ 换列、Enter 收起
+  // 直接断言源码里的具体分支（文件是 CRLF，按整段切片匹配不稳）。
+  assert.match(source, /event\.key !== "ArrowUp" && event\.key !== "ArrowDown"/u,
+    'H22: up/down arrows step the value')
+  assert.match(source, /const delta = event\.key === "ArrowUp" \? -1 : 1;/u,
+    'H22: the arrow branch computes its own delta instead of reusing the click handlers')
+  assert.match(source, /setCol\(event\.key === "ArrowLeft" \? 0 : 1\)/u,
+    'H22: left/right move between the hour and minute columns')
+  assert.match(source, /if \(event\.key === "Enter"\) \{ setOpen\(false\); return; \}/u,
+    'H22: Enter commits and closes')
+  // 点击处理器会在选完分钟后就关面板；箭头若复用它，每按一次就关一次，没法连着调。
+  const arrowBranch = (source.match(/if \(event\.key !== "ArrowUp"[\s\S]{0,900}?\n\t*\};/u) ?? [''])[0]
+  assert.doesNotMatch(arrowBranch, /pickHour|pickMinute/u,
+    'H22: arrow keys must not reuse the click handlers — those close the panel after every step')
+  assert.match(source, /\}, \[open, hh, mm\]\)/u,
+    'H22: the column re-centres after a keyboard step, not only when it opens')
+
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H22 picker details follow the common patterns (light selection, equal columns, thin scrollbar, arrow keys)`)
+}
+
 // H19（2026-11-30 真机）：三个只有截图/实机才能发现、单看数据看不出来的毛病。
 //   ① 点开 11:00 时小时列停在「—/00/01…」，11 在视口外、整列没有高亮 —— 用户看不到自己
 //      选的是几点（分钟列恰好 00 在顶部，所以只有小时列出问题）。
@@ -3865,8 +3915,8 @@ if (!process.env.DSHDR_TEXTPOLISH_CASE || process.env.DSHDR_TEXTPOLISH_CASE === 
     'H19: opening the picker must scroll each column to the selected entry')
   assert.doesNotMatch(clientSource, /index \* rowStep - /u,
     'H19: the centring offset now comes from the list padding, not from the scroll formula')
-  assert.ok(/\.dshdr-time-col-list\{[^}]*padding:76px/u.test(harness.cssText()),
-    'H19: each column keeps 76px of padding so any entry can sit on the centre line')
+  assert.ok(/\.dshdr-time-col-list\{[^}]*padding:75px/u.test(harness.cssText()),
+    'H19: each column keeps 75px of padding so any entry can sit on the centre line')
   assert.match(clientSource, /getAttribute\("data-index"\)/u,
     'H19: the target row is found by data-index, not by a layout query')
   assert.doesNotMatch(clientSource, /selected\.offsetTop/u,
