@@ -3797,10 +3797,10 @@ if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 
   const mounted = harness.render(form.type)
   await flush()
   let tree = harness.render(form.type, mounted.hook).tree
-  const keys = ['countdown', 'warnExpire', 'hours', 'restartAt', 'shutdownAt', 'force']
+  const keys = ['countdown', 'warnExpire', 'hours', 'restartAt', 'shutdownAt']
   for (const key of keys) assert.equal(saveFor(tree, key).props.disabled, true, `H21: ${key} keeps a visible disabled save`)
-  assert.equal(buttons(tree).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 6,
-    'H21: all six fields always expose their own save button')
+  assert.equal(buttons(tree).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 5,
+    'H21: the five non-switch fields always expose their own save button; the switch saves immediately')
   const forceField = fieldByKey(tree, 'force')
   const forceHead = walk(forceField, node => String(node.props?.className ?? '').includes('dshdr-field-head'))
   assert.ok(walk(forceHead, node => node.props?.id === 'dshdr-sched-force'),
@@ -3809,7 +3809,7 @@ if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 
     'H21: the switch is not pushed onto a separate control row')
   const css = harness.cssText()
   assert.ok(/\.dshdr-field-head\{[^}]*display:flex/u.test(css), 'H21: title, switch and actions share one row')
-  assert.ok(/\.dshdr-field-buttons\{[^}]*margin-left:auto/u.test(css), 'H21: action groups share the right edge')
+  assert.ok(/\.dshdr-field-buttons\{[^}]*margin:0 0 0 auto/u.test(css), 'H21: action groups share the right edge')
   assert.ok(/\.dshdr-field-save\{[^}]*min-width:64px/u.test(css), 'H21: saving/saved labels keep a stable width')
   assert.ok(/\.dshdr-field-cancel\{[^}]*border:1px solid var\(--dsw-alias-border-l3/u.test(css),
     'H21: cancellation is a visible outlined control')
@@ -4056,7 +4056,7 @@ if (!process.env.DSHDR_SCHEDFORCE_CASE || process.env.DSHDR_SCHEDFORCE_CASE === 
   const row = formOf(section)
   const mounted = harness.render(row.type)
   await flush()
-  const tree = harness.render(row.type, mounted.hook).tree
+  let tree = harness.render(row.type, mounted.hook).tree
   assert.match(textContent(tree), /Allow forcing through running work/u, 'H13: the form needs an explicit forcing switch')
   const control = walk(tree, node => (node.type === 'input' && node.props.id === 'dshdr-sched-force')
     || (/Switch/u.test(String(node.type?.name ?? '')) && node.props.label === 'Allow forcing through running work'))
@@ -4065,10 +4065,10 @@ if (!process.env.DSHDR_SCHEDFORCE_CASE || process.env.DSHDR_SCHEDFORCE_CASE === 
   if (control.type === 'input') control.props.onChange({ target: { checked: true } })
   else control.props.onChange(true)
   await flush()
-  const after = harness.render(row.type, mounted.hook).tree
-  saveFor(after, 'force').props.onClick()
-  await flush()
-  assert.ok(posts.some((url) => /schedForce=1/u.test(url)), 'H13: saving persists schedForce=1')
+  tree = harness.render(row.type, mounted.hook).tree
+  assert.ok(posts.some((url) => /schedForce=1/u.test(url)), 'H13: toggling the switch persists schedForce=1 immediately')
+  assert.equal(buttons(fieldByKey(tree, 'force')).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 0,
+    'H13: a switch does not need a separate save button')
   harness.unmount(mounted.hook)
   passed++;console.log(`ok ${passed} - H13 schedule forcing is an explicit opt-in switch (default off) inside the form`)
 }
