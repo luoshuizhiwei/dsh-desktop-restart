@@ -39,13 +39,15 @@ for(const kind of ['cookie','countdown','warn'])for(const stuck of ['transport',
     }
     return Promise.resolve(reply(200,statusBody('off',{authCookie:{...health,backup:wrote},countdownSeconds:wrote?12:5,warnExpireSeconds:wrote?20:15})))
   })
-  // 2026-12-01：倒计时 / 有效时间不再各是一行，而是「重启行为」表单里的两个字段；保存按钮整张表单共用。
+  // 2026-12-01：倒计时 / 有效时间使用行内编辑；先点编辑，再出现 ✓ 保存。
   const section=h.render(h.settingsComponent)
   const component=kind==='cookie'?h.authCookieComponent:walk(section.tree,n=>n.type?.name==='BehaviorForm').type
   const ui=h.render(component);await flush()
   let tree=h.render(component,ui.hook).tree
   const fieldId=kind==='countdown'?'dshdr-countdown':'dshdr-warn-expire'
   if(kind!=='cookie'){
+    walk(walk(tree,n=>n.props?.['data-field']===(kind==='countdown'?'countdown':'warnExpire')),n=>String(n.props?.className??'').includes('dshdr-field-edit')).props.onClick()
+    tree=h.render(component,ui.hook).tree
     const input=walk(tree,n=>n.type==='input'&&n.props?.id===fieldId)
     const next=kind==='countdown'?'12':'20'
     input.props.onChange({target:{value:next}})
@@ -56,7 +58,7 @@ for(const kind of ['cookie','countdown','warn'])for(const stuck of ['transport',
     const tg=walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Show Cookie details')
     if(tg&&tg.props.checked!==true){tg.props.onChange({target:{checked:true}});await flush();tree=h.render(component,ui.hook).tree}
   }
-  const control=kind==='cookie'?buttons(tree).find(b=>b.props.onClick):buttons(walk(tree,n=>n.props?.['data-field']===(kind==='countdown'?'countdown':'warnExpire'))).find(b=>/^(Save)$/i.test(textContent(b).trim()))
+  const control=kind==='cookie'?buttons(tree).find(b=>b.props.onClick):walk(tree,n=>n.props?.['data-action']==='save')
   assert.equal(control.props.disabled,false);control.props.onClick();await flush()
   h.fireTimer(10000);await flush()
   tree=h.render(component,ui.hook).tree
@@ -67,7 +69,7 @@ for(const kind of ['cookie','countdown','warn'])for(const stuck of ['transport',
   }else{
     // 表单版：POST 悬挂 → 10 秒读回超时 → savePreference 返回 reconciled → 只提交这个字段的服务端真值；
     // 夹具的 /status 在 wrote 后返回新值，所以读回应显示服务端的 12/20，而不是退回旧值。
-    assert.equal(walk(tree,n=>n.type==='input'&&n.props?.id===fieldId).props.value,kind==='countdown'?'12':'20','lost POST response uses server value rather than false rollback')
+    assert.match(textContent(walk(tree,n=>n.props?.['data-field']===(kind==='countdown'?'countdown':'warnExpire'))),kind==='countdown'?/12/:/20/,'lost POST response returns to the resting server value rather than a false rollback')
     assert.match(textContent(tree),/Save outcome is unconfirmed|could not be confirmed|unconfirmed/iu,'the form says the outcome is unconfirmed')
   }
   h.unmount(ui.hook);h.dispose();repairChecks++;console.log('PASS REPAIR F4: '+kind+' '+stuck+' timeout releases control and reads actual persisted setting')
