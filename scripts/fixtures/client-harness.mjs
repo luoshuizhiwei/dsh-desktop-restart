@@ -39,9 +39,9 @@ function makeHarness(fetchHandler, options = {}) {
   const timers = new Map()
   const frames = new Map()
   const registrations = new Map()
-  const style = { dataset: {}, textContent: '' }
+  const style = options.existingStyle ?? { dataset: {}, textContent: '' }
   const document = options.dom?.document ?? {
-    querySelector: () => null,
+    querySelector: () => options.existingStyle ? style : null,
     createElement: () => style,
     head: { appendChild() {} },
     body: { querySelectorAll: () => options.menuItems ?? [] },

@@ -3807,6 +3807,17 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H25（2026-12-01 真机）：新 JS 碰到旧 style 标签时必须覆盖旧 CSS，不能跳过注入。
+if (!process.env.DSHDR_STYLEUPDATE_CASE || process.env.DSHDR_STYLEUPDATE_CASE === 'H25') {
+  const existingStyle = { dataset: {}, textContent: '.dshdr-field{display:flex;flex-direction:column}' }
+  const harness = makeHarness(async () => reply(200, statusBody('off')), { existingStyle })
+  const css = harness.cssText()
+  assert.ok(/\.dshdr-field\{display:grid/u.test(css), 'H25: the current grid replaces the stale column layout')
+  assert.doesNotMatch(css, /\.dshdr-field\{display:flex;flex-direction:column/u, 'H25: no stale field rule survives')
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H25 a stale style tag is updated instead of blocking the current CSS`)
+}
+
 // H24：三种定时都通过开关立即启停；重新启用时恢复记住的原值。
 if (!process.env.DSHDR_SCHEDCANCEL_CASE || process.env.DSHDR_SCHEDCANCEL_CASE === 'H24') {
   const posts = []
