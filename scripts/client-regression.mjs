@@ -3773,14 +3773,18 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
   tree = harness.render(row.type, mounted.hook).tree
   assert.equal(posts.length, 1, 'H20: one field writes exactly one preference')
   assert.ok(/schedShutdownAt=08%3A00/u.test(posts[0]), 'H20: the host receives 08:00')
-  assert.equal(textContent(saveFor(tree, 'shutdownAt')), 'Saved', 'H20: this field says Saved')
+  // 保存成功后该字段既无未保存改动、定时又已生效 —— 一行只留「取消定时」，不再摆灰着的保存。
+  assert.equal(buttons(fieldByKey(tree, 'shutdownAt')).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 0, 'H20: no idle save button next to an active schedule')
+  assert.ok(buttons(fieldByKey(tree, 'shutdownAt')).some(b => String(b.props?.className ?? '').includes('dshdr-field-cancel')), 'H20: the active schedule offers cancellation instead')
   assert.match(textContent(statusOf(tree)), /Active: shut down daily at 08:00/u)
   assert.equal(statusOf(tree).props.role, 'status')
   assert.equal(statusOf(tree).props['aria-live'], 'polite')
   harness.fireTimer(2500)
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
-  assert.equal(textContent(saveFor(tree, 'shutdownAt')), 'Save', 'H20: the confirmation clears itself')
+  // 保存成功后该字段没有未保存改动，且定时已生效 —— 一行只留「取消定时」，不再摆灰着的保存。
+  assert.equal(buttons(fieldByKey(tree, 'shutdownAt')).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 0, 'H20: no idle save button next to an active schedule')
+  assert.ok(buttons(fieldByKey(tree, 'shutdownAt')).some(b => String(b.props?.className ?? '').includes('dshdr-field-cancel')), 'H20: the active schedule offers cancellation instead')
   assert.match(textContent(statusOf(tree)), /Active: shut down daily at 08:00/u)
   harness.unmount(mounted.hook)
   harness.dispose()
@@ -4027,7 +4031,7 @@ if (!process.env.DSHDR_SCHEDSAVE_CASE || process.env.DSHDR_SCHEDSAVE_CASE === 'H
   assert.doesNotMatch(text, /old process|宿主还是旧进程/u, 'H18: a bare response is not "host too old"')
   assert.doesNotMatch(text, /role="alert"|data-tone="error"/u, 'H18: no error is shown after a successful save')
   assert.ok(statusCalls > statusBefore, 'H18: the values were refilled from /status instead of being guessed')
-  assert.equal(textContent(saveFor(tree, 'hours')), 'Saved', 'H18: this field confirms its own save')
+  assert.ok(buttons(fieldByKey(tree, 'hours')).some(b => String(b.props?.className ?? '').includes('dshdr-field-cancel')), 'H18: the now-active schedule offers cancellation')
   harness.unmount(mounted.hook); harness.dispose()
   passed++;console.log(`ok ${passed} - H18 a bare prefs response refills from /status and confirms the save instead of claiming the host is too old`)
 }
