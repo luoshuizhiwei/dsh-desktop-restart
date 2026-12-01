@@ -3807,6 +3807,15 @@ if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 
     'H21: the forcing switch stays on the title row, beside its own save button')
   assert.equal(walk(forceField, node => String(node.props?.className ?? '').includes('dshdr-field-main')), null,
     'H21: the switch is not pushed onto a separate control row')
+  // 用户指定：其它字段的取消/保存必须和输入框、时间框同一行，不放在标题旁边。
+  for (const key of keys) {
+    const main = walk(fieldByKey(tree, key), node => String(node.props?.className ?? '').includes('dshdr-field-main'))
+    assert.ok(main, `H21: ${key} has a control row`)
+    assert.ok(walk(main, node => String(node.props?.className ?? '').includes('dshdr-field-save')),
+      `H21: ${key} keeps its save button beside its control`)
+    assert.equal(walk(main, node => String(node.props?.className ?? '').includes('dshdr-field-label')), null,
+      `H21: ${key} label stays above the control row`)
+  }
   const css = harness.cssText()
   assert.ok(/\.dshdr-field-head\{[^}]*display:flex/u.test(css), 'H21: title, switch and actions share one row')
   assert.ok(/\.dshdr-field-buttons\{[^}]*margin:0 0 0 auto/u.test(css), 'H21: action groups share the right edge')
