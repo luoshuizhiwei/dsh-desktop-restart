@@ -262,6 +262,11 @@ function statusBody(resume = 'off', extras = {}) {
     guard: { active: false, tasks: { active: false, turns: 0, queued: 0, jobs: 0 }, installs: { active: false, running: false } },
     entries: { panel: false, footer: false, header: false, settingsRow: false },
     resume,
+    // 2026-12-01：真实宿主 /status 一直带这三样；「重启行为」表单靠它们判定宿主是否支持。
+    // 夹具默认也给，免得每个用例都要手写；要测「老宿主」的用例显式覆盖成 undefined。
+    countdownSeconds: 0,
+    warnExpireSeconds: 15,
+    schedule: { restartHours: 0, restartAt: '', shutdownAt: '', force: false },
     ...extras,
   }
 }

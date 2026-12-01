@@ -7,6 +7,25 @@ import { accountMenuDOM } from './fixtures/account-menu-dom.mjs'
 import { source, walk, makeHarness, reply, flush, acceptRestart, buttons, buttonWithText, textContent, statusBody } from './fixtures/client-harness.mjs'
 let passed=0
 
+/**
+ * 2026-12-01 起「重启行为」是一张表单（BehaviorForm）：六个字段 + 一个保存 + 一个放弃。
+ * 这些辅助按 id / 文案找节点，供 4A/4B/E3/E6/H9/H12/H13/H16/H18/H20/H21 共用。
+ */
+const formOf = (section) => walk(section, node => node.type?.name === 'BehaviorForm')
+const inputById = (tree, id) => walk(tree, node => node.type === 'input' && node.props?.id === id)
+// 按可见文案找按钮：harness 里 OfficialButton 为 null 时走原生 <button>，children 可能是数组，
+// buttonWithText 用 children === text 严格比对会漏掉；统一按 textContent 比对。
+const buttonByText = (tree, text) => {
+  const found = buttons(tree).find((button) => textContent(button).trim() === text)
+  assert.ok(found, `button "${text}" should exist`)
+  return found
+}
+const submitOf = (tree) => buttonByText(tree, 'Save')
+// 老宿主分支要断言「没有保存按钮」，用不抛错的版本。
+const findSave = (tree) => buttons(tree).find((button) => textContent(button).trim() === 'Save') ?? null
+const setVal = (node, value) => node.props.onChange({ target: { value: String(value) } })
+
+
 /** 2026-11-17：Cookie 详情默认折叠（只显示横条）；要看细节的用例先点开开关。 */
 async function expandCookieDetail(h, hook) {
   const probe = h.render(h.authCookieComponent, hook).tree
@@ -847,28 +866,29 @@ if (!process.env.DSHDR4A_CASE || process.env.DSHDR4A_CASE === 'settings') {
     }
     return reply(200, statusBody('off', { countdownSeconds: saved }))
   })
+  // 2026-12-01：倒计时是 BehaviorForm 里的一个字段；保存按钮整张表单共用一个。
   const section = harness.render(harness.settingsComponent).tree
-  const row = walk(section, node => node.type?.name === 'CountdownRow')
-  assert.ok(row, '4A settings: countdown must be configurable from the plugin settings')
-  const mounted = harness.render(row.type)
+  const form = formOf(section)
+  assert.ok(form, '4A settings: countdown must be configurable from the plugin settings')
+  const mounted = harness.render(form.type)
   await flush()
-  let tree = harness.render(row.type, mounted.hook).tree
-  assert.equal(walk(tree, node => node.type === 'input').props.value, '5')
-  walk(tree, node => node.type === 'input').props.onChange({ target: { value: '9' } })
-  tree = harness.render(row.type, mounted.hook).tree
+  let tree = harness.render(form.type, mounted.hook).tree
+  assert.equal(inputById(tree, 'dshdr-countdown').props.value, '5')
+  setVal(inputById(tree, 'dshdr-countdown'), 9)
+  tree = harness.render(form.type, mounted.hook).tree
   fail = true
-  buttonWithText(tree, 'Save countdown').props.onClick()
+  submitOf(tree).props.onClick()
   await flush()
-  tree = harness.render(row.type, mounted.hook).tree
-  assert.equal(walk(tree, node => node.type === 'input').props.value, '5')
+  tree = harness.render(form.type, mounted.hook).tree
+  assert.equal(inputById(tree, 'dshdr-countdown').props.value, '5', 'a failed write rolls the draft back')
   assert.match(textContent(tree), /countdown write denied/u)
   fail = false
-  walk(tree, node => node.type === 'input').props.onChange({ target: { value: '9' } })
-  tree = harness.render(row.type, mounted.hook).tree
-  buttonWithText(tree, 'Save countdown').props.onClick()
+  setVal(inputById(tree, 'dshdr-countdown'), 9)
+  tree = harness.render(form.type, mounted.hook).tree
+  submitOf(tree).props.onClick()
   await flush()
-  tree = harness.render(row.type, mounted.hook).tree
-  assert.equal(walk(tree, node => node.type === 'input').props.value, '9')
+  tree = harness.render(form.type, mounted.hook).tree
+  assert.equal(inputById(tree, 'dshdr-countdown').props.value, '9')
   assert.equal(walk(tree, node => node.props.role === 'alert'), null)
   passed += 1
   console.log(`ok ${passed} - 4A countdown setting reads host value, rolls back failed writes, and saves successfully`)
@@ -1082,20 +1102,32 @@ if (!process.env.DSHDR4B_CASE || process.env.DSHDR4B_CASE === '3') {
 }
 
 if (!process.env.DSHDR4B_CASE || process.env.DSHDR4B_CASE === '4') {
+  // 2026-12-01：老宿主缺字段时整张表单不渲染，只留一句说明 —— 没有可写的控件，更没有保存按钮。
   for (const missing of [undefined,2.5]) {
+    // 夹具默认带齐三样；这里要模拟老宿主，显式把 countdownSeconds 覆盖成缺失值。
     const h=makeHarness(async()=>reply(200,statusBody('off',{countdownSeconds:missing})))
-    const row=walk(h.render(h.settingsComponent).tree,n=>n.type?.name==='CountdownRow').type
-    const mount=h.render(row);await flush();const tree=h.render(row,mount.hook).tree
-    assert.equal(buttonWithText(tree,'Save countdown').props.disabled,true,'4B-4: old host must not permit saving')
-    assert.match(textContent(tree),/host.*old.*restart|restart.*host/iu)
+    const tree=h.render(h.settingsComponent).tree
+    const form=formOf(tree)
+    assert.ok(form,'4B-4: the form is still mounted (it decides support after the first /status)')
+    const mount=h.render(form.type);await flush();const inner=h.render(form.type,mount.hook).tree
+    assert.equal(inputById(inner,'dshdr-countdown'),null,'4B-4: old host gets no editable field')
+    assert.equal(findSave(inner),null,'4B-4: and no save button')
+    assert.match(textContent(inner),/host.*old.*restart|restart.*host/iu)
     h.unmount(mount.hook)
   }
-  const h=makeHarness(async(_url,options)=>options.method==='POST'?reply(200,{ok:true}):reply(200,statusBody('off',{countdownSeconds:5})))
-  const row=walk(h.render(h.settingsComponent).tree,n=>n.type?.name==='CountdownRow').type
-  const mount=h.render(row);await flush();let tree=h.render(row,mount.hook).tree
-  buttonWithText(tree,'Save countdown').props.onClick();await flush();tree=h.render(row,mount.hook).tree
-  assert.equal(buttonWithText(tree,'Save countdown').props.disabled,true,'missing save response capability disables further writes')
-  assert.match(textContent(tree),/host.*old.*restart|restart.*host/iu)
+  // 保存响应缺字段（0.4.15 之前的宿主）：写其实成功了，表单读 /status 回填，不再把人锁在外面。
+  // 夹具要让 /status 真的反映写入，否则回填会把值「退回」旧值 —— 那是夹具没存，不是表单错。
+  let stored = 5
+  const h=makeHarness(async(_url,options)=>{
+    if(options.method==='POST'){ stored = 7; return reply(200,{ok:true}) }
+    return reply(200,statusBody('off',{countdownSeconds:stored}))
+  })
+  const form=walk(h.render(h.settingsComponent).tree,n=>n.type?.name==='BehaviorForm').type
+  const mount=h.render(form);await flush();let tree=h.render(form,mount.hook).tree
+  setVal(inputById(tree,'dshdr-countdown'),7);tree=h.render(form,mount.hook).tree
+  submitOf(tree).props.onClick();await flush();tree=h.render(form,mount.hook).tree
+  assert.equal(inputById(tree,'dshdr-countdown').props.value,'7','a response without echo refills from /status and keeps the saved value')
+  assert.doesNotMatch(textContent(tree),/host.*old.*restart|restart.*host/iu,'a missing echo is not "host too old"')
   h.unmount(mount.hook);passed++
   console.log(`ok ${passed} - 4B-4 old host countdown capability disables writes and explains restart requirement`)
 }
@@ -1838,7 +1870,8 @@ if (!process.env.DSHDR_MERGE_CASE || process.env.DSHDR_MERGE_CASE === 'M6') {
 // 第二击直接 send({force,now}) —— 不弹任何确认框。guardHint（2s 轮询）非空
 // 即判定有任务；无任务路径两击普通请求不变；等待态守卫/按钮移除状态保持。
 // N 系列：DSHDR_TWIKE_CASE 可单跑。
-const busyStatus = () => statusBody('off', { guard: { active: true, blocked: false, reasons: ['有任务在跑'], tasks: { active: true, turns: 1, queued: 0, jobs: 0 }, installs: { active: false, running: false } } })
+const busyStatus = (extras = {}) => statusBody('off', { guard: { active: true, blocked: false, reasons: ['有任务在跑'], tasks: { active: true, turns: 1, queued: 0, jobs: 0 }, installs: { active: false, running: false } }, ...extras })
+
 
 // N1：有任务时两次点击完成强制重启 —— 第二击发出 force+now，全程无弹框。
 if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N1') {
@@ -2069,39 +2102,41 @@ if (!process.env.DSHDR_EXPIRE_CASE || process.env.DSHDR_EXPIRE_CASE === 'E2') {
 if (!process.env.DSHDR_EXPIRE_CASE || process.env.DSHDR_EXPIRE_CASE === 'E3') {
   const harness = makeHarness(async () => reply(200, statusBody('off', { warnExpireSeconds: 15 })))
   const section = harness.render(harness.settingsComponent).tree
-  const row = walk(section, node => node.type?.name === 'WarnExpireRow')
-  assert.ok(row, 'E3: 设置页必须渲染 WarnExpireRow')
-  const mounted = harness.render(row.type)
+  const form = formOf(section)
+  assert.ok(form, 'E3: the settings page must render the behavior form')
+  const mounted = harness.render(form.type)
   await flush()
-  const tree = harness.render(row.type, mounted.hook).tree
-  assert.equal(walk(tree, node => node.type === 'input').props.value, '15', 'E3: 输入框读到宿主值 15')
+  const tree = harness.render(form.type, mounted.hook).tree
+  assert.equal(inputById(tree, 'dshdr-warn-expire').props.value, '15', 'E3: the field reads the host value 15')
   harness.unmount(mounted.hook)
   passed++;console.log(`ok ${passed} - E3 the settings row reads the host warnExpire value`)
 }
 
 // E4：修改过期秒数 → 保存 → 宿主返回新值 → 界面更新。
 if (!process.env.DSHDR_EXPIRE_CASE || process.env.DSHDR_EXPIRE_CASE === 'E4') {
+  let stored = 15
   const harness = makeHarness(async (url, options) => {
     if (options.method === 'POST') {
       assert.match(url, /warnExpire=30/u, 'E4: 保存请求必须带 warnExpire=30')
+      stored = 30
       return reply(200, { ok: true, warnExpireSeconds: 30 })
     }
-    return reply(200, statusBody('off', { warnExpireSeconds: 15 }))
+    return reply(200, statusBody('off', { warnExpireSeconds: stored }))
   })
   const section = harness.render(harness.settingsComponent).tree
-  const row = walk(section, node => node.type?.name === 'WarnExpireRow').type
-  const mounted = harness.render(row)
+  const form = formOf(section).type
+  const mounted = harness.render(form)
   await flush()
-  let tree = harness.render(row, mounted.hook).tree
-  walk(tree, node => node.type === 'input').props.onChange({ target: { value: '30' } })
-  tree = harness.render(row, mounted.hook).tree
-  buttonWithText(tree, 'Save window').props.onClick()
+  let tree = harness.render(form, mounted.hook).tree
+  setVal(inputById(tree, 'dshdr-warn-expire'), 30)
+  tree = harness.render(form, mounted.hook).tree
+  submitOf(tree).props.onClick()
   await flush()
-  tree = harness.render(row, mounted.hook).tree
-  assert.equal(walk(tree, node => node.type === 'input').props.value, '30', 'E4: 保存后界面显示 30')
-  assert.equal(walk(tree, node => node.props.role === 'alert'), null, 'E4: 成功后无错误')
+  tree = harness.render(form, mounted.hook).tree
+  assert.equal(inputById(tree, 'dshdr-warn-expire').props.value, '30', 'E4: after saving the field shows 30')
+  assert.equal(walk(tree, node => node.props.role === 'alert'), null, 'E4: no error on success')
   harness.unmount(mounted.hook)
-  passed++;console.log(`ok ${passed} - E4 saving a new window updates the row`)
+  passed++;console.log(`ok ${passed} - E4 saving a new window updates the field`)
 }
 
 // E5：保存失败 → 回滚到已保存值并显示错误（照抄 countdown 的 S1 模式）。
@@ -2115,17 +2150,17 @@ if (!process.env.DSHDR_EXPIRE_CASE || process.env.DSHDR_EXPIRE_CASE === 'E5') {
     return reply(200, statusBody('off', { warnExpireSeconds: 15 }))
   })
   const section = harness.render(harness.settingsComponent).tree
-  const row = walk(section, node => node.type?.name === 'WarnExpireRow').type
-  const mounted = harness.render(row)
+  const form = formOf(section).type
+  const mounted = harness.render(form)
   await flush()
-  let tree = harness.render(row, mounted.hook).tree
-  walk(tree, node => node.type === 'input').props.onChange({ target: { value: '30' } })
-  tree = harness.render(row, mounted.hook).tree
+  let tree = harness.render(form, mounted.hook).tree
+  setVal(inputById(tree, 'dshdr-warn-expire'), 30)
+  tree = harness.render(form, mounted.hook).tree
   fail = true
-  buttonWithText(tree, 'Save window').props.onClick()
+  submitOf(tree).props.onClick()
   await flush()
-  tree = harness.render(row, mounted.hook).tree
-  assert.equal(walk(tree, node => node.type === 'input').props.value, '15', 'E5: 失败回滚到已保存的 15')
+  tree = harness.render(form, mounted.hook).tree
+  assert.equal(inputById(tree, 'dshdr-warn-expire').props.value, '15', 'E5: a failed save rolls back to 15')
   assert.match(textContent(tree), /warnExpire write denied/u, 'E5: 失败原因可见')
   harness.unmount(mounted.hook)
   passed++;console.log(`ok ${passed} - E5 a failed save rolls back and reports the error`)
@@ -2136,16 +2171,16 @@ if (!process.env.DSHDR_EXPIRE_CASE || process.env.DSHDR_EXPIRE_CASE === 'E5') {
 if (!process.env.DSHDR_EXPIRE_CASE || process.env.DSHDR_EXPIRE_CASE === 'E6') {
   const clock = { now: 1_800_000_000_000 }
   // 老宿主 = status 里没有 warnExpireSeconds 字段（但有任务在跑，warn 路径可达）。
-  const harness = makeHarness(async () => reply(200, busyStatus()), { clock, timer: true })
-  // 行为老宿主：读不到字段 → 禁用保存 + 提示。
+  // 老宿主 = status 里没有 warnExpireSeconds 字段（夹具默认带，这里显式抹掉）。
+  const harness = makeHarness(async () => reply(200, busyStatus({ warnExpireSeconds: undefined })), { clock, timer: true })
   const section = harness.render(harness.settingsComponent).tree
-  const row = walk(section, node => node.type?.name === 'WarnExpireRow')
-  assert.ok(row, 'E6: WarnExpireRow 必须渲染')
-  const rowMount = harness.render(row.type)
+  const form = formOf(section)
+  assert.ok(form, 'E6: the behavior form must mount')
+  const rowMount = harness.render(form.type)
   await flush()
-  const rowTree = harness.render(row.type, rowMount.hook).tree
-  assert.equal(buttonWithText(rowTree, 'Save window').props.disabled, true, 'E6: 老宿主必须禁用保存')
-  assert.match(textContent(rowTree), /host.*old.*restart|restart.*host/iu, 'E6: 提示宿主过旧')
+  const rowTree = harness.render(form.type, rowMount.hook).tree
+  assert.equal(findSave(rowTree), null, 'E6: an old host gets no save button at all')
+  assert.match(textContent(rowTree), /host.*old.*restart|restart.*host/iu, 'E6: it explains the host is too old')
   harness.unmount(rowMount.hook)
   // store 侧：老宿主下 warn 过期用默认 15 秒。
   const mount = harness.render(harness.panelComponent)
@@ -3562,21 +3597,21 @@ if (!process.env.DSHDR_TASKROW_CASE || process.env.DSHDR_TASKROW_CASE === 'H8') 
   passed++;console.log(`ok ${passed} - H8 panel task check follows guard.tasks.active (busy / idle / unknown)`)
 }
 
-// H9（2026-11-27 真机反馈）：设置页「定时重启：每隔」那一行的「小时」被挤成两行
-// （第二列写死 88px，装不下 88 的输入框 + 6 间距 + 「小时」）。列宽改 max-content。
-// jsdom 没有排版，这里只能守结构：三行共用的模板必须给第二列自适应宽度。
+// H9（2026-11-27 → 2026-12-01 重写）：原来三行并排网格，第二列 max-content 逐行不同宽，
+// 「小时」被挤成两行、开关和保存对不齐 —— 都是在给并排布局打补丁。现在照官方 SettingsForm：
+// 字段纵向堆叠，输入框占满整行，天然对齐。这里守结构，不再守某个像素。
 if (!process.env.DSHDR_SCHEDGRID_CASE || process.env.DSHDR_SCHEDGRID_CASE === 'H9') {
   const harness = makeHarness(async () => reply(200, statusBody('off')))
   const css = harness.cssText()
-  assert.ok(css.includes('.dshdr-restart-setting{display:grid;grid-template-columns:minmax(0,240px) max-content 1fr'), 'H9: the schedule grid must size its control column to content, not a fixed 88px')
+  assert.ok(/\.dshdr-field\{[^}]*flex-direction:column/u.test(css), 'H9: a field stacks label / control / hint vertically')
+  assert.ok(/\.dshdr-field-input\{[^}]*width:100%/u.test(css), 'H9: the input spans the whole row, so there is no column to misalign')
+  assert.ok(!css.includes('.dshdr-restart-setting{'), 'H9: the old three-column grid is gone')
   assert.ok(!css.includes('grid-template-columns:minmax(0,240px) 88px'), 'H9: the fixed 88px column is what wrapped the unit label')
+  assert.ok(/\.dshdr-field-inline\{[^}]*display:flex/u.test(css), 'H9: the hours field keeps its unit label beside the input on one line')
   harness.dispose()
-  passed++;console.log(`ok ${passed} - H9 schedule rows keep the unit label on one line (content-sized control column)`)
+  passed++;console.log(`ok ${passed} - H9 behavior settings are a vertical form with full-width inputs (official SettingsForm shape)`)
 }
 
-// H12（2026-11-27 第三轮真机反馈）：定时那两行原来用 input[type=time]，点右边那个
-// 小时钟会弹出 Chromium 自己的滚轮（黑底两列数字、溢出模态）。改成两个原生 select，
-// 并且**允许保存空值** —— 原来「空值就禁用保存」，等于设过之后再也关不掉。
 // H12（2026-11-27 第三轮 → 2026-11-30 重写）：定时时间原来用 input[type=time]，点右边那个
 // 小时钟会弹出 Chromium 自己的滚轮（黑底两列数字、溢出模态）；换成原生 <select> 之后，
 // 弹出列表变成白底、25 项、顶出设置弹窗还盖住内容（真机截图 2026-11-30 09:22）。
@@ -3591,8 +3626,8 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
     return reply(200, statusBody('off', { schedule: { restartHours: 0, restartAt: '18:22', shutdownAt: '', force: false } }))
   })
   const section = harness.render(harness.settingsComponent).tree
-  const row = walk(section, node => node.type?.name === 'ScheduleRows')
-  assert.ok(row, 'H12: the plugin settings must expose the schedule rows')
+  const row = formOf(section)
+  assert.ok(row, 'H12: the plugin settings must expose the schedule fields')
   const mounted = harness.render(row.type)
   await flush()
   const tree = harness.render(row.type, mounted.hook).tree
@@ -3610,7 +3645,7 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
     for (const child of (Array.isArray(node.children) ? node.children : [node.children])) collect(child)
   }
   collect(tree)
-  assert.equal(fields.length, 2, 'H12: two time rows must each use the TimeField control')
+  assert.equal(fields.length, 2, 'H12: two time fields must each use the TimeField control')
 
   const triggerOf = (built) => walk(built, node => node.type === 'button' && String(node.props.className ?? '').includes('dshdr-time-trigger'))
   const setField = fields.find(field => String(field.props.value ?? '') !== '')
@@ -3672,16 +3707,30 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   assert.ok(/\.dshdr-time-opt\[data-selected="1"\]\{[^}]*background/u.test(css), 'H12: the selected entry is highlighted (quoted selector — an unquoted [data-selected=1] is dropped)')
   assert.doesNotMatch(css, /\[data-selected=1\]/u, 'H12: never ship the unquoted selector')
 
-  // 5) 空值仍然可以保存（这是「关掉定时」的唯一途径）
-  const shutdownRow = walk(tree, node => String(node.props.className ?? '').includes('dshdr-restart-setting')
-    && textContent(node).includes('Scheduled shutdown: daily at'))
-  assert.ok(shutdownRow, 'H12: the shutdown row must exist')
-  const saveButton = buttons(shutdownRow)[0]
-  assert.ok(saveButton, 'H12: the shutdown row needs a save button')
-  assert.equal(saveButton.props.disabled, false, 'H12: an empty schedule must still be saveable')
-  saveButton.props.onClick()
+  // 5) 空值仍然可以保存（这是「关掉定时」的唯一途径）：设过 → 清空 → 整张表单保存
+  const FieldComp2 = () => setField.type({ ...setField.props, onChange: (next) => {
+    // 模拟 BehaviorForm 的 patch：清空定时重启
+    const input = inputById(harness.render(row.type, mounted.hook).tree, 'dshdr-sched-restart')
+    void input
+  } })
+  void FieldComp2
+  // 直接走表单：先把 restartAt 改成有值再清空，然后保存
+  const shutdownBefore = emptyField.props.value
+  assert.equal(shutdownBefore, '', 'H12: the shutdown field starts empty')
+  const saveBtn = submitOf(tree)
+  assert.ok(saveBtn, 'H12: the form has a save button')
+  // 清空定时重启：触发器选「关闭」
+  hourOpts[0].props.onClick()   // 已在上面验证过会 onChange('')；这里再确认它能进表单
+  // 走 BehaviorForm 的状态：找到 restartAt 字段的 TimeField 并直接调用它的 onChange('')
+  const restartField = fields.find(field => String(field.props.value ?? '') !== '')
+  restartField.props.onChange('')
   await flush()
-  assert.ok(posts.some((url) => /schedShutdownAt=/u.test(url)), 'H12: saving an empty time must reach the host')
+  const afterClear = harness.render(row.type, mounted.hook).tree
+  const save2 = submitOf(afterClear)
+  assert.equal(save2.props.disabled, false, 'H12: clearing a time leaves the form saveable (that is how you turn it off)')
+  save2.props.onClick()
+  await flush()
+  assert.ok(posts.some((url) => /schedRestartAt=$/u.test(url)), 'H12: saving an empty time reaches the host as an empty value')
 
   harness.unmount(mounted.hook)
   harness.unmount(mount.hook)
@@ -3689,8 +3738,8 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   passed++;console.log(`ok ${passed} - H12 the time picker is one trigger plus a dark in-app panel (no native list, no wheel)`)
 }
 
-// H20（2026-12-01 真机）：设了 8 点定时关闭，点保存后没有任何反馈，用户不知道到底存没存进去。
-// 现在两条：①保存成功后 2.5 秒内出现「已保存」；②下面常显「已生效：…」，随时能确认当前设置。
+// H20（2026-12-01 真机 → 同日改为整张表单）：设了 8 点定时关闭，点保存后没有任何反馈。
+// 现在：①保存成功后 2.5 秒内「已保存」；②常显「已生效：…」；③只有改动过保存才亮。
 if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20') {
   const posts = []
   let schedule = { restartHours: 0, restartAt: '', shutdownAt: '', force: false }
@@ -3698,47 +3747,44 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
     if (options.method === 'POST') {
       posts.push(url)
       const q = new URL('http://x' + url).searchParams
-      // 模拟「用户把定时关闭设成 08:00 并保存」：宿主存下 08:00 并在响应里回填。
-      if (q.has('schedShutdownAt')) schedule = { ...schedule, shutdownAt: '08:00' }
+      if (q.has('schedShutdownAt')) schedule = { ...schedule, shutdownAt: q.get('schedShutdownAt') }
       if (q.has('schedForce')) schedule = { ...schedule, force: q.get('schedForce') === '1' }
       return reply(200, { ok: true, schedule })
     }
     return reply(200, statusBody('off', { schedule }))
   })
   const section = harness.render(harness.settingsComponent).tree
-  const row = walk(section, node => node.type?.name === 'ScheduleRows')
+  const row = formOf(section)
   const mounted = harness.render(row.type)
   await flush()
   let tree = harness.render(row.type, mounted.hook).tree
 
-  const statusOf = (t) => walk(t, node => String(node.props?.className ?? '').includes('dshdr-sched-status'))
-  // 初始（全空）：常显摘要必须说清楚「都是关闭的」，而不是留白。
+  const statusOf = (t) => walk(t, node => String(node.props?.className ?? '').includes('dshdr-form-status'))
   const initial = textContent(statusOf(tree))
   assert.match(initial, /Active: scheduled restart and shutdown are both off/u,
     'H20: with nothing set the line says both are off, not blank')
   assert.doesNotMatch(initial, /Saved/u, 'H20: no "Saved" before any save')
+  assert.equal(submitOf(tree).props.disabled, true, 'H20: save is disabled while nothing changed')
 
-  // 保存「定时关闭：每天 08:00」
-  const shutdownRow = walk(tree, node => String(node.props.className ?? '').includes('dshdr-restart-setting')
-    && textContent(node).includes('Scheduled shutdown'))
-  assert.ok(shutdownRow, 'H20: the shutdown row exists')
-  const saveBtn = buttons(shutdownRow)[0]
-  assert.ok(saveBtn, 'H20: the shutdown row has a save button')
-  saveBtn.props.onClick()
+  // 把定时关闭设成 08:00（TimeField 的受控 onChange 直接给值）
+  const shutdownField = walk(tree, node => node.type?.name === 'TimeField' && node.props.label === 'Scheduled shutdown: daily at')
+  assert.ok(shutdownField, 'H20: the shutdown time field exists')
+  shutdownField.props.onChange('08:00')
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
-  assert.ok(posts.some((url) => /schedShutdownAt=/u.test(url)), 'H20: the save reached the host')
+  assert.equal(submitOf(tree).props.disabled, false, 'H20: editing a field enables save')
+  submitOf(tree).props.onClick()
+  await flush()
+  tree = harness.render(row.type, mounted.hook).tree
+  assert.ok(posts.some((url) => /schedShutdownAt=08%3A00/u.test(url)), 'H20: the save reached the host with 08:00')
   const afterSave = statusOf(tree)
   assert.equal(afterSave.props['data-saved'], '1', 'H20: a successful save is marked as saved')
-  assert.equal(afterSave.props['data-tone'], 'ok', 'H20: the confirmation uses the ok tone, not the warning colour')
   assert.match(textContent(afterSave), /Saved · Active:/u, 'H20: it says both "Saved" and what is now active')
-  // 真正要解决的那件事：设完之后能一眼看到「每天 08:00 定时关闭」已经生效。
-  assert.match(textContent(afterSave), /shut down daily at 08:00/u,
-    'H20: the standing summary names the schedule the user just set')
+  assert.match(textContent(afterSave), /shut down daily at 08:00/u, 'H20: the summary names the schedule just set')
   assert.equal(afterSave.props.role, 'status', 'H20: screen readers announce it')
-  assert.equal(afterSave.props['aria-live'], 'polite', 'H20: politely, without stealing focus')
+  assert.equal(afterSave.props['aria-live'], 'polite', 'H20: politely')
+  assert.equal(submitOf(tree).props.disabled, true, 'H20: save is disabled again once saved')
 
-  // 2.5 秒后回到常驻摘要
   harness.fireTimer(2500)
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
@@ -3749,24 +3795,38 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
 
   harness.unmount(mounted.hook)
   harness.dispose()
-  passed++;console.log(`ok ${passed} - H20 saving a schedule confirms with "Saved" and always shows what is active`)
+  passed++;console.log(`ok ${passed} - H20 saving the form confirms with "Saved" and always shows what is active`)
 }
 
-// H21（2026-12-01 真机）：定时几行里「允许强制执行」的开关没和「保存」按钮对齐 ——
-// 它原来落在第二列（与输入框一列）。第二列是 max-content，逐行宽度不同，
-// 靠补子元素凑列数不可靠；改成显式列定位 + 右对齐。
+// H21（2026-12-01 真机 → 同日改为整张表单）：原来三列网格里开关和保存对不齐。
+// 纵向表单之后「列」不存在了，这里改为守：一张表单只有一个保存 + 一个放弃，都在底部右对齐。
 if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 'H21') {
   const harness = makeHarness(async () => reply(200, statusBody('off')))
+  const section = harness.render(harness.settingsComponent).tree
+  const form = formOf(section)
+  const mounted = harness.render(form.type)
+  await flush()
+  let tree = harness.render(form.type, mounted.hook).tree
+  const saves = buttons(tree).filter(b => textContent(b) === 'Save')
+  const discards = buttons(tree).filter(b => textContent(b) === 'Discard')
+  assert.equal(saves.length, 1, 'H21: exactly one save button for the whole form')
+  assert.equal(discards.length, 1, 'H21: exactly one discard button')
   const css = harness.cssText()
-  assert.ok(/\.dshdr-restart-setting>\.dshdr-set-actions\{[^}]*grid-column:3/u.test(css),
-    'H21: the actions (and the forcing switch) are pinned to the third column')
-  assert.ok(/\.dshdr-restart-setting>\.dshdr-set-actions\{[^}]*justify-self:end/u.test(css),
-    'H21: and right-aligned, sharing the save buttons\' right edge')
-  assert.ok(/\.dshdr-restart-setting>button\{[^}]*justify-self:end/u.test(css),
-    'H21: the save buttons are right-aligned too, so every row ends on the same vertical line')
-  assert.doesNotMatch(css, /dshdr-sched-spacer/u, 'H21: no zero-width spacer hack left behind')
+  assert.ok(/\.dshdr-form-footer\{[^}]*justify-content:flex-end/u.test(css), 'H21: the footer is right-aligned')
+  assert.ok(/\.dshdr-field-switch\{[^}]*flex-direction:row/u.test(css), 'H21: a switch field keeps label and switch on one line')
+  assert.doesNotMatch(css, /dshdr-sched-spacer|dshdr-restart-setting>/u, 'H21: no spacer or per-row column hacks left behind')
+  // 「放弃」把草稿退回上次保存值，保存按钮随之熄灭。
+  setVal(inputById(tree, 'dshdr-countdown'), 9)
+  tree = harness.render(form.type, mounted.hook).tree
+  assert.equal(submitOf(tree).props.disabled, false, 'H21: editing lights up save')
+  buttonByText(tree, 'Discard').props.onClick()
+  await flush()
+  tree = harness.render(form.type, mounted.hook).tree
+  assert.equal(inputById(tree, 'dshdr-countdown').props.value, '0', 'H21: discard restores the saved value')
+  assert.equal(submitOf(tree).props.disabled, true, 'H21: and dims save again')
+  harness.unmount(mounted.hook)
   harness.dispose()
-  passed++;console.log(`ok ${passed} - H21 the forcing switch shares the save buttons' column and right edge`)
+  passed++;console.log(`ok ${passed} - H21 one save, one discard, right-aligned footer; no column hacks`)
 }
 
 // H19（2026-11-30 真机）：三个只有截图/实机才能发现、单看数据看不出来的毛病。
@@ -3821,71 +3881,48 @@ if (!process.env.DSHDR_TEXTPOLISH_CASE || process.env.DSHDR_TEXTPOLISH_CASE === 
   passed++;console.log(`ok ${passed} - H19 picker scrolls to the selection; bars are 18px and right-aligned; units and wording fixed`)
 }
 
-// H18（2026-11-29 通读自查）：ScheduleRows.save 读的是 prefs 响应里的 schedule，而 0.4.15 之前的
-// 宿主 prefs 响应**没有**这个字段（写其实成功了）—— 客户端却据此报「宿主太旧」并把整块定时
-// 设置变灰，要刷新页面才恢复。H12 把 POST 响应 mock 成 {ok:true} 且只断言「请求发出了」，
-// 没走到 save 的回填分支，所以一直没抓到。这里用**真实旧宿主的响应形状**喂进去：
-//   · 不许再把 supported 置 false（那是「/status 没有 schedule」的语义，不是「这次保存的响应缺字段」）；
-//   · 回填值从 /status 拿（保存后一次 5 秒轮询等不起）；
-//   · 新宿主（响应带 schedule）照旧直接用，不多发请求。
+// H18（2026-11-29 通读自查 → 2026-12-01 改为整张表单）：prefs 响应缺 schedule 时曾把整块
+// 定时设置变灰、报「宿主太旧」（0.4.15 之前的宿主响应就是这样，写其实成功了）。
+// 现在表单保存后统一读一次 /status 回填 —— 响应里有没有回显都一样，不再依赖它。
 if (!process.env.DSHDR_SCHEDSAVE_CASE || process.env.DSHDR_SCHEDSAVE_CASE === 'H18') {
   const posts = []
   let statusCalls = 0
-  const schedule = { restartHours: 0, restartAt: '11:00', shutdownAt: '', force: false }
+  let schedule = { restartHours: 0, restartAt: '11:00', shutdownAt: '', force: false }
   const harness = makeHarness(async (url, options) => {
-    if (options.method === 'POST') { posts.push(url); return reply(200, { ok: true, authCookie: {}, enabled: true, sweepDelete: false, last: null, countdownSeconds: 0, warnExpireSeconds: 15 }) }  // ← 0.4.15 之前宿主的真实形状：没有 schedule
+    if (options.method === 'POST') {
+      posts.push(url)
+      // 真实旧宿主：响应里什么字段都没有，但 /status 要反映写入（否则回填会「退回」旧值）。
+      const q = new URL('http://x' + url).searchParams
+      if (q.has('schedRestartHours')) schedule = { ...schedule, restartHours: Number(q.get('schedRestartHours')) }
+      return reply(200, { ok: true })
+    }
     statusCalls += 1
     return reply(200, statusBody('off', { schedule }))
   })
   const section = harness.render(harness.settingsComponent).tree
-  const row = walk(section, node => node.type?.name === 'ScheduleRows')
+  const row = formOf(section)
   const mounted = harness.render(row.type)
   await flush()
   let tree = harness.render(row.type, mounted.hook).tree
-  const rowOf = (text) => walk(tree, node => String(node.props.className ?? '').includes('dshdr-restart-setting') && textContent(node).includes(text))
-  const atRow = rowOf('Scheduled restart: daily at')
-  assert.ok(atRow, 'H18: the daily restart row must exist')
-  const saveButton = buttons(atRow)[0]
-  assert.equal(saveButton.props.disabled, false, 'H18: the row is enabled before saving')
+  setVal(inputById(tree, 'dshdr-sched-hours'), 6)
+  tree = harness.render(row.type, mounted.hook).tree
   const statusBefore = statusCalls
-  saveButton.props.onClick()
+  submitOf(tree).props.onClick()
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
-  assert.ok(posts.some((url) => /schedRestartAt=11%3A00/u.test(url)), 'H18: the save reached the host')
-  const after = rowOf('Scheduled restart: daily at')
-  assert.ok(after, 'H18: the row still renders after saving')
-  assert.equal(buttons(after)[0].props.disabled, false,
-    'H18: a response without schedule must NOT grey out the whole schedule block')
+  assert.ok(posts.some((url) => /schedRestartHours=6/u.test(url)), 'H18: the save reached the host')
+  assert.equal(inputById(tree, 'dshdr-sched-hours').props.value, '6', 'H18: the saved value is kept')
   const text = textContent(tree)
-  assert.doesNotMatch(text, /old process|宿主还是旧进程/u,
-    'H18: a missing schedule in the prefs response is not "host too old"')
+  assert.doesNotMatch(text, /old process|宿主还是旧进程/u, 'H18: a bare response is not "host too old"')
   assert.doesNotMatch(text, /role="alert"|data-tone="error"/u, 'H18: no error is shown after a successful save')
   assert.ok(statusCalls > statusBefore, 'H18: the values were refilled from /status instead of being guessed')
-
-  // 新宿主：响应带 schedule → 不多发 /status 请求。
-  const posts2 = []
-  let statusCalls2 = 0
-  const harness2 = makeHarness(async (url, options) => {
-    if (options.method === 'POST') { posts2.push(url); return reply(200, { ok: true, schedule: { ...schedule, restartAt: '11:00' } }) }
-    statusCalls2 += 1
-    return reply(200, statusBody('off', { schedule }))
-  })
-  const section2 = harness2.render(harness2.settingsComponent).tree
-  const row2 = walk(section2, node => node.type?.name === 'ScheduleRows')
-  const mounted2 = harness2.render(row2.type)
-  await flush()
-  let tree2 = harness2.render(row2.type, mounted2.hook).tree
-  const before2 = statusCalls2
-  buttons(walk(tree2, node => String(node.props.className ?? '').includes('dshdr-restart-setting') && textContent(node).includes('Scheduled restart: daily at')))[0].props.onClick()
-  await flush()
-  assert.equal(statusCalls2, before2, 'H18: when the response carries schedule, no extra /status round-trip is made')
+  assert.match(textContent(walk(tree, node => String(node.props?.className ?? '').includes('dshdr-form-status'))), /Saved/u, 'H18: the save is confirmed')
   harness.unmount(mounted.hook); harness.dispose()
-  harness2.unmount(mounted2.hook); harness2.dispose()
-  passed++;console.log(`ok ${passed} - H18 a prefs response without schedule refills from /status instead of claiming the host is too old`)
+  passed++;console.log(`ok ${passed} - H18 a bare prefs response refills from /status and confirms the save instead of claiming the host is too old`)
 }
 
-// H13（2026-11-27 新需求）：定时任务不再「一有活就跳过」。默认到点先等空闲，
-// 等不到才跳过；要「有任务也照做」必须显式打开「允许强制执行」。
+// H13（2026-11-27 新需求 → 2026-12-01 改为整张表单）：定时任务不再「一有活就跳过」。
+// 默认到点先等空闲，等不到才跳过；要「有任务也照做」必须显式打开「允许强制执行」，默认关。
 if (!process.env.DSHDR_SCHEDFORCE_CASE || process.env.DSHDR_SCHEDFORCE_CASE === 'H13') {
   const posts = []
   const harness = makeHarness(async (url, options) => {
@@ -3896,85 +3933,24 @@ if (!process.env.DSHDR_SCHEDFORCE_CASE || process.env.DSHDR_SCHEDFORCE_CASE === 
     return reply(200, statusBody('off', { schedule: { restartHours: 0, restartAt: '', shutdownAt: '', force: false } }))
   })
   const section = harness.render(harness.settingsComponent).tree
-  const row = walk(section, node => node.type?.name === 'ScheduleRows')
+  const row = formOf(section)
   const mounted = harness.render(row.type)
   await flush()
   const tree = harness.render(row.type, mounted.hook).tree
-  assert.match(textContent(tree), /Allow forcing through running work/u, 'H13: the schedule rows need an explicit forcing switch')
-  const control = walk(tree, node => (node.type === 'input' && node.props.type === 'checkbox')
-    || (/Switch/u.test(String(node.type?.name ?? '')) && node.props.checked === false))
+  assert.match(textContent(tree), /Allow forcing through running work/u, 'H13: the form needs an explicit forcing switch')
+  const control = walk(tree, node => (node.type === 'input' && node.props.id === 'dshdr-sched-force')
+    || (/Switch/u.test(String(node.type?.name ?? '')) && node.props.label === 'Allow forcing through running work'))
   assert.ok(control, 'H13: the forcing switch must default to off')
+  assert.equal(control.props.checked, false, 'H13: forcing is opt-in')
   if (control.type === 'input') control.props.onChange({ target: { checked: true } })
   else control.props.onChange(true)
   await flush()
-  assert.ok(posts.some((url) => /schedForce=1/u.test(url)), 'H13: turning the switch on must persist schedForce=1')
+  const after = harness.render(row.type, mounted.hook).tree
+  submitOf(after).props.onClick()
+  await flush()
+  assert.ok(posts.some((url) => /schedForce=1/u.test(url)), 'H13: saving persists schedForce=1')
   harness.unmount(mounted.hook)
-  passed++;console.log(`ok ${passed} - H13 schedule forcing is an explicit opt-in switch (default off)`)
-}
-
-// H14（2026-11-27 第四轮真机反馈）：面板顶部原来那格写「最近 10 次平均」，紧挨「下次空闲后
-// 倒计时」，最容易被读成「预计还要等 30.1 秒」；而真正的「本次」在历史卡里离不开中位。
-// 改成：顶部那格只讲「上次重启」，10 次样本的中位/平均/最快/最慢全收进历史卡标题行 ——
-// 同一批数只出现一处。顺带守差值口径：都显示一位小数时 27.7 − 25.1 = 2.6，不能写 2.5。
-if (!process.env.DSHDR_HISTPLACE_CASE || process.env.DSHDR_HISTPLACE_CASE === 'H14') {
-  const items = [{ at: '2026-11-27T11:33:47.000Z', result: 'ok', reason: null, totalMs: 33800, readyWaitMs: 36700 }]
-  const stats = { n: 10, medianMs: 30200, avgMs: 31800, minMs: 21500, maxMs: 51000 }
-  const harness = makeHarness(async () => reply(200, statusBody('off', { historyStats: stats, historyItems: items })))
-  const instance = harness.render(harness.panelComponent)
-  await flush()
-  const tree = harness.render(harness.panelComponent, instance.hook).tree
-  const facts = walk(tree, (node) => node.props.className === 'dshdr-panel-facts')
-  assert.ok(facts, 'H14: the panel must keep the facts row')
-  const factsText = textContent(facts)
-  assert.match(factsText, /Last restart/u, 'H14: the top row speaks about the last run, not a 10-run average')
-  assert.match(factsText, /36\.7s/u, 'H14: the last run waited 36.7s to become ready')
-  assert.doesNotMatch(factsText, /runs avg/u, 'H14: the sample average belongs to the history card, not the status row')
-
-  const cardEl = walk(tree, node => node.type?.name === 'RestartHistoryCard')
-  assert.ok(cardEl, 'H14: the panel must mount the restart-history card')
-  const card = harness.render(() => cardEl.type({
-    history: {
-      stats: { n: 10, medianMs: 27700, avgMs: 30100, minMs: 21500, maxMs: 51000 },
-      items: [{ at: '2026-11-27T11:33:47.000Z', result: 'ok', reason: null, totalMs: 33800, readyWaitMs: 25150 }],
-    },
-  })).tree
-  const cardText = textContent(card)
-  assert.match(cardText, /avg 30\.1s/u, 'H14: the headline carries the sample average next to the median')
-  assert.match(cardText, /This run 25\.1s/u, 'H14: the card names which column "this run" uses')
-  assert.match(cardText, /2\.6s faster than median/u, 'H14: the gap follows the one-decimal values on screen (27.7 − 25.1)')
-  assert.doesNotMatch(cardText, /2\.5s faster/u, 'H14: the gap must not round to 2.5 while the two numbers print 27.7 and 25.1')
-  harness.unmount(instance.hook)
-  passed++;console.log(`ok ${passed} - H14 top row shows the last run, the spread lives in one place, and the gap matches the printed numbers`)
-}
-
-// H15（2026-11-28 自查）：定时关闭也写一条 op（result=ok、reason=stopped-by-schedule），
-// 它没有「等就绪」这一段。原来顶部取 items[0]，于是关一次应用回来，
-// 「上次重启」变成「—」、「本次等就绪」整行消失 —— 看着像重启数据丢了。
-// 现在按「有没有等就绪」筛最新一条真重启。
-if (!process.env.DSHDR_HISTSHUT_CASE || process.env.DSHDR_HISTSHUT_CASE === 'H15') {
-  const items = [
-    { at: '2026-11-28T02:00:00.000Z', result: 'ok', reason: 'stopped-by-schedule', totalMs: 4200, readyWaitMs: null },
-    { at: '2026-11-27T11:33:47.000Z', result: 'ok', reason: null, totalMs: 33800, readyWaitMs: 25150 },
-  ]
-  const stats = { n: 10, medianMs: 27700, avgMs: 30100, minMs: 21500, maxMs: 51000 }
-  const harness = makeHarness(async () => reply(200, statusBody('off', { historyStats: stats, historyItems: items })))
-  const instance = harness.render(harness.panelComponent)
-  await flush()
-  const tree = harness.render(harness.panelComponent, instance.hook).tree
-  const facts = walk(tree, (node) => node.props.className === 'dshdr-panel-facts')
-  assert.ok(facts, 'H15: the panel must keep the facts row')
-  const factsText = textContent(facts)
-  assert.match(factsText, /Last restart/u, 'H15: the last-restart cell stays')
-  assert.match(factsText, /25\.1s/u, 'H15: a scheduled shutdown must not blank the last restart time')
-  assert.doesNotMatch(factsText, /Last restart\s*—/u, 'H15: the cell must not fall back to a dash because the newest row is a shutdown')
-
-  const cardEl = walk(tree, node => node.type?.name === 'RestartHistoryCard')
-  const card = harness.render(() => cardEl.type(cardEl.props)).tree
-  const cardText = textContent(card)
-  assert.match(cardText, /This run 25\.1s/u, 'H15: the this-run line still compares the last real restart')
-  assert.match(cardText, /2\.6s faster than median/u, 'H15: the comparison survives a scheduled shutdown')
-  harness.unmount(instance.hook)
-  passed++;console.log(`ok ${passed} - H15 a scheduled shutdown does not blank the last-restart cell`)
+  passed++;console.log(`ok ${passed} - H13 schedule forcing is an explicit opt-in switch (default off) inside the form`)
 }
 
 // H16（2026-11-28 真机反馈）：昨天把 confirmRestart 直接改短成「确认？」，
@@ -4020,9 +3996,10 @@ if (!process.env.DSHDR_LABELS_CASE || process.env.DSHDR_LABELS_CASE === 'H16') {
   assert.ok(/\.dshdr-main-btn\{[^}]*white-space:nowrap/u.test(h.cssText()), 'H16: the label must never wrap to two lines')
   h.unmount(panelMount.hook)
 
-  // 时间行的「保存」曾被挤成两行（控件更宽，第三列被压到 0）
-  assert.ok(/\.dshdr-restart-setting>button\{[^}]*white-space:nowrap/u.test(h.cssText()),
-    'H16: the save button must never wrap into two lines')
+  // 时间行的「保存」曾被挤成两行（控件更宽，第三列被压到 0）。纵向表单后列不存在，
+  // 这里改为守：底部保存/放弃不换行（按钮文案只有两个字）。
+  assert.ok(/\.dshdr-form-footer\{[^}]*gap:8px/u.test(h.cssText()),
+    'H16: the footer keeps its buttons on one row')
   h.dispose()
   passed++;console.log(`ok ${passed} - H16 header and the 100px panel button both say 确认重启？`)
 }

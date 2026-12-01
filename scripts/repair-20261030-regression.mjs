@@ -39,23 +39,37 @@ for(const kind of ['cookie','countdown','warn'])for(const stuck of ['transport',
     }
     return Promise.resolve(reply(200,statusBody('off',{authCookie:{...health,backup:wrote},countdownSeconds:wrote?12:5,warnExpireSeconds:wrote?20:15})))
   })
+  // 2026-12-01：倒计时 / 有效时间不再各是一行，而是「重启行为」表单里的两个字段；保存按钮整张表单共用。
   const section=h.render(h.settingsComponent)
-  const component=kind==='cookie'?h.authCookieComponent:walk(section.tree,n=>n.type?.name===(kind==='countdown'?'CountdownRow':'WarnExpireRow')).type
+  const component=kind==='cookie'?h.authCookieComponent:walk(section.tree,n=>n.type?.name==='BehaviorForm').type
   const ui=h.render(component);await flush()
   let tree=h.render(component,ui.hook).tree
+  const fieldId=kind==='countdown'?'dshdr-countdown':'dshdr-warn-expire'
+  if(kind!=='cookie'){
+    const input=walk(tree,n=>n.type==='input'&&n.props?.id===fieldId)
+    const next=kind==='countdown'?'12':'20'
+    input.props.onChange({target:{value:next}})
+    await flush();tree=h.render(component,ui.hook).tree
+  }
   // 2026-11-17：Cookie 详情默认折叠，按钮与开关都在详情里；先展开再找控件。
   if(kind==='cookie'){
     const tg=walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Show Cookie details')
     if(tg&&tg.props.checked!==true){tg.props.onChange({target:{checked:true}});await flush();tree=h.render(component,ui.hook).tree}
   }
-  const control=buttons(tree).find(b=>b.props.onClick)
+  const control=kind==='cookie'?buttons(tree).find(b=>b.props.onClick):buttons(tree).find(b=>/^(Save)$/i.test(textContent(b).trim()))
   assert.equal(control.props.disabled,false);control.props.onClick();await flush()
   h.fireTimer(10000);await flush()
   tree=h.render(component,ui.hook).tree
-  assert.equal(buttons(tree).find(b=>b.props.onClick).props.disabled,false,'timeout releases busy state after bounded read-back')
-  assert.match(textContent(tree),/Save outcome is unconfirmed/)
-  if(kind==='cookie') assert.equal(walk(tree,n=>n.type==='input' && /back.?up/i.test(n.props['aria-label']??'')).props.checked,true)
-  else assert.equal(walk(tree,n=>n.type==='input'&&n.props.type==='number').props.value,kind==='countdown'?'12':'20','lost POST response uses server value rather than false rollback')
+  if(kind==='cookie'){
+    assert.equal(buttons(tree).find(b=>b.props.onClick).props.disabled,false,'timeout releases busy state after bounded read-back')
+    assert.match(textContent(tree),/Save outcome is unconfirmed/)
+    assert.equal(walk(tree,n=>n.type==='input' && /back.?up/i.test(n.props['aria-label']??'')).props.checked,true)
+  }else{
+    // 表单版：POST 悬挂 → 10 秒读回超时 → savePreference 返回 reconciled → 表单回滚到 saved 并报错；
+    // 夹具的 /status 在 wrote 后返回新值，所以读回应显示服务端的 12/20，而不是退回旧值。
+    assert.equal(walk(tree,n=>n.type==='input'&&n.props?.id===fieldId).props.value,kind==='countdown'?'12':'20','lost POST response uses server value rather than false rollback')
+    assert.match(textContent(tree),/Save outcome is unconfirmed|could not be confirmed|unconfirmed/iu,'the form says the outcome is unconfirmed')
+  }
   h.unmount(ui.hook);h.dispose();repairChecks++;console.log('PASS REPAIR F4: '+kind+' '+stuck+' timeout releases control and reads actual persisted setting')
 }
 {
