@@ -3808,6 +3808,30 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H27（2026-12-01）：说明与上方入口行一致，放在标题下方；值、编辑和开关仍在本行右侧。
+if (!process.env.DSHDR_FIELDHINT_CASE || process.env.DSHDR_FIELDHINT_CASE === 'H27') {
+  const harness = makeHarness(async () => reply(200, statusBody('off')))
+  const section = harness.render(harness.settingsComponent).tree
+  const form = formOf(section)
+  const mounted = harness.render(form.type)
+  await flush()
+  const tree = harness.render(form.type, mounted.hook).tree
+  for (const key of ['countdown', 'warnExpire', 'hours', 'restartAt', 'shutdownAt', 'force']) {
+    const field = fieldByKey(tree, key)
+    const copy = walk(field, node => String(node.props?.className ?? '').includes('dshdr-field-copy'))
+    assert.ok(copy, `H27: ${key} has a title/description cell`)
+    assert.ok(walk(copy, node => String(node.props?.className ?? '').includes('dshdr-field-label')), `H27: ${key} title stays in that cell`)
+    assert.ok(walk(copy, node => String(node.props?.className ?? '').includes('dshdr-field-hint')), `H27: ${key} description is directly below its title`)
+    assert.ok(walk(field, node => String(node.props?.className ?? '').includes('dshdr-field-control')), `H27: ${key} control remains in the same grid row`)
+  }
+  assert.match(textContent(fieldByKey(tree, 'force')), /Off by default/u, 'H27: the forcing explanation is visible, not hover-only')
+  const css = harness.cssText()
+  assert.ok(/\.dshdr-field-hint\{[^}]*font-size:12px[^}]*line-height:18px/u.test(css), 'H27: hints match the entry descriptions above')
+  harness.unmount(mounted.hook)
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H27 descriptions sit below titles while controls remain on the same row`)
+}
+
 // H26（2026-12-01 关键值强调）：周期/时间用品牌胶囊，停用灰化并标注；普通值不加胶囊。
 if (!process.env.DSHDR_VALUEEMPH_CASE || process.env.DSHDR_VALUEEMPH_CASE === 'H26') {
   let schedule = { restartHours: 6, restartAt: '11:00', shutdownAt: '08:00', force: false }
