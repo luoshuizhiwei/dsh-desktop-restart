@@ -3608,6 +3608,12 @@ if (!process.env.DSHDR_SCHEDGRID_CASE || process.env.DSHDR_SCHEDGRID_CASE === 'H
   assert.ok(!css.includes('.dshdr-restart-setting{'), 'H9: the old three-column grid is gone')
   assert.ok(!css.includes('grid-template-columns:minmax(0,240px) 88px'), 'H9: the fixed 88px column is what wrapped the unit label')
   assert.ok(/\.dshdr-field-inline\{[^}]*display:flex/u.test(css), 'H9: the hours field keeps its unit label beside the input on one line')
+  // 2026-12-01 真机：控件被拉满整行，「08:00」占着 760px，浪费空间也不像设置项。
+  // 纵向结构保留，但控件要有宽度上限，且与数字输入同宽（左缘对齐）。
+  assert.ok(/\.dshdr-field-input\{[^}]*max-width:180px/u.test(css), 'H9: a number input caps its width instead of stretching across the card')
+  assert.ok(/\.dshdr-form \.dshdr-time-trigger\{[^}]*width:180px/u.test(css), 'H9: the time trigger matches the input width')
+  assert.ok(/\.dshdr-form \.dshdr-time-trigger\{[^}]*max-width:180px/u.test(css), 'H9: and never stretches wider')
+  assert.ok(/\.dshdr-field-inline\{[^}]*max-width:240px/u.test(css), 'H9: the hours group (input + unit) is capped too')
   harness.dispose()
   passed++;console.log(`ok ${passed} - H9 behavior settings are a vertical form with full-width inputs (official SettingsForm shape)`)
 }
