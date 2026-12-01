@@ -1708,7 +1708,12 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   const base=new Date(2026,10,27,4,0,0,0).getTime()   // 2026-11-27 04:00 本地
 
   // ① 保险一：刚启动 10 分钟内一律不动（这是「重启→立刻再触发」死循环的第一道闸）
-  assert.equal(scheduleDecision(cfg({restartHours:1}),{nowMs:base,startedAtMs:base-5*60*1000,lastAutoRestartMs:0,fired:new Set()}).action,null,'within 10min of boot: nothing fires')
+  assert.equal(scheduleDecision(cfg({restartHours:1}),{nowMs:base,startedAtMs:base-5*60*1000,lastAutoRestartMs:0,fired:new Set()}).action,null,'within 10min of boot: interval restart does not fire')
+
+  // 2026-12-01 20:25 真机：启动后两分钟设定的每日定点不能被 10 分钟间隔保护期吃掉。
+  const earlyDaily = scheduleDecision(cfg({restartAt:'04:00'}),{nowMs:base+30*1000,startedAtMs:base-60*1000,lastAutoRestartMs:0,fired:new Set()})
+  assert.equal(earlyDaily.action,'restart','daily time fires even within the interval-only boot guard')
+  assert.equal(earlyDaily.key,'2026-11-27 04:00','daily dedupe still uses the persistent date+time key')
 
   // ② 每隔 N 小时：够钟才触发；不够钟不触发
   assert.equal(scheduleDecision(cfg({restartHours:8}),{nowMs:base,startedAtMs:base-7*HOUR,lastAutoRestartMs:0,fired:new Set()}).action,null,'7h uptime with 8h rule: not yet')
