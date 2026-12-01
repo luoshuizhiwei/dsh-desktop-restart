@@ -3763,8 +3763,14 @@ if (!process.env.DSHDR_TEXTPOLISH_CASE || process.env.DSHDR_TEXTPOLISH_CASE === 
   const clientSource = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
 
   // ① 展开后必须把两列滚到选中项（手算 scrollTop；scrollIntoView 会把外层面板一起滚）
-  assert.match(clientSource, /list\.scrollTop = Math\.max\(0, itemTop - /u,
+  // 2026-12-01：改成「第几项 × 实测行距」的算术（offsetTop 依赖 offsetParent，
+  // 列表没定位时算出来是相对面板的，真机上滚不动）。
+  assert.match(clientSource, /list\.scrollTop = Math\.max\(0, index \* rowStep - /u,
     'H19: opening the picker must scroll each column to the selected entry')
+  assert.match(clientSource, /getAttribute\("data-index"\)/u,
+    'H19: the target row is found by data-index, not by a layout query')
+  assert.doesNotMatch(clientSource, /selected\.offsetTop/u,
+    'H19: offsetTop is relative to offsetParent — with no positioned list it pointed at the panel')
   assert.match(clientSource, /querySelector\('\[data-selected="1"\]'\)/u,
     'H19: it looks for the selected entry by the quoted attribute selector')
   assert.doesNotMatch(clientSource, /scrollIntoView\(/u,
