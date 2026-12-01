@@ -3752,6 +3752,23 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
   passed++;console.log(`ok ${passed} - H20 saving a schedule confirms with "Saved" and always shows what is active`)
 }
 
+// H21（2026-12-01 真机）：定时几行里「允许强制执行」的开关没和「保存」按钮对齐 ——
+// 它原来落在第二列（与输入框一列）。第二列是 max-content，逐行宽度不同，
+// 靠补子元素凑列数不可靠；改成显式列定位 + 右对齐。
+if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 'H21') {
+  const harness = makeHarness(async () => reply(200, statusBody('off')))
+  const css = harness.cssText()
+  assert.ok(/\.dshdr-restart-setting>\.dshdr-set-actions\{[^}]*grid-column:3/u.test(css),
+    'H21: the actions (and the forcing switch) are pinned to the third column')
+  assert.ok(/\.dshdr-restart-setting>\.dshdr-set-actions\{[^}]*justify-self:end/u.test(css),
+    'H21: and right-aligned, sharing the save buttons\' right edge')
+  assert.ok(/\.dshdr-restart-setting>button\{[^}]*justify-self:end/u.test(css),
+    'H21: the save buttons are right-aligned too, so every row ends on the same vertical line')
+  assert.doesNotMatch(css, /dshdr-sched-spacer/u, 'H21: no zero-width spacer hack left behind')
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H21 the forcing switch shares the save buttons' column and right edge`)
+}
+
 // H19（2026-11-30 真机）：三个只有截图/实机才能发现、单看数据看不出来的毛病。
 //   ① 点开 11:00 时小时列停在「—/00/01…」，11 在视口外、整列没有高亮 —— 用户看不到自己
 //      选的是几点（分钟列恰好 00 在顶部，所以只有小时列出问题）。
