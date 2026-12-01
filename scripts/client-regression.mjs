@@ -3808,6 +3808,67 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H32（2026-12-02 真机三处）：停用后入口立刻更新、侧栏写全名、标题栏染色提醒。
+if (!process.env.DSHDR_SCHEDLIVE_CASE || process.env.DSHDR_SCHEDLIVE_CASE === 'H32') {
+  const now = Date.now()
+  const soonAt = new Date(now + 30 * 1000).toISOString()
+  let schedule = { restartHours: 0, restartAt: '', shutdownAt: '23:59', force: false, warn: true }
+  let statusCalls = 0
+  const posts = []
+  const harness = makeHarness(async (url, options) => {
+    if (options.method === 'POST') {
+      posts.push(url)
+      const q = new URL('http://x' + url).searchParams
+      if (q.has('schedShutdownAt')) schedule = { ...schedule, shutdownAt: q.get('schedShutdownAt') }
+      return reply(200, { ok: true, schedule })
+    }
+    statusCalls += 1
+    const active = schedule.shutdownAt !== ''
+    return reply(200, statusBody('off', {
+      schedule,
+      scheduleNext: active ? { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true } : null,
+      scheduleNextAll: active ? [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true }] : [],
+    }))
+  })
+
+  // ③ 先验标题栏染色（此时定时仍然有效）
+  const header = harness.render(harness.headerComponent)
+  await flush()
+  const headerTree = harness.render(harness.headerComponent, header.hook).tree
+  const main = walk(headerTree, node => node.props?.['data-header-main'] === '1')
+  assert.ok(main, 'H32: the header button exists')
+  assert.equal(main.props['data-schedule'], 'soon', 'H32: an imminent schedule tints the header button')
+  const css = harness.cssText()
+  assert.ok(/\.dshdr-trigger\[data-schedule=active\]\{[^}]*state-warn-primary/u.test(css), 'H32: an active schedule tints it amber')
+  assert.ok(/\.dshdr-trigger\[data-schedule=soon\]\{[^}]*state-error-primary/u.test(css), 'H32: an imminent one turns red')
+  assert.ok(/prefers-reduced-motion:reduce[^}]*data-schedule=soon/u.test(css), 'H32: the breathing stops with reduced motion')
+
+  // ② 侧栏底部空闲态写全名「重启应用」
+  const foot = harness.render(harness.sidebarComponent)
+  await flush()
+  const footTree = harness.render(harness.sidebarComponent, foot.hook).tree
+  assert.match(textContent(footTree), /Restart App/u, 'H32: the sidebar action spells out the full name when idle')
+  assert.doesNotMatch(textContent(footTree), /^\s*Restart\s*$/u, 'H32: it no longer shows the bare short form')
+
+  // ① 停用后共享状态要立刻刷新（否则入口角标要等下次轮询，空闲时根本没有轮询）
+  const section = harness.render(harness.settingsComponent).tree
+  const form = formOf(section)
+  const mounted = harness.render(form.type)
+  await flush()
+  let tree = harness.render(form.type, mounted.hook).tree
+  const before = statusCalls
+  setSwitch(switchFor(tree, 'shutdownAt'), false)
+  await flush()
+  assert.ok(posts.some(url => /schedShutdownAt=$/u.test(url)), 'H32: disabling writes the empty value')
+  assert.ok(statusCalls > before, 'H32: the shared store is refreshed right after a schedule change')
+
+  harness.unmount(mounted.hook)
+  harness.unmount(foot.hook)
+  harness.unmount(header.hook)
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H32 schedules update entries immediately, the sidebar says its full name, the header tints`)
+}
+
 // H31（2026-12-01）：执行前提醒是真正的开关 —— 关掉后宿主不再标记 imminent，
 // 面板不弹横幅、入口不转红；设置页照样显示下次时间。
 if (!process.env.DSHDR_WARNTOGGLE_CASE || process.env.DSHDR_WARNTOGGLE_CASE === 'H31') {
