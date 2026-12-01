@@ -3697,16 +3697,18 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   }
   const hourOpts = optionsOf(cols[0])
   const minuteOpts = optionsOf(cols[1])
-  assert.equal(hourOpts.length, 25, 'H12: hour column is 24 hours plus the "—" (off) entry')
+  assert.equal(hourOpts.length, 24, 'H12: the hour column contains exactly 00–23; Off lives in the panel footer')
   assert.equal(minuteOpts.length, 60, 'H12: minute column carries all 60 values')
 
-  // 3) 选值：小时保留分钟，分钟保留小时；「—」清空
+  // 3) 选值：小时保留分钟，分钟保留小时；底部「Off」独立清空，不占小时列表第一项。
   hourOpts.find(opt => textContent(opt) === '12').props.onClick()
   assert.deepEqual(picked, ['12:22'], 'H12: picking an hour keeps the existing minute')
   minuteOpts.find(opt => textContent(opt) === '30').props.onClick()
   assert.deepEqual(picked, ['12:22', '18:30'], 'H12: picking a minute keeps the existing hour')
-  hourOpts[0].props.onClick()
-  assert.deepEqual(picked, ['12:22', '18:30', ''], 'H12: the "—" entry clears the schedule (= turn it off)')
+  const clear = walk(live, node => String(node.props?.className ?? '').includes('dshdr-time-clear'))
+  assert.ok(clear, 'H12: the panel has a separate Off action')
+  clear.props.onClick()
+  assert.deepEqual(picked, ['12:22', '18:30', ''], 'H12: Off clears the schedule')
 
   // 4) 样式必须真的在：fixed 面板、限高、选中态带引号
   const css = harness.cssText()
@@ -3721,21 +3723,9 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   assert.ok(/\.dshdr-time-opt\[data-selected="1"\]\{[^}]*background/u.test(css), 'H12: the selected entry is highlighted (quoted selector — an unquoted [data-selected=1] is dropped)')
   assert.doesNotMatch(css, /\[data-selected=1\]/u, 'H12: never ship the unquoted selector')
 
-  // 5) 空值仍然可以保存（这是「关掉定时」的唯一途径）：设过 → 清空 → 整张表单保存
-  const FieldComp2 = () => setField.type({ ...setField.props, onChange: (next) => {
-    // 模拟 BehaviorForm 的 patch：清空定时重启
-    const input = inputById(harness.render(row.type, mounted.hook).tree, 'dshdr-sched-restart')
-    void input
-  } })
-  void FieldComp2
-  // 直接走表单：先把 restartAt 改成有值再清空，然后保存
+  // 5) 空值仍能独立保存：清空定时重启，只点这一字段的保存。
   const shutdownBefore = emptyField.props.value
   assert.equal(shutdownBefore, '', 'H12: the shutdown field starts empty')
-  const saveBtn = saveFor(tree, 'restartAt')
-  assert.ok(saveBtn, 'H12: the form has a save button')
-  // 清空定时重启：触发器选「关闭」
-  hourOpts[0].props.onClick()   // 已在上面验证过会 onChange('')；这里再确认它能进表单
-  // 走 BehaviorForm 的状态：找到 restartAt 字段的 TimeField 并直接调用它的 onChange('')
   const restartField = fields.find(field => String(field.props.value ?? '') !== '')
   restartField.props.onChange('')
   await flush()
@@ -3810,9 +3800,9 @@ if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 
   assert.equal(buttons(tree).filter(b => textContent(b) === 'Save').length, 6, 'H21: exactly six independent save buttons')
   assert.equal(buttons(tree).filter(b => textContent(b) === 'Discard').length, 0, 'H21: no coupled form-wide discard')
   const css = harness.cssText()
-  assert.ok(/\.dshdr-field-head\{[^}]*display:flex/u.test(css), 'H21: every field has the same head layout')
-  assert.ok(/\.dshdr-field-actions\{[^}]*justify-content:flex-end/u.test(css), 'H21: all save buttons share the right edge')
-  assert.ok(/\.dshdr-field-save\{[^}]*min-width:64px/u.test(css), 'H21: saving/saved labels do not resize the button')
+  assert.ok(/\.dshdr-field-main\{[^}]*display:flex/u.test(css), 'H21: control and its save button share one row')
+  assert.ok(/\.dshdr-field-save\{[^}]*margin-left:auto/u.test(css), 'H21: all save buttons share the right edge')
+  assert.ok(/\.dshdr-field-save\{[^}]*min-width:64px/u.test(css), 'H21: saving/saved labels do not resize the button, and it matches the 34px control row')
   assert.doesNotMatch(css, /dshdr-form-footer|dshdr-sched-spacer|dshdr-restart-setting>/u, 'H21: no global footer or column hacks')
   setVal(inputById(tree, 'dshdr-countdown'), 9)
   tree = harness.render(form.type, mounted.hook).tree
@@ -3879,7 +3869,9 @@ if (!process.env.DSHDR_TIMEPOLISH_CASE || process.env.DSHDR_TIMEPOLISH_CASE === 
   assert.ok(/\.dshdr-time-col-list\{[^}]*box-sizing:border-box/u.test(css), 'H22: the 75px centring padding is inside the fixed height')
   assert.ok(/\.dshdr-time-col-list\{[^}]*height:180px/u.test(css), 'H22: the visible column is 180px tall, not 180px plus 150px padding')
   assert.ok(/\.dshdr-time-col-list\{[^}]*scrollbar-width:thin/u.test(css), 'H22: the column scrollbar is thin')
-  assert.ok(/::-webkit-scrollbar\{width:6px\}/u.test(css), 'H22: and 6px wide in Chromium')
+  assert.ok(/\.dshdr-time-col-list\{[^}]*scrollbar-color:transparent transparent/u.test(css), 'H22: scrollbars stay quiet until hover')
+  assert.ok(/\.dshdr-time-col-list:hover\{[^}]*scrollbar-color:var/u.test(css), 'H22: hovering reveals a subtle scrollbar')
+  assert.ok(/::-webkit-scrollbar\{width:4px\}/u.test(css), 'H22: and 4px wide in Chromium')
 
   // 键盘：↑↓ 改值不关面板、←→ 换列、Enter 收起
   // 直接断言源码里的具体分支（文件是 CRLF，按整段切片匹配不稳）。
@@ -3922,8 +3914,8 @@ if (!process.env.DSHDR_TEXTPOLISH_CASE || process.env.DSHDR_TEXTPOLISH_CASE === 
     'H19: opening the picker must scroll each column to the selected entry')
   assert.doesNotMatch(clientSource, /index \* rowStep - /u,
     'H19: the centring offset now comes from the list padding, not from the scroll formula')
-  assert.ok(/\.dshdr-time-col-list\{[^}]*padding:75px/u.test(harness.cssText()),
-    'H19: each column keeps 75px of padding so any entry can sit on the centre line')
+  assert.ok(/\.dshdr-time-col-list\[data-has-selection="1"\]\{[^}]*padding:75px/u.test(harness.cssText()),
+    'H19: centring padding applies only when a value is selected; an empty picker starts at 00')
   assert.match(clientSource, /getAttribute\("data-index"\)/u,
     'H19: the target row is found by data-index, not by a layout query')
   assert.doesNotMatch(clientSource, /selected\.offsetTop/u,
