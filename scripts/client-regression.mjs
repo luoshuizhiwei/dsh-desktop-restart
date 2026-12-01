@@ -31,7 +31,7 @@ const setSwitch = (node, value) => {
   if (node.type === 'input') node.props.onChange({ target: { checked: value } })
   else node.props.onChange(value)
 }
-const valueOf = (tree, key) => textContent(walk(fieldByKey(tree, key), node => String(node.props?.className ?? '').includes('dshdr-field-value')))
+const valueOf = (tree, key) => textContent(walk(fieldByKey(tree, key), node => String(node.props?.className ?? '').split(/\s+/u).includes('dshdr-field-value')))
 // 老宿主分支要断言「没有保存按钮」，用不抛错的版本。
 const findSave = (tree) => walk(tree, node => node.props?.['data-action'] === 'save')
 const setVal = (node, value) => node.props.onChange({ target: { value: String(value) } })
@@ -3736,7 +3736,7 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
   assert.equal(posts.length, 1, 'H20: one edit writes exactly one preference')
   assert.ok(/schedShutdownAt=08%3A00/u.test(posts[0]))
   assert.match(textContent(fieldByKey(tree, 'shutdownAt')), /Saved/u, 'H20: the field confirms the save')
-  assert.equal(valueOf(tree, 'shutdownAt'), 'Daily 08:00', 'H20: the resting value reflects the saved time')
+  assert.equal(valueOf(tree, 'shutdownAt'), '08:00', 'H20: the emphasized resting value is just the time, without repeating Daily')
   assert.equal(switchFor(tree, 'shutdownAt').props.checked, true, 'H20: a newly saved time is enabled')
   harness.fireTimer(2500)
   await flush()
@@ -3807,6 +3807,42 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H26（2026-12-01 关键值强调）：周期/时间用品牌胶囊，停用灰化并标注；普通值不加胶囊。
+if (!process.env.DSHDR_VALUEEMPH_CASE || process.env.DSHDR_VALUEEMPH_CASE === 'H26') {
+  let schedule = { restartHours: 6, restartAt: '11:00', shutdownAt: '08:00', force: false }
+  const harness = makeHarness(async (url, options) => {
+    if (options.method === 'POST') {
+      const q = new URL('http://x' + url).searchParams
+      if (q.has('schedRestartAt')) schedule = { ...schedule, restartAt: q.get('schedRestartAt') }
+      return reply(200, { ok: true })
+    }
+    return reply(200, statusBody('off', { schedule }))
+  })
+  const section = harness.render(harness.settingsComponent).tree
+  const form = formOf(section)
+  const mounted = harness.render(form.type)
+  await flush()
+  let tree = harness.render(form.type, mounted.hook).tree
+  const chipOf = (key) => walk(fieldByKey(tree, key), node => String(node.props?.className ?? '').split(/\s+/u).includes('dshdr-field-chip'))
+  assert.equal(textContent(chipOf('hours')), '6 hours', 'H26: only the period is emphasized')
+  assert.equal(textContent(chipOf('restartAt')), '11:00', 'H26: only the time is emphasized, without repeating Daily')
+  assert.equal(chipOf('countdown'), null, 'H26: ordinary seconds stay plain to avoid competing highlights')
+  const css = harness.cssText()
+  assert.ok(/\.dshdr-field-chip\{[^}]*min-height:34px/u.test(css), 'H26: the chip preserves the row height')
+  assert.ok(/\.dshdr-field-chip\{[^}]*font-weight:600/u.test(css), 'H26: the key value is bold')
+  assert.ok(/\.dshdr-field-chip\{[^}]*color:var\(--dsw-alias-brand-primary/u.test(css), 'H26: the value uses brand emphasis')
+  assert.ok(/\.dshdr-field-chip\[data-paused=1\]\{[^}]*color:var\(--dsw-alias-label-tertiary/u.test(css), 'H26: paused values lose the emphasis')
+  setSwitch(switchFor(tree, 'restartAt'), false)
+  await flush()
+  tree = harness.render(form.type, mounted.hook).tree
+  assert.equal(chipOf('restartAt').props['data-paused'], '1', 'H26: the remembered time is visibly paused')
+  assert.equal(textContent(chipOf('restartAt')), '11:00', 'H26: pausing keeps the remembered value')
+  assert.match(textContent(fieldByKey(tree, 'restartAt')), /paused/u, 'H26: the paused state is written, not only colour-coded')
+  harness.unmount(mounted.hook)
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H26 key schedule values are emphasized and paused values are clearly muted`)
+}
+
 // H25（2026-12-01 真机）：新 JS 碰到旧 style 标签时必须覆盖旧 CSS，不能跳过注入。
 if (!process.env.DSHDR_STYLEUPDATE_CASE || process.env.DSHDR_STYLEUPDATE_CASE === 'H25') {
   const existingStyle = { dataset: {}, textContent: '.dshdr-field{display:flex;flex-direction:column}' }
@@ -3847,7 +3883,7 @@ if (!process.env.DSHDR_SCHEDCANCEL_CASE || process.env.DSHDR_SCHEDCANCEL_CASE ==
     assert.equal(posts.length, before + 1, `H24: ${key} writes once`)
     assert.ok(posts[posts.length - 1].endsWith(query), `H24: ${key} is disabled on the host`)
     assert.equal(switchFor(tree, key).props.checked, false, `H24: ${key} switch turns off`)
-    assert.match(valueOf(tree, key), /paused/u, `H24: ${key} keeps its previous value as paused`)
+    assert.match(textContent(fieldByKey(tree, key)), /paused/u, `H24: ${key} labels its remembered value as paused`)
   }
   setSwitch(switchFor(tree, 'hours'), true)
   await flush()
@@ -4002,7 +4038,7 @@ if (!process.env.DSHDR_SCHEDSAVE_CASE || process.env.DSHDR_SCHEDSAVE_CASE === 'H
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
   assert.ok(posts.some(url => /schedRestartHours=6/u.test(url)))
-  assert.equal(valueOf(tree, 'hours'), 'Every 6h', 'H18: /status supplies the saved value')
+  assert.equal(valueOf(tree, 'hours'), '6 hours', 'H18: /status supplies the emphasized period value')
   assert.ok(statusCalls > before, 'H18: values were refilled from /status')
   assert.match(textContent(fieldByKey(tree, 'hours')), /Saved/u, 'H18: the edit confirms success')
   assert.doesNotMatch(textContent(tree), /old process|宿主还是旧进程/u)
