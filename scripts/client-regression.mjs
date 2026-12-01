@@ -3808,6 +3808,47 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H28（2026-12-01 发版前自查）：编辑器清空必须能保存（等于停用），开关名字不能被拼歪。
+if (!process.env.DSHDR_EDITCLEAR_CASE || process.env.DSHDR_EDITCLEAR_CASE === 'H28') {
+  const posts = []
+  let schedule = { restartHours: 6, restartAt: '11:00', shutdownAt: '', force: false }
+  const harness = makeHarness(async (url, options) => {
+    if (options.method === 'POST') {
+      posts.push(url)
+      const q = new URL('http://x' + url).searchParams
+      if (q.has('schedRestartAt')) schedule = { ...schedule, restartAt: q.get('schedRestartAt') }
+      if (q.has('schedRestartHours')) schedule = { ...schedule, restartHours: Number(q.get('schedRestartHours')) }
+      return reply(200, { ok: true })
+    }
+    return reply(200, statusBody('off', { schedule }))
+  })
+  const section = harness.render(harness.settingsComponent).tree
+  const form = formOf(section)
+  const mounted = harness.render(form.type)
+  await flush()
+  let tree = harness.render(form.type, mounted.hook).tree
+  editFor(tree, 'restartAt')
+  tree = harness.render(form.type, mounted.hook).tree
+  assert.equal(walk(fieldByKey(tree, 'restartAt'), node => String(node.props?.className ?? '').includes('dshdr-field-label')).props.htmlFor, 'dshdr-sched-restart',
+    'H28: while editing, the label points at the real field id')
+  walk(tree, node => node.type?.name === 'TimeField').props.onChange('')
+  tree = harness.render(form.type, mounted.hook).tree
+  assert.equal(saveFor(tree, 'restartAt').props.disabled, false, 'H28: clearing a time is saveable, not a dead end')
+  saveFor(tree, 'restartAt').props.onClick()
+  await flush()
+  tree = harness.render(form.type, mounted.hook).tree
+  assert.ok(posts.some(url => /schedRestartAt=$/u.test(url)), 'H28: clearing writes the empty value')
+  assert.equal(switchFor(tree, 'restartAt').props.checked, false, 'H28: the cleared schedule shows as disabled')
+  assert.equal(walk(fieldByKey(tree, 'restartAt'), node => String(node.props?.className ?? '').includes('dshdr-field-label')).props.htmlFor, undefined,
+    'H28: a resting label never points at a missing id')
+  const forceSwitch = switchFor(tree, 'force')
+  const forceName = forceSwitch.props.label ?? forceSwitch.props['aria-label']
+  assert.doesNotMatch(forceName, /^Enable /u, 'H28: the forcing switch is not named "Enable Allow forcing"')
+  harness.unmount(mounted.hook)
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H28 clearing in the editor disables the schedule and labels stay accurate`)
+}
+
 // H27（2026-12-01）：说明与上方入口行一致，放在标题下方；值、编辑和开关仍在本行右侧。
 if (!process.env.DSHDR_FIELDHINT_CASE || process.env.DSHDR_FIELDHINT_CASE === 'H27') {
   const harness = makeHarness(async () => reply(200, statusBody('off')))
