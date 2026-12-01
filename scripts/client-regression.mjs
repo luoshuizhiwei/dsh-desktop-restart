@@ -3808,6 +3808,122 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H31（2026-12-01）：执行前提醒是真正的开关 —— 关掉后宿主不再标记 imminent，
+// 面板不弹横幅、入口不转红；设置页照样显示下次时间。
+if (!process.env.DSHDR_WARNTOGGLE_CASE || process.env.DSHDR_WARNTOGGLE_CASE === 'H31') {
+  const now = Date.now()
+  const soonAt = new Date(now + 30 * 1000).toISOString()
+  const posts = []
+  let warn = false
+  const harness = makeHarness(async (url, options) => {
+    if (options.method === 'POST') {
+      posts.push(url)
+      const q = new URL('http://x' + url).searchParams
+      if (q.has('schedWarn')) warn = q.get('schedWarn') === '1'
+      return reply(200, { ok: true })
+    }
+    // 关掉提醒后宿主仍给 inMs，但 imminent=false
+    return reply(200, statusBody('off', {
+      schedule: { restartHours: 0, restartAt: '', shutdownAt: '23:59', force: false, warn },
+      scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: warn },
+      scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: warn }],
+    }))
+  })
+  const section = harness.render(harness.settingsComponent).tree
+  const form = formOf(section)
+  const mounted = harness.render(form.type)
+  await flush()
+  let tree = harness.render(form.type, mounted.hook).tree
+  const warnSwitch = switchFor(tree, 'warn')
+  assert.ok(warnSwitch, 'H31: the settings expose a "warn before it runs" switch')
+  assert.equal(warnSwitch.props.checked, false, 'H31: it reflects the host value')
+  assert.equal(walk(fieldByKey(tree, 'warn'), node => String(node.props?.className ?? '').includes('dshdr-field-edit')), null,
+    'H31: a switch has no edit action')
+  const nextLine = walk(fieldByKey(tree, 'shutdownAt'), node => String(node.props?.className ?? '').includes('dshdr-field-next'))
+  assert.ok(nextLine, 'H31: the next run stays visible even with the prompt off')
+  assert.equal(nextLine.props['data-soon'], '0', 'H31: and it is not flagged as imminent')
+
+  const panel = harness.render(harness.panelComponent)
+  await flush()
+  const panelTree = harness.render(harness.panelComponent, panel.hook).tree
+  assert.equal(walk(panelTree, node => String(node.props?.className ?? '').includes('dshdr-imminent')), null,
+    'H31: with the prompt off the panel stays quiet')
+
+  setSwitch(warnSwitch, true)
+  await flush()
+  assert.ok(posts.some(url => /schedWarn=1/u.test(url)), 'H31: turning it on persists schedWarn=1')
+  harness.unmount(mounted.hook)
+  harness.unmount(panel.hook)
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H31 the pre-run prompt is a real switch, not dead config`)
+}
+
+// H30（2026-12-01 真机）：数字属性选择器必须带引号。
+// `[data-x=1]` 里的 1 不是合法标识符，浏览器会把**整条规则**丢掉 ——
+// 忙碌转圈、侧栏收起、暂停灰化、临期变红都因此静默失效过。
+if (!process.env.DSHDR_ATTRQUOTE_CASE || process.env.DSHDR_ATTRQUOTE_CASE === 'H30') {
+  const harness = makeHarness(async () => reply(200, statusBody('off')))
+  const css = harness.cssText()
+  const unquoted = [...css.matchAll(/\[data-[a-z-]+=\d+\]/gu)].map(m => m[0])
+  assert.deepEqual(unquoted, [], `H30: no unquoted numeric attribute selector may ship: ${unquoted.join(', ')}`)
+  for (const name of ['data-busy', 'data-rail', 'data-paused', 'data-soon']) {
+    assert.match(css, new RegExp(name + '="1"', 'u'), `H30: ${name} keeps a quoted selector`)
+  }
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H30 every numeric attribute selector is quoted so its rule survives`)
+}
+
+// H29（2026-12-01 定时可见性）：设置页逐行显示下次执行；临期时面板弹横幅、
+// 入口出现小钟表，且都能就地取消。
+if (!process.env.DSHDR_SCHEDVIS_CASE || process.env.DSHDR_SCHEDVIS_CASE === 'H29') {
+  const now = Date.now()
+  const soonAt = new Date(now + 42 * 1000).toISOString()
+  const laterAt = new Date(now + 8 * 3600 * 1000).toISOString()
+  const nextAll = [
+    { key: 'restartAt', kind: 'restart', source: 'daily', at: laterAt, inMs: 8 * 3600 * 1000, imminent: false },
+    { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 42 * 1000, imminent: true },
+  ]
+  const harness = makeHarness(async () => reply(200, statusBody('off', {
+    schedule: { restartHours: 0, restartAt: '07:00', shutdownAt: '23:59', force: false },
+    scheduleNext: nextAll[1],
+    scheduleNextAll: nextAll,
+  })), { timer: true })
+  const section = harness.render(harness.settingsComponent).tree
+  const form = formOf(section)
+  const mounted = harness.render(form.type)
+  await flush()
+  const tree = harness.render(form.type, mounted.hook).tree
+  const nextOf = (key) => walk(fieldByKey(tree, key), node => String(node.props?.className ?? '').includes('dshdr-field-next'))
+  assert.ok(nextOf('restartAt'), 'H29: the daily restart row states when it will run next')
+  assert.match(textContent(nextOf('restartAt')), /Next:.*\d{2}:\d{2}/u, 'H29: next run names a clock time')
+  assert.match(textContent(nextOf('restartAt')), /left/u, 'H29: and how long that is')
+  assert.equal(nextOf('countdown'), null, 'H29: non-scheduled rows do not claim a next run')
+  assert.equal(nextOf('shutdownAt').props['data-soon'], '1', 'H29: a run within the warning window is flagged')
+
+  const panel = harness.render(harness.panelComponent)
+  await flush()
+  const panelTree = harness.render(harness.panelComponent, panel.hook).tree
+  const banner = walk(panelTree, node => String(node.props?.className ?? '').includes('dshdr-imminent'))
+  assert.ok(banner, 'H29: the panel shows an imminent banner instead of waiting silently')
+  assert.match(textContent(banner), /Scheduled shutdown in \d+s/u, 'H29: the banner counts down in seconds')
+  const cancel = buttons(banner).find(b => textContent(b) === 'Cancel this run')
+  assert.ok(cancel, 'H29: the banner offers cancellation')
+
+  const css = harness.cssText()
+  assert.ok(/\.dshdr-imminent\{[^}]*border:1px solid var\(--dsw-alias-state-warn-primary/u.test(css), 'H29: the banner uses the warning tone')
+  assert.ok(/\.dshdr-sched-dot\{[^}]*border-radius:50%/u.test(css), 'H29: entries carry a small dot')
+  assert.ok(/\.dshdr-sched-dot\[data-soon="1"\]\{[^}]*animation/u.test(css), 'H29: the dot pulses when the run is imminent')
+  // 2026-12-01 真机：`[data-soon=1]` 未加引号 —— 1 不是合法标识符，整条规则被浏览器丢弃，
+  // 于是临期不变红也不呼吸。和当年的 [data-selected=1] 是同一个坑，必须整体禁止。
+  assert.doesNotMatch(css, /\[data-soon=1\]/u, 'H29: never ship the unquoted attribute selector')
+  assert.doesNotMatch(css, /\[data-saved=1\]/u, 'H29: same rule for other numeric attributes')
+  assert.ok(/prefers-reduced-motion:reduce[^}]*dshdr-sched-dot/u.test(css), 'H29: the pulse respects reduced motion')
+  harness.unmount(mounted.hook)
+  harness.unmount(panel.hook)
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H29 scheduled runs are visible before they fire and can be cancelled in place`)
+}
+
 // H28（2026-12-01 发版前自查）：编辑器清空必须能保存（等于停用），开关名字不能被拼歪。
 if (!process.env.DSHDR_EDITCLEAR_CASE || process.env.DSHDR_EDITCLEAR_CASE === 'H28') {
   const posts = []
@@ -3897,7 +4013,7 @@ if (!process.env.DSHDR_VALUEEMPH_CASE || process.env.DSHDR_VALUEEMPH_CASE === 'H
   assert.ok(/\.dshdr-field-chip\{[^}]*min-height:34px/u.test(css), 'H26: the chip preserves the row height')
   assert.ok(/\.dshdr-field-chip\{[^}]*font-weight:600/u.test(css), 'H26: the key value is bold')
   assert.ok(/\.dshdr-field-chip\{[^}]*color:var\(--dsw-alias-brand-primary/u.test(css), 'H26: the value uses brand emphasis')
-  assert.ok(/\.dshdr-field-chip\[data-paused=1\]\{[^}]*color:var\(--dsw-alias-label-tertiary/u.test(css), 'H26: paused values lose the emphasis')
+  assert.ok(/\.dshdr-field-chip\[data-paused="1"\]\{[^}]*color:var\(--dsw-alias-label-tertiary/u.test(css), 'H26: paused values lose the emphasis')
   setSwitch(switchFor(tree, 'restartAt'), false)
   await flush()
   tree = harness.render(form.type, mounted.hook).tree
@@ -4042,7 +4158,7 @@ if (!process.env.DSHDR_TEXTPOLISH_CASE || process.env.DSHDR_TEXTPOLISH_CASE === 
     'H19: the target row is found by data-index, not by a layout query')
   assert.doesNotMatch(clientSource, /selected\.offsetTop/u,
     'H19: offsetTop is relative to offsetParent — with no positioned list it pointed at the panel')
-  assert.match(clientSource, /querySelector\('\[data-selected="1"\]'\)/u,
+  assert.match(clientSource, /querySelector\('\[data-selected=[\\"']*1[\\"']*\]'\)/u,
     'H19: it looks for the selected entry by the quoted attribute selector')
   assert.doesNotMatch(clientSource, /scrollIntoView\(/u,
     'H19: scrollIntoView would also scroll the settings modal underneath — compute scrollTop instead')

@@ -1741,6 +1741,27 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   // ⑧ 空配置：什么都不做
   assert.equal(scheduleDecision(cfg({}),{nowMs:base+30*1000,startedAtMs:base-3*HOUR,lastAutoRestartMs:0,fired:new Set()}).action,null,'no schedule configured: nothing fires')
 
+  // ⑩ 2026-12-01：下一次定时（界面常显与临期提醒的依据）。
+  const {nextScheduleOf}=host.module.namespace.__test
+  const base2=new Date(2026,11,1,22,0,0,0).getTime()   // 2026-12-01 22:00 本地
+  const t1=nextScheduleOf({restartHours:0,restartAt:'',shutdownAt:'08:00'},{nowMs:base2,startedAtMs:base2-3*HOUR,lastAutoRestartMs:0,fired:new Set()})
+  assert.equal(new Date(t1.at).getHours(),8,'next daily shutdown keeps its hour')
+  assert.ok(t1.at>base2+9*HOUR && t1.at<base2+11*HOUR,'a time already past today rolls to tomorrow 08:00 (10h later)')
+  assert.equal(t1.kind,'shutdown','kind is reported so the UI can say restart or shutdown')
+  const t2=nextScheduleOf({restartHours:0,restartAt:'23:30',shutdownAt:''},{nowMs:base2,startedAtMs:base2-3*HOUR,lastAutoRestartMs:0,fired:new Set()})
+  assert.ok(t2.at>base2 && t2.at-base2<=2*HOUR,'a time still ahead today stays today')
+  const t3=nextScheduleOf({restartHours:0,restartAt:'21:00',shutdownAt:''},{nowMs:base2,startedAtMs:base2-3*HOUR,lastAutoRestartMs:0,fired:new Set(['2026-12-1 21:00','2026-12-01 21:00'])})
+  assert.ok(t3.at>base2+20*HOUR,'an already fired slot rolls to tomorrow')
+  const t4=nextScheduleOf({restartHours:2,restartAt:'',shutdownAt:''},{nowMs:base2,startedAtMs:base2-30*60*1000,lastAutoRestartMs:0,fired:new Set()})
+  assert.equal(Math.round((t4.at-(base2-30*60*1000))/HOUR*60),120,'interval counts from boot time')
+  const t5=nextScheduleOf({restartHours:2,restartAt:'',shutdownAt:''},{nowMs:base2,startedAtMs:base2-30*60*1000,lastAutoRestartMs:base2-10*60*1000,fired:new Set()})
+  assert.ok(t5.at>=base2-10*60*1000+4*HOUR,'the minimum gap still applies')
+  const t6=nextScheduleOf({restartHours:0,restartAt:'23:30',shutdownAt:'23:50'},{nowMs:base2,startedAtMs:base2-3*HOUR,lastAutoRestartMs:0,fired:new Set()})
+  assert.equal(t6.kind,'restart','the earlier of two schedules wins')
+  const t7=nextScheduleOf({restartHours:0,restartAt:'23:30',shutdownAt:'23:30'},{nowMs:base2,startedAtMs:base2-3*HOUR,lastAutoRestartMs:0,fired:new Set()})
+  assert.equal(t7.kind,'shutdown','shutdown wins a tie')
+  assert.equal(nextScheduleOf({restartHours:0,restartAt:'',shutdownAt:''},{nowMs:base2,startedAtMs:base2-3*HOUR,lastAutoRestartMs:0,fired:new Set()}),null,'nothing scheduled yields null')
+
   // ⑨ 非法时间不炸
   assert.equal(localTimeOf('2026-11-27','25:00'),null,'invalid hour yields null')
   assert.equal(localTimeOf('2026-11-27','4:00'),null,'single-digit hour is rejected')

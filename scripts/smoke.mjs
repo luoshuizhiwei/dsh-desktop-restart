@@ -1404,7 +1404,7 @@ await ok('client bundle：标题栏按钮照抄官方座位里的真实按钮（
 await ok('client bundle：忙碌时有旋转动画，并尊重系统的减少动效', async () => {
   const source = readFileSync(join(libDir, 'client.js'), 'utf8')
   sourceTextChecks.match("T018", source, /@keyframes dshdr-spin/u)
-  sourceTextChecks.match("T019", source, /data-busy=1/u)
+  sourceTextChecks.match("T019", source, /data-busy=\\?"1\\?"/u)
   sourceTextChecks.match("T020", source, /prefers-reduced-motion:reduce/u)
 })
 
@@ -1744,12 +1744,12 @@ await ok('左侧边栏：注册进官方座位 sidebar.footer.action，照官方
   )
   sourceTextChecks.match(
     "T074", source,
-    /\.dshdr-foot\[data-rail=1\]\{width:36px;height:36px;margin:8px 0 10px\}/u,
+    /\.dshdr-foot\[data-rail=\\?"1\\?"\]\{width:36px;height:36px;margin:8px 0 10px\}/u,
     '收起成 rail 时官方是 36×36、margin 8px 0 10px',
   )
   sourceTextChecks.match(
     "T075", source,
-    /\.dshdr-foot\[data-rail=1\] \.dshdr-foot-badge\{border-radius:50%;justify-content:center;gap:0;width:36px;height:36px;padding:0\}/u,
+    /\.dshdr-foot\[data-rail=\\?"1\\?"\] \.dshdr-foot-badge\{border-radius:50%;justify-content:center;gap:0;width:36px;height:36px;padding:0\}/u,
     '收起成 rail 时官方是圆形',
   )
   // 同座位里 dsh-diff-approval 的条目也是整行宽 + flex:none；容器不允许换行时，
