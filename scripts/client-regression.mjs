@@ -3742,7 +3742,7 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   passed++;console.log(`ok ${passed} - H12 the time picker is one trigger plus a dark in-app panel (no native list, no wheel)`)
 }
 
-// H20（2026-12-01 → 同日逐字段解耦）：保存必须明确反馈，而且只提交当前这个字段。
+// H20（2026-12-01 → 同日逐字段解耦）：保存有明确反馈，只提交本字段；成功后反馈自动收起。
 if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20') {
   const posts = []
   let schedule = { restartHours: 0, restartAt: '', shutdownAt: '', force: false }
@@ -3761,37 +3761,36 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
   await flush()
   let tree = harness.render(row.type, mounted.hook).tree
   const statusOf = (t) => walk(t, node => String(node.props?.className ?? '').includes('dshdr-form-status'))
+  const saveCount = (t, key) => buttons(fieldByKey(t, key)).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length
+  const hasCancel = (t, key) => buttons(fieldByKey(t, key)).some(b => String(b.props?.className ?? '').includes('dshdr-field-cancel'))
   assert.match(textContent(statusOf(tree)), /Active: scheduled restart and shutdown are both off/u)
-  assert.equal(saveFor(tree, 'shutdownAt').props.disabled, true, 'H20: an unchanged field cannot be saved')
+  assert.equal(saveCount(tree, 'shutdownAt'), 0, 'H20: unchanged inactive field has no idle save button')
   const shutdownField = walk(tree, node => node.type?.name === 'TimeField' && node.props.label === 'Scheduled shutdown: daily at')
   shutdownField.props.onChange('08:00')
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
-  assert.equal(saveFor(tree, 'shutdownAt').props.disabled, false, 'H20: editing enables this field only')
+  assert.equal(saveFor(tree, 'shutdownAt').props.disabled, false, 'H20: editing reveals an enabled save')
   saveFor(tree, 'shutdownAt').props.onClick()
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
   assert.equal(posts.length, 1, 'H20: one field writes exactly one preference')
   assert.ok(/schedShutdownAt=08%3A00/u.test(posts[0]), 'H20: the host receives 08:00')
-  // 保存成功后该字段既无未保存改动、定时又已生效 —— 一行只留「取消定时」，不再摆灰着的保存。
-  assert.equal(buttons(fieldByKey(tree, 'shutdownAt')).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 0, 'H20: no idle save button next to an active schedule')
-  assert.ok(buttons(fieldByKey(tree, 'shutdownAt')).some(b => String(b.props?.className ?? '').includes('dshdr-field-cancel')), 'H20: the active schedule offers cancellation instead')
+  assert.equal(textContent(saveFor(tree, 'shutdownAt')), 'Saved', 'H20: the just-saved field confirms in place')
   assert.match(textContent(statusOf(tree)), /Active: shut down daily at 08:00/u)
   assert.equal(statusOf(tree).props.role, 'status')
   assert.equal(statusOf(tree).props['aria-live'], 'polite')
   harness.fireTimer(2500)
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
-  // 保存成功后该字段没有未保存改动，且定时已生效 —— 一行只留「取消定时」，不再摆灰着的保存。
-  assert.equal(buttons(fieldByKey(tree, 'shutdownAt')).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 0, 'H20: no idle save button next to an active schedule')
-  assert.ok(buttons(fieldByKey(tree, 'shutdownAt')).some(b => String(b.props?.className ?? '').includes('dshdr-field-cancel')), 'H20: the active schedule offers cancellation instead')
+  assert.equal(saveCount(tree, 'shutdownAt'), 0, 'H20: the confirmation then gets out of the way')
+  assert.ok(hasCancel(tree, 'shutdownAt'), 'H20: the active schedule now offers only cancellation')
   assert.match(textContent(statusOf(tree)), /Active: shut down daily at 08:00/u)
   harness.unmount(mounted.hook)
   harness.dispose()
-  passed++;console.log(`ok ${passed} - H20 each field saves and confirms independently`)
+  passed++;console.log(`ok ${passed} - H20 each field saves independently and confirms without leaving idle buttons`)
 }
 
-// H21（2026-12-01 用户要求解耦）：六个字段各自保存，按钮统一在字段标题行右侧。
+// H21（2026-12-01）：保存只在改动后出现；已生效定时显示明确的取消控件。
 if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 'H21') {
   const harness = makeHarness(async () => reply(200, statusBody('off')))
   const section = harness.render(harness.settingsComponent).tree
@@ -3800,21 +3799,25 @@ if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 
   await flush()
   let tree = harness.render(form.type, mounted.hook).tree
   const keys = ['countdown', 'warnExpire', 'hours', 'restartAt', 'shutdownAt', 'force']
-  for (const key of keys) assert.ok(saveFor(tree, key), `H21: ${key} has its own save button`)
-  assert.equal(buttons(tree).filter(b => textContent(b) === 'Save').length, 6, 'H21: exactly six independent save buttons')
-  assert.equal(buttons(tree).filter(b => textContent(b) === 'Discard').length, 0, 'H21: no coupled form-wide discard')
+  for (const key of keys) assert.ok(fieldByKey(tree, key), `H21: ${key} exists`)
+  assert.equal(buttons(tree).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 0,
+    'H21: no disabled Save before anything changed')
   const css = harness.cssText()
-  assert.ok(/\.dshdr-field-main\{[^}]*display:flex/u.test(css), 'H21: control and its save button share one row')
-  assert.ok(/\.dshdr-field-buttons\{[^}]*margin-left:auto/u.test(css), "H21: every field button group shares the same right edge")
-  assert.ok(/\.dshdr-field-save\{[^}]*min-width:64px/u.test(css), 'H21: saving/saved labels do not resize the button, and it matches the 34px control row')
-  assert.doesNotMatch(css, /dshdr-form-footer|dshdr-sched-spacer|dshdr-restart-setting>/u, 'H21: no global footer or column hacks')
+  assert.ok(/\.dshdr-field-buttons\{[^}]*margin-left:auto/u.test(css), 'H21: action groups share the right edge')
+  assert.ok(/\.dshdr-field-save\{[^}]*min-width:64px/u.test(css), 'H21: saving/saved labels keep a stable width')
+  assert.ok(/\.dshdr-field-cancel\{[^}]*min-width:88px/u.test(css), 'H21: the four-character cancel label fits')
+  assert.ok(/\.dshdr-field-cancel\{[^}]*border:1px solid var\(--dsw-alias-border-l3/u.test(css),
+    'H21: cancellation is a visible outlined control')
+  assert.ok(/\.dshdr-field-cancel\{[^}]*background:var\(--dsw-alias-bg-layer-3/u.test(css),
+    'H21: and it uses the same surface as the inputs')
   setVal(inputById(tree, 'dshdr-countdown'), 9)
   tree = harness.render(form.type, mounted.hook).tree
-  assert.equal(saveFor(tree, 'countdown').props.disabled, false, 'H21: the edited field lights up')
-  assert.equal(saveFor(tree, 'hours').props.disabled, true, 'H21: unrelated fields stay unchanged')
+  assert.equal(saveFor(tree, 'countdown').props.disabled, false, 'H21: the edited field shows Save')
+  assert.equal(buttons(tree).filter(b => String(b.props?.className ?? '').includes('dshdr-field-save')).length, 1,
+    'H21: only the edited field gets a save button')
   harness.unmount(mounted.hook)
   harness.dispose()
-  passed++;console.log(`ok ${passed} - H21 six fields have independent, consistently aligned save buttons`)
+  passed++;console.log(`ok ${passed} - H21 idle rows are quiet; edits reveal one save; cancellation is a real control`)
 }
 
 // H23（2026-12-01 解耦验收）：一个字段保存失败，只回滚它自己；其它字段的草稿原样保留。
