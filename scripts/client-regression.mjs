@@ -4,7 +4,7 @@ import { dirname,join } from 'node:path'
 import {fileURLToPath} from 'node:url'
 const here=dirname(fileURLToPath(import.meta.url))
 import { accountMenuDOM } from './fixtures/account-menu-dom.mjs'
-import { source, walk, makeHarness, reply, flush, acceptRestart, buttons, buttonWithText, textContent, statusBody } from './fixtures/client-harness.mjs'
+import { source, walk, makeHarness, reply, flush, acceptRestart, buttons, buttonWithText, textContent, statusBody, applySchedulePref, normalizeSchedule } from './fixtures/client-harness.mjs'
 let passed=0
 
 /**
@@ -3634,7 +3634,7 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
     if (options.method === 'POST') {
       posts.push(url)
       const q = new URL('http://x' + url).searchParams
-      if (q.has('schedRestartAt')) schedule = { ...schedule, restartAt: q.get('schedRestartAt') }
+      schedule = applySchedulePref(schedule, q)
       return reply(200, { ok: true })
     }
     return reply(200, statusBody('off', { schedule }))
@@ -3699,7 +3699,7 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   setSwitch(switchFor(tree, 'restartAt'), false)
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
-  assert.ok(posts.some(url => /schedRestartAt=$/u.test(url)), 'H12: switching off immediately disables the saved schedule')
+  assert.ok(posts.some(url => /schedRestartAtOn=0/u.test(url)), 'H12: switching off flips the enable flag instead of erasing the time')
   assert.equal(switchFor(tree, 'restartAt').props.checked, false, 'H12: the switch reflects the disabled state')
   harness.unmount(mounted.hook)
   harness.unmount(mount.hook)
@@ -3715,7 +3715,8 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
     if (options.method === 'POST') {
       posts.push(url)
       const q = new URL('http://x' + url).searchParams
-      if (q.has('schedShutdownAt')) schedule = { ...schedule, shutdownAt: q.get('schedShutdownAt') }
+      if (q.has('schedShutdownAt')) schedule = applySchedulePref(schedule, q)
+      if (q.has('schedShutdownAtOn')) schedule = applySchedulePref(schedule, q)
       return reply(200, { ok: true, schedule })
     }
     return reply(200, statusBody('off', { schedule }))
@@ -3734,7 +3735,8 @@ if (!process.env.DSHDR_SCHEDFB_CASE || process.env.DSHDR_SCHEDFB_CASE === 'H20')
   saveFor(tree, 'shutdownAt').props.onClick()
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
-  assert.equal(posts.length, 1, 'H20: one edit writes exactly one preference')
+  assert.equal(posts.length, 2, 'H20: saving a time writes the value and then enables that schedule')
+  assert.ok(/schedShutdownAtOn=1/u.test(posts[1]), 'H20: setting a time turns the schedule on')
   assert.ok(/schedShutdownAt=08%3A00/u.test(posts[0]))
   assert.match(textContent(fieldByKey(tree, 'shutdownAt')), /Saved/u, 'H20: the field confirms the save')
   assert.equal(valueOf(tree, 'shutdownAt'), '08:00', 'H20: the emphasized resting value is just the time, without repeating Daily')
@@ -3808,6 +3810,50 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H34（2026-12-02 真机）：停用后值必须留在宿主里，重新打开应用还能看到设过什么。
+// 此前「停用」写成清空值，重启后宿主什么都没有，界面只剩本机缓存 → 看着像被重置。
+if (!process.env.DSHDR_FLAGKEEP_CASE || process.env.DSHDR_FLAGKEEP_CASE === 'H34') {
+  // 宿主里已经存着值、但全部停用（这就是用户重启后看到的真实数据）
+  let schedule = { restartHours: 7, restartAt: '06:00', shutdownAt: '08:00', force: false, warn: true,
+    on: { hours: false, restartAt: false, shutdownAt: false } }
+  const harness = makeHarness(async () => reply(200, statusBody('off', { schedule })))
+  const section = harness.render(harness.settingsComponent).tree
+  const form = formOf(section)
+  const mounted = harness.render(form.type)
+  await flush()
+  const tree = harness.render(form.type, mounted.hook).tree
+
+  assert.equal(valueOf(tree, 'hours'), '7 hours', 'H34: a disabled interval still shows its hours')
+  assert.equal(valueOf(tree, 'restartAt'), '06:00', 'H34: a disabled daily restart still shows its time')
+  assert.equal(valueOf(tree, 'shutdownAt'), '08:00', 'H34: a disabled daily shutdown still shows its time')
+  for (const key of ['hours', 'restartAt', 'shutdownAt']) {
+    assert.equal(switchFor(tree, key).props.checked, false, `H34: ${key} reads as disabled`)
+  }
+  // 值还在、只是停用：不该被说成「未设置」
+  for (const key of ['hours', 'restartAt', 'shutdownAt']) {
+    assert.doesNotMatch(valueOf(tree, key), /Not set/u, `H34: ${key} is not reported as never configured`)
+  }
+  // 重新启用只需翻标志，不重设值
+  const posts = []
+  harness.unmount(mounted.hook)
+  const h2 = makeHarness(async (url, options) => {
+    if (options.method === 'POST') { posts.push(url); return reply(200, { ok: true, schedule }) }
+    return reply(200, statusBody('off', { schedule }))
+  })
+  const form2 = formOf(h2.render(h2.settingsComponent).tree)
+  const m2 = h2.render(form2.type)
+  await flush()
+  let t2 = h2.render(form2.type, m2.hook).tree
+  setSwitch(switchFor(t2, 'restartAt'), true)
+  await flush()
+  assert.ok(posts.some(url => /schedRestartAtOn=1/u.test(url)), 'H34: re-enabling flips the flag')
+  assert.ok(!posts.some(url => /schedRestartAt=/u.test(url)), 'H34: and does not rewrite the time')
+  h2.unmount(m2.hook)
+  h2.dispose()
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H34 disabled schedules keep their values and re-enable by flag alone`)
+}
+
 // H33（2026-12-02 真机）：临期必须由本地时钟判断，不能只等宿主标记。
 // 共享状态空闲时不轮询，宿主的 imminent 永远传不过来。
 if (!process.env.DSHDR_IMMINENT_CASE || process.env.DSHDR_IMMINENT_CASE === 'H33') {
@@ -3872,13 +3918,16 @@ if (!process.env.DSHDR_SCHEDLIVE_CASE || process.env.DSHDR_SCHEDLIVE_CASE === 'H
     if (options.method === 'POST') {
       posts.push(url)
       const q = new URL('http://x' + url).searchParams
-      if (q.has('schedShutdownAt')) schedule = { ...schedule, shutdownAt: q.get('schedShutdownAt') }
+      if (q.has('schedShutdownAt')) schedule = applySchedulePref(schedule, q)
+      if (q.has('schedShutdownAtOn')) schedule = applySchedulePref(schedule, q)
       return reply(200, { ok: true, schedule })
     }
     statusCalls += 1
-    const active = schedule.shutdownAt !== ''
+    // 宿主返回的是归一化后的 schedule（带 on 标志），所以这里也按同一口径归一化。
+    const normalized = normalizeSchedule(schedule)
+    const active = normalized.on.shutdownAt === true
     return reply(200, statusBody('off', {
-      schedule,
+      schedule: normalized,
       scheduleNext: active ? { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true } : null,
       scheduleNextAll: active ? [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true }] : [],
     }))
@@ -3912,7 +3961,7 @@ if (!process.env.DSHDR_SCHEDLIVE_CASE || process.env.DSHDR_SCHEDLIVE_CASE === 'H
   const before = statusCalls
   setSwitch(switchFor(tree, 'shutdownAt'), false)
   await flush()
-  assert.ok(posts.some(url => /schedShutdownAt=$/u.test(url)), 'H32: disabling writes the empty value')
+  assert.ok(posts.some(url => /schedShutdownAtOn=0/u.test(url)), 'H32: disabling flips the enable flag')
   assert.ok(statusCalls > before, 'H32: the shared store is refreshed right after a schedule change')
 
   harness.unmount(mounted.hook)
@@ -4046,8 +4095,9 @@ if (!process.env.DSHDR_EDITCLEAR_CASE || process.env.DSHDR_EDITCLEAR_CASE === 'H
     if (options.method === 'POST') {
       posts.push(url)
       const q = new URL('http://x' + url).searchParams
-      if (q.has('schedRestartAt')) schedule = { ...schedule, restartAt: q.get('schedRestartAt') }
-      if (q.has('schedRestartHours')) schedule = { ...schedule, restartHours: Number(q.get('schedRestartHours')) }
+      if (q.has('schedRestartAt')) schedule = applySchedulePref(schedule, q)
+      if (q.has('schedRestartHours')) schedule = applySchedulePref(schedule, q)
+      if (q.has('schedRestartAtOn')) schedule = applySchedulePref(schedule, q)
       return reply(200, { ok: true })
     }
     return reply(200, statusBody('off', { schedule }))
@@ -4109,7 +4159,8 @@ if (!process.env.DSHDR_VALUEEMPH_CASE || process.env.DSHDR_VALUEEMPH_CASE === 'H
   const harness = makeHarness(async (url, options) => {
     if (options.method === 'POST') {
       const q = new URL('http://x' + url).searchParams
-      if (q.has('schedRestartAt')) schedule = { ...schedule, restartAt: q.get('schedRestartAt') }
+      if (q.has('schedRestartAt')) schedule = applySchedulePref(schedule, q)
+      if (q.has('schedRestartAtOn')) schedule = applySchedulePref(schedule, q)
       return reply(200, { ok: true })
     }
     return reply(200, statusBody('off', { schedule }))
@@ -4127,13 +4178,17 @@ if (!process.env.DSHDR_VALUEEMPH_CASE || process.env.DSHDR_VALUEEMPH_CASE === 'H
   assert.ok(/\.dshdr-field-chip\{[^}]*min-height:34px/u.test(css), 'H26: the chip preserves the row height')
   assert.ok(/\.dshdr-field-chip\{[^}]*font-weight:600/u.test(css), 'H26: the key value is bold')
   assert.ok(/\.dshdr-field-chip\{[^}]*color:var\(--dsw-alias-brand-primary/u.test(css), 'H26: the value uses brand emphasis')
+  assert.ok(/\.dshdr-field-chip\[data-paused="1"\]\{[^}]*border:1px dashed/u.test(css), 'H26: a disabled value is outlined, not filled')
   assert.ok(/\.dshdr-field-chip\[data-paused="1"\]\{[^}]*color:var\(--dsw-alias-label-tertiary/u.test(css), 'H26: paused values lose the emphasis')
   setSwitch(switchFor(tree, 'restartAt'), false)
   await flush()
   tree = harness.render(form.type, mounted.hook).tree
   assert.equal(chipOf('restartAt').props['data-paused'], '1', 'H26: the remembered time is visibly paused')
   assert.equal(textContent(chipOf('restartAt')), '11:00', 'H26: pausing keeps the remembered value')
-  assert.match(textContent(fieldByKey(tree, 'restartAt')), /paused/u, 'H26: the paused state is written, not only colour-coded')
+  // 2026-12-02：不再写「（已停用）」—— 开关本身表达启停，重复文字是噪音。
+  // 停用态靠虚线描边 + 开关位置表达；「下次」也不再显示。
+  assert.equal(walk(fieldByKey(tree, 'restartAt'), node => String(node.props?.className ?? '').includes('dshdr-field-next')), null,
+    'H26: a disabled schedule shows no next run')
   harness.unmount(mounted.hook)
   harness.dispose()
   passed++;console.log(`ok ${passed} - H26 key schedule values are emphasized and paused values are clearly muted`)
@@ -4158,9 +4213,12 @@ if (!process.env.DSHDR_SCHEDCANCEL_CASE || process.env.DSHDR_SCHEDCANCEL_CASE ==
     if (options.method === 'POST') {
       posts.push(url)
       const q = new URL('http://x' + url).searchParams
-      if (q.has('schedRestartHours')) schedule = { ...schedule, restartHours: Number(q.get('schedRestartHours')) }
-      if (q.has('schedRestartAt')) schedule = { ...schedule, restartAt: q.get('schedRestartAt') }
-      if (q.has('schedShutdownAt')) schedule = { ...schedule, shutdownAt: q.get('schedShutdownAt') }
+      if (q.has('schedRestartHours')) schedule = applySchedulePref(schedule, q)
+      if (q.has('schedRestartAt')) schedule = applySchedulePref(schedule, q)
+      if (q.has('schedShutdownAt')) schedule = applySchedulePref(schedule, q)
+      if (q.has('schedHoursOn')) schedule = applySchedulePref(schedule, q)
+      if (q.has('schedRestartAtOn')) schedule = applySchedulePref(schedule, q)
+      if (q.has('schedShutdownAtOn')) schedule = applySchedulePref(schedule, q)
       return reply(200, { ok: true })
     }
     return reply(200, statusBody('off', { schedule }))
@@ -4170,7 +4228,7 @@ if (!process.env.DSHDR_SCHEDCANCEL_CASE || process.env.DSHDR_SCHEDCANCEL_CASE ==
   const mounted = harness.render(form.type)
   await flush()
   let tree = harness.render(form.type, mounted.hook).tree
-  for (const [key, query] of [['hours', 'schedRestartHours=0'], ['restartAt', 'schedRestartAt='], ['shutdownAt', 'schedShutdownAt=']]) {
+  for (const [key, query] of [['hours', 'schedHoursOn=0'], ['restartAt', 'schedRestartAtOn=0'], ['shutdownAt', 'schedShutdownAtOn=0']]) {
     const before = posts.length
     assert.equal(switchFor(tree, key).props.checked, true, `H24: ${key} starts enabled`)
     setSwitch(switchFor(tree, key), false)
@@ -4179,12 +4237,13 @@ if (!process.env.DSHDR_SCHEDCANCEL_CASE || process.env.DSHDR_SCHEDCANCEL_CASE ==
     assert.equal(posts.length, before + 1, `H24: ${key} writes once`)
     assert.ok(posts[posts.length - 1].endsWith(query), `H24: ${key} is disabled on the host`)
     assert.equal(switchFor(tree, key).props.checked, false, `H24: ${key} switch turns off`)
-    assert.match(textContent(fieldByKey(tree, key)), /paused/u, `H24: ${key} labels its remembered value as paused`)
+    // 停用只翻标志：值必须还在（不再清空），所以仍能看到原时间/小时数。
+    assert.doesNotMatch(valueOf(tree, key), /Not set/u, `H24: ${key} keeps its value while disabled`)
   }
   setSwitch(switchFor(tree, 'hours'), true)
   await flush()
   tree = harness.render(form.type, mounted.hook).tree
-  assert.ok(posts[posts.length - 1].endsWith('schedRestartHours=6'), 'H24: enabling restores the remembered six hours')
+  assert.ok(posts[posts.length - 1].endsWith('schedHoursOn=1'), 'H24: enabling only flips the flag, it does not rewrite the value')
   assert.equal(switchFor(tree, 'hours').props.checked, true)
   assert.doesNotMatch(valueOf(tree, 'hours'), /paused/u, 'H24: restored value is active again')
   harness.unmount(mounted.hook)
@@ -4314,7 +4373,8 @@ if (!process.env.DSHDR_SCHEDSAVE_CASE || process.env.DSHDR_SCHEDSAVE_CASE === 'H
     if (options.method === 'POST') {
       posts.push(url)
       const q = new URL('http://x' + url).searchParams
-      if (q.has('schedRestartHours')) schedule = { ...schedule, restartHours: Number(q.get('schedRestartHours')) }
+      if (q.has('schedRestartHours')) schedule = applySchedulePref(schedule, q)
+      if (q.has('schedHoursOn')) schedule = applySchedulePref(schedule, q)
       return reply(200, { ok: true })
     }
     statusCalls += 1

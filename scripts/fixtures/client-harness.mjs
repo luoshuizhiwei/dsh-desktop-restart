@@ -256,8 +256,57 @@ function hintText(tree) {
   return hint?.children ?? ''
 }
 
-function statusBody(resume = 'off', extras = {}) {
+/**
+ * 把一条 prefs 查询应用到夹具的 schedule 上。
+ *
+ * 2026-12-02：定时「值」与「启用标志」分开了 —— 停用只翻标志、值留着，
+ * 所以夹具也按这个口径存，否则界面回读不到开关状态。
+ * 口径对齐宿主 lib/index.js 的 prefs 路由。
+ * @param {object} schedule - 当前的 schedule。
+ * @param {URLSearchParams} q - 查询参数。
+ * @returns {object} 更新后的 schedule。
+ */
+function applySchedulePref(schedule, q) {
+  const next = { ...schedule, on: { ...(schedule.on ?? {}) } }
+  if (q.has('schedRestartHours')) next.restartHours = Number(q.get('schedRestartHours'))
+  if (q.has('schedRestartAt')) next.restartAt = q.get('schedRestartAt')
+  if (q.has('schedShutdownAt')) next.shutdownAt = q.get('schedShutdownAt')
+  if (q.has('schedForce')) next.force = q.get('schedForce') === '1'
+  if (q.has('schedWarn')) next.warn = q.get('schedWarn') === '1'
+  if (q.has('schedHoursOn')) next.on.hours = q.get('schedHoursOn') === '1'
+  if (q.has('schedRestartAtOn')) next.on.restartAt = q.get('schedRestartAtOn') === '1'
+  if (q.has('schedShutdownAtOn')) next.on.shutdownAt = q.get('schedShutdownAtOn') === '1'
+  return next
+}
+
+/**
+ * 按宿主的口径归一化 schedule 的 on 标志。
+ *
+ * 与 lib/index.js 的 scheduleConfigOf 完全一致：
+ * - 值为空 → 一定没启用（清空值就是停用）；
+ * - 值非空 → 启用与否看显式标志；没给标志时按「有值即启用」（老设置迁移口径）。
+ * @param {object} schedule - 原始 schedule。
+ * @returns {object} 带 on 的 schedule。
+ */
+function normalizeSchedule(schedule) {
+  if (schedule === null || typeof schedule !== 'object') return schedule
+  const restartHours = Number(schedule.restartHours)
+  const restartAt = String(schedule.restartAt ?? '')
+  const shutdownAt = String(schedule.shutdownAt ?? '')
+  const explicit = schedule.on ?? {}
+  const flag = (key, hasValue) => (typeof explicit[key] === 'boolean' ? explicit[key] === true : hasValue)
   return {
+    ...schedule,
+    on: {
+      hours: Number.isFinite(restartHours) && restartHours > 0 && flag('hours', true),
+      restartAt: restartAt !== '' && flag('restartAt', true),
+      shutdownAt: shutdownAt !== '' && flag('shutdownAt', true),
+    },
+  }
+}
+
+function statusBody(resume = 'off', extras = {}) {
+  const body = {
     desktop: true,
     guard: { active: false, tasks: { active: false, turns: 0, queued: 0, jobs: 0 }, installs: { active: false, running: false } },
     entries: { panel: false, footer: false, header: false, settingsRow: false },
@@ -269,7 +318,11 @@ function statusBody(resume = 'off', extras = {}) {
     schedule: { restartHours: 0, restartAt: '', shutdownAt: '', force: false },
     ...extras,
   }
+  // 2026-12-02：宿主 /status 的 schedule 一定带 on（启用标志与值分开），且由宿主归一化。
+  // 夹具照同一口径归一化，否则界面读开关状态会和真机对不上。
+  body.schedule = normalizeSchedule(body.schedule)
+  return body
 }
 
 
-export { source, element, walk, hookState, makeHarness, reply, flush, acceptRestart, buttons, buttonWithText, textContent, hintText, statusBody }
+export { source, element, walk, hookState, makeHarness, reply, flush, acceptRestart, buttons, buttonWithText, textContent, hintText, statusBody, applySchedulePref, normalizeSchedule }

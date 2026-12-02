@@ -1762,6 +1762,25 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   assert.equal(t7.kind,'shutdown','shutdown wins a tie')
   assert.equal(nextScheduleOf({restartHours:0,restartAt:'',shutdownAt:''},{nowMs:base2,startedAtMs:base2-3*HOUR,lastAutoRestartMs:0,fired:new Set()}),null,'nothing scheduled yields null')
 
+  // ⑪ 2026-12-02：值保留 + 独立启用标志（停用不再清空，重启后仍看得到设过什么）。
+  const {scheduleConfigOf}=host.module.namespace.__test
+  const offCfg=scheduleConfigOf({schedRestartHours:7,schedRestartAt:'06:00',schedShutdownAt:'08:00',schedHoursOn:false,schedRestartAtOn:false,schedShutdownAtOn:false})
+  assert.equal(offCfg.restartHours,7,'a disabled interval keeps its hours')
+  assert.equal(offCfg.restartAt,'06:00','a disabled daily restart keeps its time')
+  assert.equal(offCfg.shutdownAt,'08:00','a disabled daily shutdown keeps its time')
+  assert.equal(offCfg.on.hours,false,'the interval is not enabled')
+  assert.equal(offCfg.on.restartAt,false,'the daily restart is not enabled')
+  assert.equal(offCfg.on.shutdownAt,false,'the daily shutdown is not enabled')
+  assert.equal(scheduleDecision(offCfg,{nowMs:base+30*1000,startedAtMs:base-9*HOUR,lastAutoRestartMs:0,fired:new Set()}).action,null,'disabled schedules never fire')
+  assert.equal(nextScheduleOf(offCfg,{nowMs:base,startedAtMs:base-9*HOUR,lastAutoRestartMs:0,fired:new Set()}),null,'disabled schedules have no next run')
+  // 老设置没有 on 标志时按「有值即启用」迁移
+  const legacyCfg=scheduleConfigOf({schedRestartHours:0,schedRestartAt:'04:00'})
+  assert.equal(legacyCfg.on.restartAt,true,'a legacy time without flags counts as enabled')
+  assert.equal(scheduleDecision(legacyCfg,{nowMs:base+30*1000,startedAtMs:base-3*HOUR,lastAutoRestartMs:0,fired:new Set()}).action,'restart','legacy schedules still fire')
+  // 只关其中一项：另一项照常
+  const mixedCfg=scheduleConfigOf({schedRestartAt:'04:00',schedShutdownAt:'04:00',schedRestartAtOn:false,schedShutdownAtOn:true})
+  assert.equal(scheduleDecision(mixedCfg,{nowMs:base+30*1000,startedAtMs:base-3*HOUR,lastAutoRestartMs:0,fired:new Set()}).action,'shutdown','only the enabled one is considered')
+
   // ⑨ 非法时间不炸
   assert.equal(localTimeOf('2026-11-27','25:00'),null,'invalid hour yields null')
   assert.equal(localTimeOf('2026-11-27','4:00'),null,'single-digit hour is rejected')
