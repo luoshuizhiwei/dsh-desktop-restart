@@ -3819,8 +3819,12 @@ if (!process.env.DSHDR_HEADERTUNE_CASE || process.env.DSHDR_HEADERTUNE_CASE === 
   const css = harness.cssText()
 
   // ① 图标与文字间距回到基础值 4px（此前被单独设成 8px）
+  // 2026-12-02 真机：要和旁边官方「标准模式」那颗对齐 —— 26px 高、左右 6px、间距 4px。
   assert.ok(/\.dshdr-trigger\[data-header-main\]\{[^}]*gap:4px/u.test(css), 'H36: the header button uses the base 4px gap')
   assert.doesNotMatch(css, /\.dshdr-trigger\[data-header-main\]\{[^}]*gap:8px/u, 'H36: the wider 8px gap is gone')
+  assert.ok(/\.dshdr-trigger\[data-header-main\]\{[^}]*height:26px/u.test(css), 'H36: it matches the seat height of 26px')
+  assert.ok(/\.dshdr-trigger\[data-header-main\]\{[^}]*padding:0 6px/u.test(css), 'H36: and the seat horizontal padding of 6px')
+  assert.doesNotMatch(css, /\.dshdr-trigger\[data-header-main\]\{[^}]*padding:3px 7px/u, 'H36: the fatter 28px box is gone')
 
   // ② 悬停必须保留定时颜色：hover 规则在后且同权重，所以定时态要有自己的 hover 规则
   assert.ok(/\.dshdr-trigger\[data-schedule=active\]:hover:not\(:disabled\)[^{]*\{[^}]*state-warn-primary/u.test(css),
