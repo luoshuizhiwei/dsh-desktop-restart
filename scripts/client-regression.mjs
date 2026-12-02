@@ -439,6 +439,14 @@ async function testTerminalRestart(componentKey, terminal, expected, disabled) {
   const visible = textContent(tree)
   assert.match(visible, expected)
   assert.doesNotMatch(visible, /scheduled|已排程|已安排/iu, 'terminal UI must not retain a scheduled conclusion')
+  // 2026-12-02：侧栏底部入口改成固定名称，状态词移出可见文本 —— 结论必须仍能在
+  // 悬停提示里读到，否则用户就彻底看不到「结果未知」了。
+  if (componentKey === 'sidebarComponent') {
+    const badge = buttons(tree).find((button) => /dshdr-foot-badge/u.test(String(button.props.className ?? '')))
+    assert.ok(badge, 'the sidebar badge exists')
+    assert.match(String(badge.props.title ?? ''), /unknown|未知/iu, 'the sidebar keeps the conclusion in its tooltip')
+    assert.match(String(badge.props.title ?? ''), /launch-unknown/u, 'the tooltip names the actual reason code')
+  }
   const buttonsInTree = buttons(tree)
   // 2026-11-23：悬停提示改成「只说状态」后，title 不再含固定说明短语，
   // 改用 class 名定位（dshdr-trigger = 标题栏主按钮，dshdr-foot-badge = 侧栏底部）。
@@ -471,7 +479,7 @@ await testTerminalRestart('panelComponent', { id: 'failed-op', result: 'failed',
 await testTerminalRestart('panelComponent', { id: 'ok-op', result: 'ok', phase: 'ready', helperAlive: false, busy: false }, /Restarted; host and restart client are connected/u, false)
 await testTerminalRestart('panelComponent', { id: 'unknown-op', result: 'unknown', phase: 'launch', reason: 'launch-unknown', helperAlive: true, busy: true }, /result is unknown|结果不确定/u, true)
 await testTerminalRestart('settingsRestartComponent', { id: 'failed-op', result: 'failed', phase: 'stop', reason: 'stop-failed', helperAlive: false, busy: false }, /stop-failed/u, false)
-await testTerminalRestart('sidebarComponent', { id: 'unknown-op', result: 'unknown', phase: 'launch', reason: 'launch-unknown', helperAlive: true, busy: true }, /Unknown result|结果未知/u, true)
+await testTerminalRestart('sidebarComponent', { id: 'unknown-op', result: 'unknown', phase: 'launch', reason: 'launch-unknown', helperAlive: true, busy: true }, /Restart App|重启应用/u, true)
 
 {
   for (const restartOp of [null, { result: 'unknown', phase: 'launch', reason: 'launch-unknown', helperAlive: false, busy: false }]) {
@@ -1212,7 +1220,14 @@ if (!process.env.DSHDR_SKIP_R5 && (!process.env.DSHDR_ENTRY_CASE || process.env.
   // 主按钮 disabled；状态文字由标题栏 headerStateOf 体系承担（H 系列覆盖）。
   const label=walk(tree,node=>node.type==='span'&&node.props.className==='dshdr-foot-label')
   assert.ok(label,'R5: sidebar label span exists during countdown')
-  assert.match(String(label.children),/locked|已锁定/iu,'R5: countdown 主按钮文字必须是禁用语义（labelLocked）')
+  // 2026-12-02：侧栏底部改成固定名称的导航式入口，状态不再写进可见文字
+  //（此前会变成「确认重启？」「已锁定」，看着像另一个入口）。
+  // 契约改为：名称恒定 + 按钮禁用 + 状态在 title/aria 里可读。
+  assert.match(String(label.children),/Restart App|重启应用/u,'R5: the sidebar keeps its own name during countdown')
+  const badge=buttons(tree).find(b=>/dshdr-foot-badge/u.test(String(b.props.className??'')))
+  assert.ok(badge,'R5: sidebar badge exists')
+  assert.equal(badge.props.disabled,true,'R5: the sidebar entry is disabled during countdown')
+  assert.match(String(badge.props.title??''),/5|countdown|秒/iu,'R5: the countdown remains readable in the tooltip')
   const button=walk(tree,node=>node.type==='button'&&node.props.className==='dshdr-foot-badge')
   assert.equal(button.props.disabled,true,'R5: countdown 态侧栏主按钮必须 disabled')
   assert.match(String(button.props.title),/countdown/iu,'R5: tooltip must mention the countdown')
@@ -1232,7 +1247,11 @@ if (!process.env.DSHDR_SKIP_R5 && (!process.env.DSHDR_ENTRY_CASE || process.env.
   const pausedTree=pausedHarness.render(pausedHarness.sidebarComponent,pausedMount.hook).tree
   const pausedLabel=walk(pausedTree,node=>node.type==='span'&&node.props.className==='dshdr-foot-label')
   assert.ok(pausedLabel,'R5: sidebar label span exists while paused')
-  assert.match(String(pausedLabel.children),/locked|已锁定/iu,'R5: paused 主按钮文字必须是禁用语义（labelLocked）')
+  // 同上：固定名称 + 禁用 + 暂停原因在 title 里可读。
+  assert.match(String(pausedLabel.children),/Restart App|重启应用/u,'R5: the sidebar keeps its own name while paused')
+  const pausedBadge=buttons(pausedTree).find(b=>/dshdr-foot-badge/u.test(String(b.props.className??'')))
+  assert.equal(pausedBadge.props.disabled,true,'R5: the sidebar entry is disabled while paused')
+  assert.match(String(pausedBadge.props.title??''),/paused|已暂停|new work/iu,'R5: the paused reason remains readable in the tooltip')
   const pausedButton=walk(pausedTree,node=>node.type==='button'&&node.props.className==='dshdr-foot-badge')
   assert.equal(pausedButton.props.disabled,true,'R5: paused 态侧栏主按钮必须 disabled')
   assert.match(String(pausedButton.props.title),/paused|暂停/iu,'R5: paused tooltip mentions the pause')
