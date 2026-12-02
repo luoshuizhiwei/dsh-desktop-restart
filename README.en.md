@@ -203,6 +203,9 @@ confirmation).
 Restarting after a long session clears accumulated memory and context; at the end of
 the day you may want it to close itself. Both are opt-in and off by default.
 
+**A time you set stays set.** Turning the switch off only stops it from firing; the
+time is kept, so you never have to type it in again.
+
 - **Scheduled restart**: every N hours, or daily at a fixed time — both can be on.
   When work is running it waits for idle (up to 30 minutes), and only skips that
   round if it never gets idle.
@@ -212,6 +215,24 @@ the day you may want it to close itself. Both are opt-in and off by default.
 - **Allow forcing through running work** (off by default): the waiting above is what
   happens when the time comes while work is running. Turn this on and it fires on time
   regardless, interrupting whatever is being generated — for restarts and shutdowns alike.
+- **Warn before it runs** (on by default): in the last 60 seconds the panel shows a
+  live countdown ("shutdown in 42s"), and the title-bar button and sidebar entry change
+  colour. Turn it off and it goes completely quiet — with no countdown either.
+- **Entry markers** (on by default, grouped under the warning switch): the small dot on
+  the sidebar and panel entries, and the title-bar tint. If only the colour bothers you,
+  turn off just this one and keep the warning.
+
+**Two different ways to back out, and they are not the same:**
+
+| What you mean | What to press | What happens |
+| --- | --- | --- |
+| I need a little longer | **Postpone 30 min** | Moves this one run; the schedule is untouched |
+| Not today | **Cancel this run** | Skips this run only; tomorrow is normal |
+| Never again | the switch in settings | Turns it off for good; the time is kept |
+
+The panel row ("Scheduled shutdown · tomorrow 08:00 / It runs on time if you do nothing")
+is always there, so you do not have to catch it in the last minute; the two buttons sit
+next to it. **Doing nothing means it runs on time** — ignoring it never skips it.
 
 Three guards stop a restart loop: nothing fires within 10 minutes of boot, two
 automatic restarts are at least 4 hours apart, and two within one hour switch the

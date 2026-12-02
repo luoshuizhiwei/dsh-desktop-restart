@@ -3832,6 +3832,30 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H43（2026-12-03 自查）：推迟之后要说明「已推迟到 …」。
+// 踩过两次：字段存进了状态却没暴露给组件；暴露了又被 fetchStatus 的字段白名单丢掉。
+if (!process.env.DSHDR_POSTPONED_CASE || process.env.DSHDR_POSTPONED_CASE === 'H43') {
+  const now = Date.now()
+  const at = new Date(now + 30 * 60 * 1000).toISOString()
+  const schedule = { restartHours: 0, restartAt: '', shutdownAt: '01:30', force: false, warn: true, badge: true,
+    on: { hours: false, restartAt: false, shutdownAt: true } }
+  const h = makeHarness(async () => reply(200, statusBody('off', {
+    schedule,
+    schedulePostponed: { kind: 'shutdown', until: at },
+    scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'postponed', at, inMs: 30 * 60 * 1000, remainSec: 1800, imminent: false },
+    scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'postponed', at, inMs: 30 * 60 * 1000, remainSec: 1800, imminent: false }],
+  })), { timer: true })
+  const p = h.render(h.panelComponent)
+  await flush()
+  const tree = h.render(h.panelComponent, p.hook).tree
+  const row = walk(tree, n => String(n.props?.className ?? '').split(/\s+/u).includes('dshdr-pending'))
+  assert.ok(row, 'H43: the pending row is shown')
+  assert.match(textContent(row), /Postponed to/u, 'H43: it says the run was postponed and to when')
+  assert.doesNotMatch(textContent(row), /runs on time if you do nothing/u, 'H43: the default note is replaced once postponed')
+  h.unmount(p.hook); h.dispose()
+  passed++;console.log(`ok ${passed} - H43 a postponed run says so instead of the default note`)
+}
+
 // H42（2026-12-03 真机）：宿主**永远**返回 restartRequest 对象（空闲时 state:"idle"）。
 // 用它判断「有手动重启在跑」会让待执行条永不出现 —— 这条用例专门守住真实载荷形状。
 if (!process.env.DSHDR_LIVESHAPE_CASE || process.env.DSHDR_LIVESHAPE_CASE === 'H42') {
