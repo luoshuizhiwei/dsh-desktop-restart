@@ -3808,6 +3808,59 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H33（2026-12-02 真机）：临期必须由本地时钟判断，不能只等宿主标记。
+// 共享状态空闲时不轮询，宿主的 imminent 永远传不过来。
+if (!process.env.DSHDR_IMMINENT_CASE || process.env.DSHDR_IMMINENT_CASE === 'H33') {
+  const now = Date.now()
+  // 距触发 45 秒：宿主没标 imminent（模拟「轮询没跑到」），界面仍要临期
+  const soonAt = new Date(now + 45 * 1000).toISOString()
+  const harness = makeHarness(async () => reply(200, statusBody('off', {
+    schedule: { restartHours: 0, restartAt: '', shutdownAt: '23:59', force: false, warn: true },
+    scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 45 * 1000, imminent: false },
+    scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 45 * 1000, imminent: false }],
+  })), { timer: true })
+  const header = harness.render(harness.headerComponent)
+  await flush()
+  let headerTree = harness.render(harness.headerComponent, header.hook).tree
+  let main = walk(headerTree, node => node.props?.['data-header-main'] === '1')
+  assert.equal(main.props['data-schedule'], 'soon', 'H33: a run 45s away is imminent even when the host never flagged it')
+  const panel = harness.render(harness.panelComponent)
+  await flush()
+  let panelTree = harness.render(harness.panelComponent, panel.hook).tree
+  assert.ok(walk(panelTree, node => String(node.props?.className ?? '').includes('dshdr-imminent')),
+    'H33: the panel banner appears from local time, not from the host flag')
+
+  // 远一点（10 分钟）：只是「有定时」，不临期
+  const farAt = new Date(now + 10 * 60 * 1000).toISOString()
+  const far = makeHarness(async () => reply(200, statusBody('off', {
+    schedule: { restartHours: 0, restartAt: '', shutdownAt: '23:59', force: false, warn: true },
+    scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: farAt, inMs: 10 * 60 * 1000, imminent: false },
+    scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: farAt, inMs: 10 * 60 * 1000, imminent: false }],
+  })), { timer: true })
+  const farHeader = far.render(far.headerComponent)
+  await flush()
+  const farTree = far.render(far.headerComponent, farHeader.hook).tree
+  const farMain = walk(farTree, node => node.props?.['data-header-main'] === '1')
+  assert.equal(farMain.props['data-schedule'], 'active', 'H33: ten minutes out it is merely tinted amber')
+
+  // 关掉提醒：即使只有 45 秒也不弹、不染红
+  const off = makeHarness(async () => reply(200, statusBody('off', {
+    schedule: { restartHours: 0, restartAt: '', shutdownAt: '23:59', force: false, warn: false },
+    scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 45 * 1000, imminent: false },
+    scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 45 * 1000, imminent: false }],
+  })), { timer: true })
+  const offHeader = off.render(off.headerComponent)
+  await flush()
+  const offTree = off.render(off.headerComponent, offHeader.hook).tree
+  const offMain = walk(offTree, node => node.props?.['data-header-main'] === '1')
+  assert.equal(offMain.props['data-schedule'], 'active', 'H33: with reminders off the local clock must not escalate to red')
+
+  harness.unmount(header.hook); harness.unmount(panel.hook); harness.dispose()
+  far.unmount(farHeader.hook); far.dispose()
+  off.unmount(offHeader.hook); off.dispose()
+  passed++;console.log(`ok ${passed} - H33 imminence comes from the local clock and still respects the reminder switch`)
+}
+
 // H32（2026-12-02 真机三处）：停用后入口立刻更新、侧栏写全名、标题栏染色提醒。
 if (!process.env.DSHDR_SCHEDLIVE_CASE || process.env.DSHDR_SCHEDLIVE_CASE === 'H32') {
   const now = Date.now()
