@@ -3832,6 +3832,50 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H42（2026-12-03 真机）：宿主**永远**返回 restartRequest 对象（空闲时 state:"idle"）。
+// 用它判断「有手动重启在跑」会让待执行条永不出现 —— 这条用例专门守住真实载荷形状。
+if (!process.env.DSHDR_LIVESHAPE_CASE || process.env.DSHDR_LIVESHAPE_CASE === 'H42') {
+  const now = Date.now()
+  const at = new Date(now + 3 * 60 * 1000).toISOString()
+  const schedule = { restartHours: 0, restartAt: '00:25', shutdownAt: '', force: true, warn: true, badge: true,
+    on: { hours: false, restartAt: true, shutdownAt: false } }
+  // 与真机 /status 一致：即使空闲，restartRequest 也是对象，waiting 为 null。
+  const idleRequest = { state: 'idle', countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
+  const next = { key: 'restartAt', kind: 'restart', source: 'daily', at, inMs: 3 * 60 * 1000, remainSec: 180, imminent: false }
+  const mk = (request, waiting) => makeHarness(async () => reply(200, statusBody('off', {
+    schedule, scheduleNext: next, scheduleNextAll: [next],
+    restartRequest: request, waiting,
+  })), { timer: true })
+  const isRow = n => String(n.props?.className ?? '').split(/\s+/u).includes('dshdr-pending')
+
+  // ① 空闲：restartRequest 是对象但 state=idle —— 待执行条必须出现
+  const h1 = mk(idleRequest, null)
+  const p1 = h1.render(h1.panelComponent)
+  await flush()
+  const row1 = walk(h1.render(h1.panelComponent, p1.hook).tree, isRow)
+  assert.ok(row1, 'H42: an idle restartRequest object must not be mistaken for a running manual restart')
+  assert.match(textContent(row1), /Scheduled restart/u, 'H42: the pending row names the scheduled run')
+
+  // ② 真的在倒计时：这时才让位
+  const h2 = mk({ ...idleRequest, state: 'countdown', countdownUntil: new Date(now + 5000).toISOString(), countdownRemainingMs: 5000 }, null)
+  const p2 = h2.render(h2.panelComponent)
+  await flush()
+  assert.equal(walk(h2.render(h2.panelComponent, p2.hook).tree, isRow), null,
+    'H42: a real countdown still suppresses the scheduled row')
+
+  // ③ 等待中同理
+  const h3 = mk({ ...idleRequest, state: 'waiting' }, { since: new Date(now - 1000).toISOString(), maxMs: 1800000 })
+  const p3 = h3.render(h3.panelComponent)
+  await flush()
+  assert.equal(walk(h3.render(h3.panelComponent, p3.hook).tree, isRow), null,
+    'H42: a real wait state still suppresses the scheduled row')
+
+  h1.unmount(p1.hook); h1.dispose()
+  h2.unmount(p2.hook); h2.dispose()
+  h3.unmount(p3.hook); h3.dispose()
+  passed++;console.log(`ok ${passed} - H42 the idle restartRequest object does not hide the pending row`)
+}
+
 // H41（2026-12-02）：面板「待执行」条 —— 有定时就常驻，主操作是推迟，取消只跳过本次。
 if (!process.env.DSHDR_PENDING_CASE || process.env.DSHDR_PENDING_CASE === 'H41') {
   const now = Date.now()
