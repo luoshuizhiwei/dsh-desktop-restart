@@ -3832,6 +3832,70 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H41（2026-12-02）：面板「待执行」条 —— 有定时就常驻，主操作是推迟，取消只跳过本次。
+if (!process.env.DSHDR_PENDING_CASE || process.env.DSHDR_PENDING_CASE === 'H41') {
+  const now = Date.now()
+  const farAt = new Date(now + 20 * 3600 * 1000).toISOString()
+  const soonAt = new Date(now + 42 * 1000).toISOString()
+  const schedule = { restartHours: 0, restartAt: '', shutdownAt: '08:00', force: false, warn: true, badge: true,
+    on: { hours: false, restartAt: false, shutdownAt: true } }
+  const mk = (at, inMs, posts) => makeHarness(async (url, options) => {
+    if (options.method === 'POST') { posts.push(url); return reply(200, { ok: true }) }
+    return reply(200, statusBody('off', {
+      schedule,
+      scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at, inMs, remainSec: Math.round(inMs / 1000), imminent: inMs <= 60000 },
+      scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at, inMs, remainSec: Math.round(inMs / 1000), imminent: inMs <= 60000 }],
+    }))
+  }, { timer: true })
+
+  // ① 还早：条目就存在（不是只在最后 60 秒），但保持中性
+  const posts1 = []
+  const h1 = mk(farAt, 20 * 3600 * 1000, posts1)
+  const p1 = h1.render(h1.panelComponent)
+  await flush()
+  const t1 = h1.render(h1.panelComponent, p1.hook).tree
+  const row1 = walk(t1, n => String(n.props?.className ?? '').includes('dshdr-pending'))
+  assert.ok(row1, 'H41: the pending row is always there while a schedule exists')
+  assert.doesNotMatch(String(row1.props.className), /dshdr-pending-now/u, 'H41: a distant run is not alarming')
+  assert.match(textContent(row1), /Scheduled shutdown ·/u, 'H41: it names the kind and the time')
+  assert.match(textContent(row1), /on time if you do nothing/u, 'H41: and says silence means it runs')
+
+  // ② 主操作是推迟：点它走 /schedule?action=postpone，不动设置
+  const postponeBtn = buttons(row1).find(b => /Postpone 30 min/u.test(textContent(b)))
+  assert.ok(postponeBtn, 'H41: postpone is offered')
+  postponeBtn.props.onClick()
+  await flush()
+  assert.ok(posts1.some(u => /\/api\/schedule\?action=postpone&minutes=30/u.test(u)), 'H41: postpone hits the schedule route')
+  assert.ok(!posts1.some(u => /schedShutdownAt/u.test(u)), 'H41: and never rewrites the configured schedule')
+
+  // ③ 次操作是取消：只跳过这一次
+  const cancelBtn = buttons(row1).find(b => textContent(b) === 'Cancel this run')
+  assert.ok(cancelBtn, 'H41: cancel is a text button, not a bare x')
+  cancelBtn.props.onClick()
+  await flush()
+  assert.ok(posts1.some(u => /\/api\/schedule\?action=skip/u.test(u)), 'H41: cancel skips this occurrence only')
+
+  // ④ 最后 60 秒：同一条变红并逐秒倒数（不另起一条）
+  const posts2 = []
+  const h2 = mk(soonAt, 42 * 1000, posts2)
+  const p2 = h2.render(h2.panelComponent)
+  await flush()
+  const t2 = h2.render(h2.panelComponent, p2.hook).tree
+  const rows = []
+  // 只认精确类名：dshdr-pending-text / -title 这些子元素不算「另一条」。
+  const isRow = (n) => String(n.props?.className ?? '').split(/\s+/u).includes('dshdr-pending')
+  ;(function collect(n) { if (!n || typeof n !== 'object') return
+    if (isRow(n)) rows.push(n)
+    for (const c of (Array.isArray(n.children) ? n.children : [n.children])) collect(c) })(t2)
+  assert.equal(rows.length, 1, 'H41: imminent state reuses the same row, it does not add a second one')
+  assert.match(String(rows[0].props.className), /dshdr-pending-now/u, 'H41: and that row turns urgent')
+  assert.match(textContent(rows[0]), /in 42s|42/u, 'H41: with a seconds countdown')
+
+  h1.unmount(p1.hook); h1.dispose()
+  h2.unmount(p2.hook); h2.dispose()
+  passed++;console.log(`ok ${passed} - H41 the pending row is persistent, postpones by default, and cancels only this run`)
+}
+
 // H40（2026-12-02）：倒计时以宿主 remainSec 为准（本机时钟偏差也能显示），
 // 有定时时固定 5 秒轮询，切回窗口立即刷新。
 if (!process.env.DSHDR_COUNTDOWN_CASE || process.env.DSHDR_COUNTDOWN_CASE === 'H40') {
@@ -3846,7 +3910,7 @@ if (!process.env.DSHDR_COUNTDOWN_CASE || process.env.DSHDR_COUNTDOWN_CASE === 'H
   const panel = harness.render(harness.panelComponent)
   await flush()
   const tree = harness.render(harness.panelComponent, panel.hook).tree
-  const banner = walk(tree, node => String(node.props?.className ?? '').includes('dshdr-imminent'))
+  const banner = walk(tree, node => String(node.props?.className ?? '').includes('dshdr-pending'))
   assert.ok(banner, 'H40: the countdown comes from the host remainSec, not from a local at-minus-now guess')
   assert.match(textContent(banner), /4[0-9]s/u, 'H40: it shows the remaining seconds')
   // 有定时时轮询固定 5 秒
@@ -3966,14 +4030,14 @@ if (!process.env.DSHDR_BADGEFLAG_CASE || process.env.DSHDR_BADGEFLAG_CASE === 'H
   const pOff = off.render(off.panelComponent)
   await flush()
   const ptOff = off.render(off.panelComponent, pOff.hook).tree
-  assert.ok(walk(ptOff, node => String(node.props?.className ?? '').includes('dshdr-imminent')),
+  assert.ok(walk(ptOff, node => String(node.props?.className ?? '').includes('dshdr-pending')),
     'H38: the banner still appears with markers off')
 
   // ③ 颜色必须是 token，不得硬编码
   const css = on.cssText()
   assert.doesNotMatch(css, /dshdr-sched-dot\{[^}]*background:#/u, 'H38: the dot colour comes from a token')
   assert.match(css, /dshdr-sched-dot\{[^}]*var\(--dsw-alias-state-business-primary/u, 'H38: the dot uses the accent token')
-  assert.match(css, /dshdr-imminent\{[^}]*color-mix\(in srgb,var\(--dsw-alias-state-warn-primary/u,
+  assert.match(css, /dshdr-pending-now\{[^}]*color-mix\(in srgb,var\(--dsw-alias-state-warn-primary/u,
     'H38: the banner tint is mixed from the warning token so themes can restyle it')
 
   on.unmount(mOn.hook); on.dispose()
@@ -4001,12 +4065,13 @@ if (!process.env.DSHDR_SELFAUDIT_CASE || process.env.DSHDR_SELFAUDIT_CASE === 'H
   const p1 = h1.render(h1.panelComponent)
   await flush()
   const pt1 = h1.render(h1.panelComponent, p1.hook).tree
-  const banner = walk(pt1, n => String(n.props?.className ?? '').includes('dshdr-imminent'))
+  const banner = walk(pt1, n => String(n.props?.className ?? '').includes('dshdr-pending'))
   assert.ok(banner, 'H37: the imminent banner is shown')
+  // 2026-12-02：取消改成「跳过这一次」—— 走 /schedule?action=skip，绝不动设置里的值。
   buttons(banner).find(b => textContent(b) === 'Cancel this run').props.onClick()
   await flush()
-  assert.ok(posts.some(u => /schedShutdownAtOn=0/u.test(u)), 'H37: cancelling flips the enable flag')
-  assert.ok(!posts.some(u => /schedShutdownAt=/u.test(u)), 'H37: and never erases the configured time')
+  assert.ok(posts.some(u => /\/api\/schedule\?action=skip/u.test(u)), 'H37: cancelling skips just this run')
+  assert.ok(!posts.some(u => /schedShutdownAt/u.test(u)), 'H37: and never touches the configured schedule')
 
   // ② 老宿主（/status 没有 on）：按「有值即启用」回退，不能全显示成停用
   const h2 = makeHarness(async () => reply(200, statusBody('off', {
@@ -4030,7 +4095,7 @@ if (!process.env.DSHDR_SELFAUDIT_CASE || process.env.DSHDR_SELFAUDIT_CASE === 'H
   const p3 = h3.render(h3.panelComponent)
   await flush()
   const pt3 = h3.render(h3.panelComponent, p3.hook).tree
-  assert.equal(walk(pt3, n => String(n.props?.className ?? '').includes('dshdr-imminent')), null,
+  assert.equal(walk(pt3, n => String(n.props?.className ?? '').includes('dshdr-pending')), null,
     'H37: no scheduled banner while a manual restart is counting down')
 
   h1.unmount(p1.hook); h1.dispose()
@@ -4104,7 +4169,7 @@ if (!process.env.DSHDR_DUESTATE_CASE || process.env.DSHDR_DUESTATE_CASE === 'H35
   const p2 = h2.render(h2.panelComponent)
   await flush()
   const pt2 = h2.render(h2.panelComponent, p2.hook).tree
-  const banner = walk(pt2, n => String(n.props?.className ?? '').includes('dshdr-imminent'))
+  const banner = walk(pt2, n => String(n.props?.className ?? '').includes('dshdr-pending'))
   assert.ok(banner, 'H35: the panel still shows the banner while it waits for idle')
   assert.match(textContent(banner), /due, waiting for idle/u, 'H35: the banner explains why nothing happened yet')
 
@@ -4176,7 +4241,7 @@ if (!process.env.DSHDR_IMMINENT_CASE || process.env.DSHDR_IMMINENT_CASE === 'H33
   const panel = harness.render(harness.panelComponent)
   await flush()
   let panelTree = harness.render(harness.panelComponent, panel.hook).tree
-  assert.ok(walk(panelTree, node => String(node.props?.className ?? '').includes('dshdr-imminent')),
+  assert.ok(walk(panelTree, node => String(node.props?.className ?? '').includes('dshdr-pending')),
     'H33: the panel banner appears from local time, not from the host flag')
 
   // 远一点（10 分钟）：只是「有定时」，不临期
@@ -4312,7 +4377,7 @@ if (!process.env.DSHDR_WARNTOGGLE_CASE || process.env.DSHDR_WARNTOGGLE_CASE === 
   const panel = harness.render(harness.panelComponent)
   await flush()
   const panelTree = harness.render(harness.panelComponent, panel.hook).tree
-  assert.equal(walk(panelTree, node => String(node.props?.className ?? '').includes('dshdr-imminent')), null,
+  assert.equal(walk(panelTree, node => String(node.props?.className ?? '').includes('dshdr-pending')), null,
     'H31: with the prompt off the panel stays quiet')
 
   setSwitch(warnSwitch, true)
@@ -4369,7 +4434,7 @@ if (!process.env.DSHDR_SCHEDVIS_CASE || process.env.DSHDR_SCHEDVIS_CASE === 'H29
   const panel = harness.render(harness.panelComponent)
   await flush()
   const panelTree = harness.render(harness.panelComponent, panel.hook).tree
-  const banner = walk(panelTree, node => String(node.props?.className ?? '').includes('dshdr-imminent'))
+  const banner = walk(panelTree, node => String(node.props?.className ?? '').includes('dshdr-pending'))
   assert.ok(banner, 'H29: the panel shows an imminent banner instead of waiting silently')
   assert.match(textContent(banner), /Scheduled shutdown in \d+s/u, 'H29: the banner counts down in seconds')
   const cancel = buttons(banner).find(b => textContent(b) === 'Cancel this run')
@@ -4377,7 +4442,7 @@ if (!process.env.DSHDR_SCHEDVIS_CASE || process.env.DSHDR_SCHEDVIS_CASE === 'H29
 
   const css = harness.cssText()
   // 2026-12-02：横幅改用 token 混合色，皮肤换主题时跟着变。
-  assert.ok(/\.dshdr-imminent\{[^}]*border:1px solid color-mix\(in srgb,var\(--dsw-alias-state-warn-primary/u.test(css),
+  assert.ok(/\.dshdr-pending-now\{[^}]*border-color:color-mix\(in srgb,var\(--dsw-alias-state-warn-primary/u.test(css),
     'H29: the banner border derives from the warning token')
   assert.ok(/\.dshdr-sched-dot\{[^}]*border-radius:50%/u.test(css), 'H29: entries carry a small dot')
   assert.ok(/\.dshdr-sched-dot\[data-soon="1"\]\{[^}]*animation/u.test(css), 'H29: the dot pulses when the run is imminent')

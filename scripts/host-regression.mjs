@@ -1781,6 +1781,22 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   const mixedCfg=scheduleConfigOf({schedRestartAt:'04:00',schedShutdownAt:'04:00',schedRestartAtOn:false,schedShutdownAtOn:true})
   assert.equal(scheduleDecision(mixedCfg,{nowMs:base+30*1000,startedAtMs:base-3*HOUR,lastAutoRestartMs:0,fired:new Set()}).action,'shutdown','only the enabled one is considered')
 
+  // ⑫ 2026-12-02：推迟（postpone）—— 被推迟的那一次就是「下一次」，其它规则让位。
+  const cfgP = scheduleConfigOf({ schedRestartAt: '04:00', schedRestartAtOn: true })
+  const postpone = { key: 'restartAt', kind: 'restart', untilMs: base + 30 * 60 * 1000 }
+  const ctxP = { nowMs: base, startedAtMs: base - 3 * HOUR, lastAutoRestartMs: 0, fired: new Set(), postpone }
+  const nextP = nextScheduleOf(cfgP, ctxP)
+  assert.equal(nextP.source, 'postponed', 'a postponed run is the next run')
+  assert.equal(nextP.at, postpone.untilMs, 'and it keeps the postponed time')
+  assert.equal(scheduleDecision(cfgP, ctxP).action, null, 'nothing fires before the postponed time')
+  const later = { ...ctxP, nowMs: postpone.untilMs + 1000 }
+  assert.equal(scheduleDecision(cfgP, later).action, 'restart', 'it fires once the postponed time arrives')
+  assert.equal(scheduleDecision(cfgP, later).reason, 'postponed', 'and says why')
+
+  // 没有推迟时一切照旧（不能让 postpone 分支把正常定时吃掉）
+  const ctxNo = { nowMs: base + 30 * 1000, startedAtMs: base - 3 * HOUR, lastAutoRestartMs: 0, fired: new Set(), postpone: null }
+  assert.equal(scheduleDecision(cfgP, ctxNo).action, 'restart', 'without a postpone the daily rule still fires')
+
   // ⑨ 非法时间不炸
   assert.equal(localTimeOf('2026-11-27','25:00'),null,'invalid hour yields null')
   assert.equal(localTimeOf('2026-11-27','4:00'),null,'single-digit hour is rejected')

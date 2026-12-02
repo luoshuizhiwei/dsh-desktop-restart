@@ -180,7 +180,7 @@ const restartRoute = routes.get('/dsh-desktop-restart/api/restart')
 const sweepRoute = routes.get('/dsh-desktop-restart/api/sweep')
 const { __test } = hostHalf
 
-await ok('注册了状态、重启、清理、设置与历史五条路由', async () => {
+await ok('注册了状态、重启、清理、设置、历史与定时操作六条路由', async () => {
   assert.ok(statusRoute, '缺少状态路由')
   assert.ok(restartRoute, '缺少重启路由')
   assert.ok(routes.get('/dsh-desktop-restart/api/sweep'), '缺少清理设置路由')
@@ -189,7 +189,9 @@ await ok('注册了状态、重启、清理、设置与历史五条路由', asyn
   assert.ok(routes.get('/dsh-desktop-restart/api/prefs'), '缺少设置路由（prefs）')
   // 2026-11-27：新增只读的历史路由（/api/history），共 5 条。
   assert.ok(routes.get('/dsh-desktop-restart/api/history'), '缺少历史路由')
-  assert.equal(routes.size, 5)
+  // 2026-12-02：新增定时的一次性操作路由（推迟本次 / 跳过本次），共 6 条。
+  assert.ok(routes.get('/dsh-desktop-restart/api/schedule'), '缺少定时操作路由')
+  assert.equal(routes.size, 6)
   assert.equal(
     routes.get('/dsh-desktop-restart/api/sweep').handler,
     routes.get('/dsh-desktop-restart/api/prefs').handler,
