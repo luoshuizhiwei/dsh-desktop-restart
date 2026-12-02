@@ -3813,6 +3813,64 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H37（2026-12-02 自查）：取消本次只翻标志不清值；老宿主回退；临期不覆盖手动倒计时。
+if (!process.env.DSHDR_SELFAUDIT_CASE || process.env.DSHDR_SELFAUDIT_CASE === 'H37') {
+  const now = Date.now()
+  const soonAt = new Date(now + 30 * 1000).toISOString()
+  const liveSchedule = { restartHours: 7, restartAt: '', shutdownAt: '23:59', force: false, warn: true,
+    on: { hours: true, restartAt: false, shutdownAt: true } }
+
+  // ① 横幅里的「取消本次」不能把用户设的时间抹掉
+  const posts = []
+  const h1 = makeHarness(async (url, options) => {
+    if (options.method === 'POST') { posts.push(url); return reply(200, { ok: true }) }
+    return reply(200, statusBody('off', {
+      schedule: liveSchedule,
+      scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true },
+      scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true }],
+    }))
+  }, { timer: true })
+  const p1 = h1.render(h1.panelComponent)
+  await flush()
+  const pt1 = h1.render(h1.panelComponent, p1.hook).tree
+  const banner = walk(pt1, n => String(n.props?.className ?? '').includes('dshdr-imminent'))
+  assert.ok(banner, 'H37: the imminent banner is shown')
+  buttons(banner).find(b => textContent(b) === 'Cancel this run').props.onClick()
+  await flush()
+  assert.ok(posts.some(u => /schedShutdownAtOn=0/u.test(u)), 'H37: cancelling flips the enable flag')
+  assert.ok(!posts.some(u => /schedShutdownAt=/u.test(u)), 'H37: and never erases the configured time')
+
+  // ② 老宿主（/status 没有 on）：按「有值即启用」回退，不能全显示成停用
+  const h2 = makeHarness(async () => reply(200, statusBody('off', {
+    schedule: { restartHours: 7, restartAt: '06:00', shutdownAt: '08:00', force: false, warn: true },
+  })))
+  const form2 = formOf(h2.render(h2.settingsComponent).tree)
+  const m2 = h2.render(form2.type)
+  await flush()
+  const t2 = h2.render(form2.type, m2.hook).tree
+  for (const key of ['hours', 'restartAt', 'shutdownAt']) {
+    assert.equal(switchFor(t2, key).props.checked, true, `H37: an old host without flags still shows ${key} as enabled`)
+  }
+
+  // ③ 手动重启倒计时进行中：临期提示必须让位，不能同时出现两套
+  const h3 = makeHarness(async () => reply(200, statusBody('off', {
+    schedule: liveSchedule,
+    restartRequest: { state: 'countdown', countdownUntil: new Date(now + 5000).toISOString(), countdownRemainingMs: 5000 },
+    scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true },
+    scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true }],
+  })), { timer: true })
+  const p3 = h3.render(h3.panelComponent)
+  await flush()
+  const pt3 = h3.render(h3.panelComponent, p3.hook).tree
+  assert.equal(walk(pt3, n => String(n.props?.className ?? '').includes('dshdr-imminent')), null,
+    'H37: no scheduled banner while a manual restart is counting down')
+
+  h1.unmount(p1.hook); h1.dispose()
+  h2.unmount(m2.hook); h2.dispose()
+  h3.unmount(p3.hook); h3.dispose()
+  passed++;console.log(`ok ${passed} - H37 cancelling keeps values, old hosts fall back, imminent yields to a manual countdown`)
+}
+
 // H36（2026-12-02 真机）：标题栏间距回到 4px；悬停不得抹掉定时颜色；提示要短。
 if (!process.env.DSHDR_HEADERTUNE_CASE || process.env.DSHDR_HEADERTUNE_CASE === 'H36') {
   const harness = makeHarness(async () => reply(200, statusBody('off')))
