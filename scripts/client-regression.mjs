@@ -3832,6 +3832,34 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H40（2026-12-02）：倒计时以宿主 remainSec 为准（本机时钟偏差也能显示），
+// 有定时时固定 5 秒轮询，切回窗口立即刷新。
+if (!process.env.DSHDR_COUNTDOWN_CASE || process.env.DSHDR_COUNTDOWN_CASE === 'H40') {
+  const schedule = { restartHours: 0, restartAt: '', shutdownAt: '23:59', force: false, warn: true, badge: true,
+    on: { hours: false, restartAt: false, shutdownAt: true } }
+  // 故意让 at 指向很远（模拟本机时钟与宿主不一致），只有 remainSec 说「还剩 42 秒」
+  const skewedAt = new Date(Date.now() + 6 * 3600 * 1000).toISOString()
+  const item = { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: skewedAt, inMs: 6 * 3600 * 1000, remainSec: 42, imminent: false }
+  const harness = makeHarness(async () => reply(200, statusBody('off', {
+    schedule, scheduleNext: item, scheduleNextAll: [item],
+  })), { timer: true })
+  const panel = harness.render(harness.panelComponent)
+  await flush()
+  const tree = harness.render(harness.panelComponent, panel.hook).tree
+  const banner = walk(tree, node => String(node.props?.className ?? '').includes('dshdr-imminent'))
+  assert.ok(banner, 'H40: the countdown comes from the host remainSec, not from a local at-minus-now guess')
+  assert.match(textContent(banner), /4[0-9]s/u, 'H40: it shows the remaining seconds')
+  // 有定时时轮询固定 5 秒
+  assert.ok(harness.timerDelays().includes(5000), 'H40: a pending schedule polls every 5 seconds')
+  // 切回窗口/聚焦要立即刷新（挂在 window 上）
+  const source = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
+  assert.match(source, /window\.addEventListener\("visibilitychange", onVisible\)/u, 'H40: returning to the window triggers a refresh')
+  assert.match(source, /window\.addEventListener\("focus", onVisible\)/u, 'H40: so does regaining focus')
+  harness.unmount(panel.hook)
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H40 the countdown follows the host clock and refreshes when the window returns`)
+}
+
 // H39（2026-12-02）：刷新普适化、红态不叠圆点、悬停带剩余秒数。
 if (!process.env.DSHDR_GENERIC_CASE || process.env.DSHDR_GENERIC_CASE === 'H39') {
   const now = Date.now()
