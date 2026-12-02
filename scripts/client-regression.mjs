@@ -3813,6 +3813,59 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H38（2026-12-02）：入口标记可单独关闭；颜色全部走主题 token（兼容皮肤/主题插件）。
+if (!process.env.DSHDR_BADGEFLAG_CASE || process.env.DSHDR_BADGEFLAG_CASE === 'H38') {
+  const now = Date.now()
+  const soonAt = new Date(now + 40 * 1000).toISOString()
+  const mk = (badge) => makeHarness(async (url, options) => {
+    if (options.method === 'POST') return reply(200, { ok: true })
+    return reply(200, statusBody('off', {
+      schedule: { restartHours: 7, restartAt: '', shutdownAt: '23:59', force: false, warn: true, badge,
+        on: { hours: true, restartAt: false, shutdownAt: true } },
+      scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 40 * 1000, imminent: true },
+      scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 40 * 1000, imminent: true }],
+    }))
+  }, { timer: true })
+
+  // ① 设置页：入口标记是「执行前提醒」下面的子项，可单独关
+  const on = mk(true)
+  const formOn = formOf(on.render(on.settingsComponent).tree)
+  const mOn = on.render(formOn.type)
+  await flush()
+  const tOn = on.render(formOn.type, mOn.hook).tree
+  const badgeRow = fieldByKey(tOn, 'badge')
+  assert.ok(badgeRow, 'H38: the entry-marker switch exists')
+  assert.match(String(badgeRow.props.className), /dshdr-field-sub/u, 'H38: it is grouped under the reminder row')
+  assert.equal(switchFor(tOn, 'badge').props.checked, true, 'H38: it defaults on')
+  assert.equal(walk(badgeRow, node => String(node.props?.className ?? '').includes('dshdr-field-edit')), null,
+    'H38: a switch has no edit action')
+
+  // ② 关掉后：标题栏不染色、入口没有小圆点；但临期提醒（横幅）仍然工作
+  const off = mk(false)
+  const mOff = off.render(off.headerComponent)
+  await flush()
+  const tOff = off.render(off.headerComponent, mOff.hook).tree
+  const main = walk(tOff, node => node.props?.['data-header-main'] === '1')
+  assert.equal(main.props['data-schedule'], undefined, 'H38: with markers off the header stays untinted')
+  assert.match(textContent(main), /40\s*秒后关闭|40s/u, 'H38: the countdown text still shows, because that is the reminder, not a marker')
+  const pOff = off.render(off.panelComponent)
+  await flush()
+  const ptOff = off.render(off.panelComponent, pOff.hook).tree
+  assert.ok(walk(ptOff, node => String(node.props?.className ?? '').includes('dshdr-imminent')),
+    'H38: the banner still appears with markers off')
+
+  // ③ 颜色必须是 token，不得硬编码
+  const css = on.cssText()
+  assert.doesNotMatch(css, /dshdr-sched-dot\{[^}]*background:#/u, 'H38: the dot colour comes from a token')
+  assert.match(css, /dshdr-sched-dot\{[^}]*var\(--dsw-alias-state-business-primary/u, 'H38: the dot uses the accent token')
+  assert.match(css, /dshdr-imminent\{[^}]*color-mix\(in srgb,var\(--dsw-alias-state-warn-primary/u,
+    'H38: the banner tint is mixed from the warning token so themes can restyle it')
+
+  on.unmount(mOn.hook); on.dispose()
+  off.unmount(mOff.hook); off.unmount(pOff.hook); off.dispose()
+  passed++;console.log(`ok ${passed} - H38 entry markers are optional and every colour comes from theme tokens`)
+}
+
 // H37（2026-12-02 自查）：取消本次只翻标志不清值；老宿主回退；临期不覆盖手动倒计时。
 if (!process.env.DSHDR_SELFAUDIT_CASE || process.env.DSHDR_SELFAUDIT_CASE === 'H37') {
   const now = Date.now()
@@ -3885,10 +3938,13 @@ if (!process.env.DSHDR_HEADERTUNE_CASE || process.env.DSHDR_HEADERTUNE_CASE === 
   assert.doesNotMatch(css, /\.dshdr-trigger\[data-header-main\]\{[^}]*padding:3px 7px/u, 'H36: the fatter 28px box is gone')
 
   // ② 悬停必须保留定时颜色：hover 规则在后且同权重，所以定时态要有自己的 hover 规则
-  assert.ok(/\.dshdr-trigger\[data-schedule=active\]:hover:not\(:disabled\)[^{]*\{[^}]*state-warn-primary/u.test(css),
-    'H36: hovering keeps the amber tint for an active schedule')
-  assert.ok(/\.dshdr-trigger\[data-schedule=soon\]:hover:not\(:disabled\)[^{]*\{[^}]*state-error-primary/u.test(css),
-    'H36: hovering keeps the red tint while imminent')
+  assert.ok(/\.dshdr-trigger\[data-schedule=active\]:hover:not\(:disabled\)[^{]*\{[^}]*state-business-primary/u.test(css),
+    'H36: hovering keeps the tint for an active schedule')
+  assert.ok(/\.dshdr-trigger\[data-schedule=soon\]:hover:not\(:disabled\)[^{]*\{[^}]*state-warn-primary/u.test(css),
+    'H36: hovering keeps the warning tint while imminent')
+  // 2026-12-02：颜色必须走主题 token，皮肤/主题插件改这些变量时才能跟着变。
+  assert.doesNotMatch(css, /data-schedule=active\]\{[^}]*color:#/u, 'H36: no hard-coded colour for the active state')
+  assert.doesNotMatch(css, /data-schedule=soon\]\{[^}]*color:#/u, 'H36: no hard-coded colour for the imminent state')
 
   // ③ 提示不再有通用免责句与括号解释
   const source = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
@@ -4073,8 +4129,8 @@ if (!process.env.DSHDR_SCHEDLIVE_CASE || process.env.DSHDR_SCHEDLIVE_CASE === 'H
   assert.ok(main, 'H32: the header button exists')
   assert.equal(main.props['data-schedule'], 'soon', 'H32: an imminent schedule tints the header button')
   const css = harness.cssText()
-  assert.ok(/\.dshdr-trigger\[data-schedule=active\]\{[^}]*state-warn-primary/u.test(css), 'H32: an active schedule tints it amber')
-  assert.ok(/\.dshdr-trigger\[data-schedule=soon\]\{[^}]*state-error-primary/u.test(css), 'H32: an imminent one turns red')
+  assert.ok(/\.dshdr-trigger\[data-schedule=active\]\{[^}]*state-business-primary/u.test(css), 'H32: an active schedule takes the accent tint')
+  assert.ok(/\.dshdr-trigger\[data-schedule=soon\]\{[^}]*state-warn-primary/u.test(css), 'H32: an imminent one takes the warning tint')
   assert.ok(/prefers-reduced-motion:reduce[^}]*data-schedule=soon/u.test(css), 'H32: the breathing stops with reduced motion')
 
   // ② 侧栏底部空闲态写全名「重启应用」
@@ -4205,7 +4261,9 @@ if (!process.env.DSHDR_SCHEDVIS_CASE || process.env.DSHDR_SCHEDVIS_CASE === 'H29
   assert.ok(cancel, 'H29: the banner offers cancellation')
 
   const css = harness.cssText()
-  assert.ok(/\.dshdr-imminent\{[^}]*border:1px solid var\(--dsw-alias-state-warn-primary/u.test(css), 'H29: the banner uses the warning tone')
+  // 2026-12-02：横幅改用 token 混合色，皮肤换主题时跟着变。
+  assert.ok(/\.dshdr-imminent\{[^}]*border:1px solid color-mix\(in srgb,var\(--dsw-alias-state-warn-primary/u.test(css),
+    'H29: the banner border derives from the warning token')
   assert.ok(/\.dshdr-sched-dot\{[^}]*border-radius:50%/u.test(css), 'H29: entries carry a small dot')
   assert.ok(/\.dshdr-sched-dot\[data-soon="1"\]\{[^}]*animation/u.test(css), 'H29: the dot pulses when the run is imminent')
   // 2026-12-01 真机：`[data-soon=1]` 未加引号 —— 1 不是合法标识符，整条规则被浏览器丢弃，
