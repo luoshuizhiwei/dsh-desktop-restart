@@ -3832,6 +3832,74 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H39（2026-12-02）：刷新普适化、红态不叠圆点、悬停带剩余秒数。
+if (!process.env.DSHDR_GENERIC_CASE || process.env.DSHDR_GENERIC_CASE === 'H39') {
+  const now = Date.now()
+  const soonAt = new Date(now + 42 * 1000).toISOString()
+  const liveSchedule = { restartHours: 0, restartAt: '', shutdownAt: '23:59', force: false, warn: true, badge: true,
+    on: { hours: false, restartAt: false, shutdownAt: true } }
+  const nextSoon = { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 42 * 1000, imminent: true }
+
+  // ① 任何设置保存成功后都应刷新共享状态（不再逐个调用点补）
+  let reads = 0
+  const h1 = makeHarness(async (url, options) => {
+    if (options.method === 'POST') return reply(200, { ok: true })
+    reads += 1
+    return reply(200, statusBody('off', { countdownSeconds: 0, warnExpireSeconds: 15 }))
+  })
+  const form1 = formOf(h1.render(h1.settingsComponent).tree)
+  const m1 = h1.render(form1.type)
+  await flush()
+  let t1 = h1.render(form1.type, m1.hook).tree
+  const before = reads
+  editFor(t1, 'countdown')
+  t1 = h1.render(form1.type, m1.hook).tree
+  setVal(inputById(t1, 'dshdr-countdown'), 9)
+  t1 = h1.render(form1.type, m1.hook).tree
+  saveFor(t1, 'countdown').props.onClick()
+  await flush()
+  assert.ok(reads > before, 'H39: saving any setting refreshes the shared state, not just schedule keys')
+
+  // ② 红色（确认）态不再叠定时小圆点
+  const h2 = makeHarness(async () => reply(200, statusBody('off', {
+    guard: { active: false, tasks: { active: false, known: true, turns: 0, queued: 0, jobs: 0 }, installs: { active: false, running: false } },
+    schedule: liveSchedule, scheduleNext: nextSoon, scheduleNextAll: [nextSoon],
+  })), { timer: true })
+  const sb = h2.render(h2.sidebarComponent)
+  await flush()
+  let t2 = h2.render(h2.sidebarComponent, sb.hook).tree
+  const dotBefore = walk(t2, n => String(n.props?.className ?? '').includes('dshdr-sched-dot'))
+  assert.ok(dotBefore, 'H39: a plain idle entry still shows the schedule dot')
+  const badge = walk(t2, n => /dshdr-foot-badge/u.test(String(n.props?.className ?? '')))
+  badge.props.onClick()
+  await flush()
+  t2 = h2.render(h2.sidebarComponent, sb.hook).tree
+  assert.equal(String(walk(t2, n => /dshdr-foot-badge/u.test(String(n.props?.className ?? ''))).props['data-phase']), 'confirm',
+    'H39: the first click arms the confirm state')
+  assert.equal(walk(t2, n => String(n.props?.className ?? '').includes('dshdr-sched-dot')), null,
+    'H39: the red confirm state no longer carries a schedule dot')
+
+  // ③ 悬停提示带剩余秒数（标题栏与侧栏都要）
+  const h3 = makeHarness(async () => reply(200, statusBody('off', {
+    schedule: liveSchedule, scheduleNext: nextSoon, scheduleNextAll: [nextSoon],
+  })), { timer: true })
+  const hd = h3.render(h3.headerComponent)
+  await flush()
+  const ht = h3.render(h3.headerComponent, hd.hook).tree
+  const main = walk(ht, n => n.props?.['data-header-main'] === '1')
+  assert.match(String(main.props.title), /42|还有/iu, 'H39: the header tooltip carries the remaining time')
+  const sb3 = h3.render(h3.sidebarComponent)
+  await flush()
+  const st3 = h3.render(h3.sidebarComponent, sb3.hook).tree
+  const foot = walk(st3, n => /dshdr-foot-badge/u.test(String(n.props?.className ?? '')))
+  assert.match(String(foot.props.title), /42|还有/iu, 'H39: the sidebar tooltip carries the remaining time too')
+
+  h1.unmount(m1.hook); h1.dispose()
+  h2.unmount(sb.hook); h2.dispose()
+  h3.unmount(hd.hook); h3.unmount(sb3.hook); h3.dispose()
+  passed++;console.log(`ok ${passed} - H39 every save refreshes state, red states drop the dot, tooltips show the countdown`)
+}
+
 // H38（2026-12-02）：入口标记可单独关闭；颜色全部走主题 token（兼容皮肤/主题插件）。
 if (!process.env.DSHDR_BADGEFLAG_CASE || process.env.DSHDR_BADGEFLAG_CASE === 'H38') {
   const now = Date.now()
