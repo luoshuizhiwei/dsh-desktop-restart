@@ -3810,6 +3810,48 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
 }
 
+// H35（2026-12-02 真机）：标题栏文案必须来自字典；到点后仍在等空闲时不能掉回橙色。
+if (!process.env.DSHDR_DUESTATE_CASE || process.env.DSHDR_DUESTATE_CASE === 'H35') {
+  const now = Date.now()
+  // ① 临期：标题栏要念出秒数与类型，不能是原始键名
+  const soonAt = new Date(now + 42 * 1000).toISOString()
+  const h1 = makeHarness(async () => reply(200, statusBody('off', {
+    schedule: { restartHours: 0, restartAt: '', shutdownAt: '23:59', force: false, warn: true },
+    scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 42 * 1000, imminent: false },
+    scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 42 * 1000, imminent: false }],
+  })), { timer: true })
+  const m1 = h1.render(h1.headerComponent)
+  await flush()
+  const t1 = h1.render(h1.headerComponent, m1.hook).tree
+  const txt1 = textContent(walk(t1, n => n.props?.['data-header-main'] === '1'))
+  assert.doesNotMatch(txt1, /headerImminent|imminentBanner|schedKind/u, 'H35: the header never renders a raw dictionary key')
+  assert.match(txt1, /42s/u, 'H35: it counts down in seconds')
+
+  // ② 已到点但还没执行（等空闲）：仍算临期，不能退回橙色
+  const pastAt = new Date(now - 30 * 1000).toISOString()
+  const h2 = makeHarness(async () => reply(200, statusBody('off', {
+    schedule: { restartHours: 0, restartAt: '', shutdownAt: '23:59', force: false, warn: true },
+    scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: pastAt, inMs: 0, imminent: false },
+    scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: pastAt, inMs: 0, imminent: false }],
+  })), { timer: true })
+  const m2 = h2.render(h2.headerComponent)
+  await flush()
+  const t2 = h2.render(h2.headerComponent, m2.hook).tree
+  const main2 = walk(t2, n => n.props?.['data-header-main'] === '1')
+  assert.equal(main2.props['data-schedule'], 'soon', 'H35: a due-but-pending schedule stays urgent, not amber')
+  assert.match(textContent(main2), /pending/u, 'H35: and it says pending instead of negative seconds')
+  const p2 = h2.render(h2.panelComponent)
+  await flush()
+  const pt2 = h2.render(h2.panelComponent, p2.hook).tree
+  const banner = walk(pt2, n => String(n.props?.className ?? '').includes('dshdr-imminent'))
+  assert.ok(banner, 'H35: the panel still shows the banner while it waits for idle')
+  assert.match(textContent(banner), /due, waiting for idle/u, 'H35: the banner explains why nothing happened yet')
+
+  h1.unmount(m1.hook); h1.dispose()
+  h2.unmount(m2.hook); h2.unmount(p2.hook); h2.dispose()
+  passed++;console.log(`ok ${passed} - H35 header copy comes from the dictionary and a due run stays urgent`)
+}
+
 // H34（2026-12-02 真机）：停用后值必须留在宿主里，重新打开应用还能看到设过什么。
 // 此前「停用」写成清空值，重启后宿主什么都没有，界面只剩本机缓存 → 看着像被重置。
 if (!process.env.DSHDR_FLAGKEEP_CASE || process.env.DSHDR_FLAGKEEP_CASE === 'H34') {

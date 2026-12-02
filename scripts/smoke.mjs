@@ -1301,7 +1301,9 @@ await ok('client bundle：字典 zh/en 两表键一致，代码引用的键全�
   assert.deepEqual(zh.filter((k) => !enSet.has(k)), [], '只在 zh 里的键是坏键')
   assert.deepEqual(en.filter((k) => !zhSet.has(k)), [], '只在 en 里的键是坏键')
   // 代码里 t("key") 引用的每一个键都必须在表里
-  const used = [...source.matchAll(/\bt\("([A-Za-z0-9_]+)"\)/g)].map((m) => m[1])
+  // 2026-12-02 真机：`t("headerImminent", {...})` 带参数，旧正则只认无参调用，
+  // 于是缺键漏到了界面上（标题栏直接显示 headerImm...）。这里必须同时覆盖两种写法。
+  const used = [...source.matchAll(/\bt\("([A-Za-z0-9_]+)"\s*[,)]/g)].map((m) => m[1])
   assert.ok(used.length > 40, `t() 引用应当覆盖几乎全部文案（现在 ${String(used.length)} 个）`)
   const missing = [...new Set(used)].filter((k) => !zhSet.has(k))
   assert.deepEqual(missing, [], `t() 引用了字典里不存在的键：${missing.join(', ')}`)
