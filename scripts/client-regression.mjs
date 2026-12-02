@@ -2403,7 +2403,9 @@ console.log(`ok ${passed} - collapsed sweep bar surfaces unreadable status and f
   assert.equal(hits, 1, 'the restart outcome is stated once, not twice')
   // 2026-11-30：这条 op 没有 windowMs（老记录），于是退回 downtimeMs 并带「约」。
   assert.match(text, /in ~20s/u, 'without windowMs the line falls back to downtimeMs and marks it approximate')
-  assert.match(text, /Check other plugins and tasks in the UI/u, 'the merged line keeps the reminder')
+  // 2026-12-02 真机：用户嫌提示太长，已删掉这句通用免责话。
+  assert.doesNotMatch(text, /Check other plugins and tasks in the UI/u, 'the trimmed line no longer carries the generic disclaimer')
+  assert.doesNotMatch(text, /window closed/u, 'the parenthetical explanation is gone too')
   h.unmount(mount.hook); h.dispose()
 
   // 新记录带 windowMs（窗口关闭→出现）：必须是精确值、不带「约」，且不再出现"停机"。
@@ -2415,7 +2417,8 @@ console.log(`ok ${passed} - collapsed sweep bar surfaces unreadable status and f
   const mount2 = h2.render(h2.panelComponent)
   await flush()
   const text2 = textContent(h2.render(h2.panelComponent, mount2.hook).tree)
-  assert.match(text2, /in 4s \(window closed/u, 'windowMs wins over downtimeMs and names the window span')
+  assert.match(text2, /in 4s/u, 'windowMs wins over downtimeMs for the displayed duration')
+  assert.doesNotMatch(text2, /in ~4s/u, 'a measured span is never shown as approximate')
   assert.doesNotMatch(text2, /~4s/u, 'a measured window span is not approximate')
   h2.unmount(mount2.hook); h2.dispose()
 }
@@ -3808,6 +3811,31 @@ if (!process.env.DSHDR_SCHEDISOLATION_CASE || process.env.DSHDR_SCHEDISOLATION_C
   harness.unmount(mounted.hook)
   harness.dispose()
   passed++;console.log(`ok ${passed} - H23 a rejected inline edit preserves its draft without blocking other fields`)
+}
+
+// H36（2026-12-02 真机）：标题栏间距回到 4px；悬停不得抹掉定时颜色；提示要短。
+if (!process.env.DSHDR_HEADERTUNE_CASE || process.env.DSHDR_HEADERTUNE_CASE === 'H36') {
+  const harness = makeHarness(async () => reply(200, statusBody('off')))
+  const css = harness.cssText()
+
+  // ① 图标与文字间距回到基础值 4px（此前被单独设成 8px）
+  assert.ok(/\.dshdr-trigger\[data-header-main\]\{[^}]*gap:4px/u.test(css), 'H36: the header button uses the base 4px gap')
+  assert.doesNotMatch(css, /\.dshdr-trigger\[data-header-main\]\{[^}]*gap:8px/u, 'H36: the wider 8px gap is gone')
+
+  // ② 悬停必须保留定时颜色：hover 规则在后且同权重，所以定时态要有自己的 hover 规则
+  assert.ok(/\.dshdr-trigger\[data-schedule=active\]:hover:not\(:disabled\)[^{]*\{[^}]*state-warn-primary/u.test(css),
+    'H36: hovering keeps the amber tint for an active schedule')
+  assert.ok(/\.dshdr-trigger\[data-schedule=soon\]:hover:not\(:disabled\)[^{]*\{[^}]*state-error-primary/u.test(css),
+    'H36: hovering keeps the red tint while imminent')
+
+  // ③ 提示不再有通用免责句与括号解释
+  const source = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
+  assert.doesNotMatch(source, /其他插件和任务的恢复请在界面核对/u, 'H36: the generic disclaimer is gone from every string')
+  assert.doesNotMatch(source, /窗口关闭到重新出现/u, 'H36: the parenthetical is gone')
+  assert.match(source, /scheduleBadgeShort/u, 'H36: the hover note uses the short schedule form')
+
+  harness.dispose()
+  passed++;console.log(`ok ${passed} - H36 header spacing, hover tint and tooltip length are all tightened`)
 }
 
 // H35（2026-12-02 真机）：标题栏文案必须来自字典；到点后仍在等空闲时不能掉回橙色。
