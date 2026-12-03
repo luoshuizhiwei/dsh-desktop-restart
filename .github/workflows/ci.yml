@@ -111,6 +111,16 @@ jobs:
           # `git for-each-ref %(contents)` 会静默回落到**提交信息** —— 于是
           # Release 正文变成了最后一条 commit 的内容。
           tag="$GITHUB_REF_NAME"
+
+          # 2026-12-03：Release 已经存在就跳过，不要报错。
+          # 手动建过、或者这个 job 被重跑，gh release create 会返回 HTTP 422，
+          # 整条标签运行就挂个红叉 —— 可包其实早就发好了，红叉只会误导人。
+          # 这里保留已有正文（手动写的通常比标签注解更详细），只补一句提示。
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag 已存在，保留现有正文，跳过创建。"
+            exit 0
+          fi
+
           prev="$(git describe --tags --abbrev=0 "${tag}^")"
           kind="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" --jq .object.type)"
           if [ "$kind" = "tag" ]; then
