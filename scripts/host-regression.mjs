@@ -40,7 +40,7 @@ const makeMarker = (restartId = 'restart-once', sessions = ['session-private-id'
   requestedAt: new Date(Date.now() - 1000).toISOString(), sessions,
 })
 
-async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, entryConfig = {} } = {}) {
+async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, entryConfig = {} } = {}) {
   let processQueryCalls = 0
   let spawned = 0
   const timers = []
@@ -65,7 +65,10 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
         ELECTRON_RUN_AS_NODE: '1',
       },
       pid: 200, ppid: 100, execPath: exe, platform: 'win32', argv: [], uptime: () => 10,
-      kill(_pid, signal) { if (_pid === deadLockPid) { const e=new Error('gone');e.code='ESRCH';throw e }; if (!fakeHelper || signal !== 0) throw new Error('fixture permits only fake liveness queries') },
+      // 2026-12-04 issue #5：unprobeablePid 模拟 Windows 的 EPERM —— 进程存在但
+      // 打不开（系统进程 / 管理员进程 / 别的账户）。抛出的错误故意不带 code，
+      // 让 probeProcess 只能给出 unknown，而不是 ESRCH。
+      kill(_pid, signal) { if (_pid === deadLockPid) { const e=new Error('gone');e.code='ESRCH';throw e }; if (_pid === unprobeablePid) throw new Error('fixture: process exists but access denied'); if (!fakeHelper || signal !== 0) throw new Error('fixture permits only fake liveness queries') },
     },
     setTimeout(fn, ms) { const timer = { fn, ms, at: clock.now() + ms, cancelled: false, unref() {} }; timers.push(timer); if (fakeHelper && spawned > 0 && ms === 300) queueMicrotask(() => { timer.cancelled = true; fn() }); return timer },
     clearTimeout(timer) { timer.cancelled = true },
@@ -1862,6 +1865,47 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   results.push({case:'deep-review: matching nonce records host and authenticated client recovery',passed:true})
 }
 
+{
+  // 2026-12-04 真机：回执比 helper 的 35s 窗口 + 20s 宽限晚 5 秒到，结论已经写成
+  // unknown/ready-unconfirmed —— 迟到的回执必须能把结论补正成 ok，否则「明明重启
+  // 成功」会永远显示成「结果未知」，还得人工点「我已核对」才清得掉。
+  const id='late-receipt-upgrade'
+  const hostReadyAt=new Date(Date.now()-6000).toISOString()
+  files.set(markerPath,JSON.stringify(makeMarker(id)))
+  files.set(`${stateDir}\\op-${id}.json`,JSON.stringify({
+    schema:1,id,profileId,hostPid:123,pid:901,phase:'unknown',result:'unknown',reason:'ready-unconfirmed',
+    helperVerified:true,relaunchAlive:true,relaunchWindow:true,needsManualCheck:true,summaryOverride:'新实例在运行，界面连接未确认',
+    readyHostPid:200,hostReadyAt,startedAt:new Date(Date.now()-60000).toISOString(),stages:{},
+  }))
+  const host=await boot({restartId:id})
+  const upgraded=await host.request('/dsh-desktop-restart/api/prefs','POST','/dsh-desktop-restart/api/prefs?clientReady='+id)
+  assert.equal(upgraded.status,200)
+  const op=JSON.parse(files.get(`${stateDir}\\op-${id}.json`))
+  assert.equal(op.result,'ok','迟到的回执必须把 unknown 补正成 ok')
+  assert.equal(op.reason,'late-receipt')
+  assert.equal(op.phase,'done')
+  assert.equal(op.needsManualCheck,false)
+  assert.equal(op.summaryOverride,null,'补正后不得再挂着「结果未知」的说明')
+  assert.ok(Number.isFinite(Date.parse(op.clientReadyAt)))
+
+  // 反向：真失败不能被回执洗成成功。
+  const failId='late-receipt-failed'
+  files.set(markerPath,JSON.stringify(makeMarker(failId)))
+  files.set(`${stateDir}\\op-${failId}.json`,JSON.stringify({
+    schema:1,id:failId,profileId,hostPid:123,pid:901,phase:'unknown',result:'failed',reason:'helper-died',
+    helperVerified:true,relaunchAlive:false,readyHostPid:200,hostReadyAt,
+    startedAt:new Date(Date.now()-60000).toISOString(),stages:{},
+  }))
+  const failHost=await boot({restartId:failId})
+  const failed=await failHost.request('/dsh-desktop-restart/api/prefs','POST','/dsh-desktop-restart/api/prefs?clientReady='+failId)
+  assert.equal(failed.status,200)
+  const failedOp=JSON.parse(files.get(`${stateDir}\\op-${failId}.json`))
+  assert.equal(failedOp.result,'failed','失败的记录不得被回执洗成成功')
+  assert.equal(failedOp.reason,'helper-died')
+  for(const dispose of [...host.disposers,...failHost.disposers])dispose()
+  results.push({case:'2026-12-04: a late client receipt upgrades unknown/ready-unconfirmed to ok, but never rescues a failed record',passed:true})
+}
+
 console.log(JSON.stringify({ kind: 'in-memory VM; upstream V4 source admission fixture; fake fs/timers/agents; no real host, process, network, cleanup, or agent messaging', results }, null, 2))
 if (failed4a) process.exitCode = 1
 
@@ -1890,6 +1934,34 @@ assert.equal(takeoverResult.stale,true)
   staleApi.releaseRestartLock('takeover')
   for(const h of [first,second,stale])for(const dispose of h.disposers)dispose()
   console.log('PASS BATCH1-1: ESRCH stale owner taken over and recorded; single owner released')
+}
+
+{
+  // 2026-12-04 issue #5：持有者「探不到」（Windows EPERM）时不能永久拒绝。
+  // 锁老过交接预算且没有进行中的重启 → 自动接管并照常重启；锁太新 → 仍然拒绝，
+  // 但文案要带 pid、探测结论与锁龄，让人能自己判断。
+  const healHost = await boot({ restartId: null, fakeHelper: true, unprobeablePid: 4 })
+  const healApi = healHost.module.namespace.__test
+  files.set(healApi.RESTART_LOCK, JSON.stringify({ pid: 4, at: new Date(Date.now() - 3 * 60 * 60_000).toISOString(), token: 'reused-by-system' }))
+  const healed = await healHost.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1')
+  assert.equal(healed.status, 202, JSON.stringify(healed.body))
+  const healedLock = JSON.parse(files.get(healApi.RESTART_LOCK))
+  assert.notEqual(healedLock.token, 'reused-by-system', '陈旧锁必须被接管')
+  assert.equal(healedLock.pid, 901, '接管后锁绑定到新 helper')
+  healApi.releaseRestartLock(healedLock.token)
+
+  const youngHost = await boot({ restartId: null, fakeHelper: true, unprobeablePid: 4 })
+  const youngApi = youngHost.module.namespace.__test
+  files.set(youngApi.RESTART_LOCK, JSON.stringify({ pid: 4, at: new Date().toISOString(), token: 'fresh' }))
+  const young = await youngHost.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1')
+  assert.equal(young.status, 409)
+  assert.match(young.body.error, /跨实例重启锁进程状态无法核实/u)
+  assert.match(young.body.error, /pid 4/u)
+  assert.match(young.body.error, /自动回收/u)
+  assert.equal(youngHost.spawnCount(), 0, '锁太新时不得启动第二个 helper')
+  files.delete(youngApi.RESTART_LOCK)
+  for (const h of [healHost, youngHost]) for (const dispose of h.disposers) dispose()
+  console.log('PASS issue#5: unprobeable stale lock auto-heals; fresh unprobeable lock stays 409 with pid + age')
 }
 
 {

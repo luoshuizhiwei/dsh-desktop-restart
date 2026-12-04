@@ -1,6 +1,6 @@
 {
   "name": "@luoshuizhiwei/dsh-desktop-restart",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "给 DSH 桌面版加一键重启：只结束 Electron 主进程，宿主优雅退出、会话照常落盘；有任务在跑先问你，装插件时硬拦；重启完告诉你停机多久。六个入口可关，另带登录体检、临时文件预览、隐藏反馈项。 One-click restart for DSH Desktop: ends only the main process so sessions flush, asks before interrupting, reports the downtime.",
   "keywords": [
     "dsh",
@@ -33,7 +33,7 @@
     "dsh": ">=0.2.0-rc.1"
   },
   "scripts": {
-    "test": "node scripts/smoke.mjs && node --experimental-vm-modules scripts/host-regression.mjs && node scripts/client-regression.mjs && node scripts/engine-regression.mjs && node scripts/opt02-regression.mjs && node scripts/boot-regression.mjs && node scripts/issue3-regression.mjs && node scripts/label-order-regression.mjs && node --experimental-vm-modules scripts/wallclock-countdown.mjs",
+    "test": "node scripts/smoke.mjs && node --experimental-vm-modules scripts/host-regression.mjs && node scripts/lock-stale-regression.mjs && node scripts/client-regression.mjs && node scripts/engine-regression.mjs && node scripts/opt02-regression.mjs && node scripts/boot-regression.mjs && node scripts/issue3-regression.mjs && node scripts/label-order-regression.mjs && node --experimental-vm-modules scripts/wallclock-countdown.mjs",
     "prepublishOnly": "npm test",
     "lint": "eslint ."
   },

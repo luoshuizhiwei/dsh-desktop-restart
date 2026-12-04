@@ -2061,6 +2061,42 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N7') {
   passed++;console.log(`ok ${passed} - N7 the warn-state main button turns danger red`)
 }
 
+// N8：2026-12-04 真机 —— 请求被拒（409）后按钮变「重试」是对的，但轮询把错误文案
+// 清掉之后，按钮必须复位，不能一直挂着「重试」让人以为还有事没做完。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N8') {
+  const lockError = '跨实例重启锁进程状态无法核实（pid 4，探测 unknown / EPERM，锁龄 102 秒）；240 秒后若仍是残留会自动回收'
+  const h = makeHarness(async (url, options) => {
+    if (options.method === 'POST') return reply(409, { ok: false, error: lockError })
+    return reply(200, statusBody('off', {
+      restartOp: { id: 'op-lock', phase: 'unknown', result: 'unknown', reason: 'ready-unconfirmed', busy: false, needsManualCheck: true, stages: {}, ageMs: 1000, helperVerified: true },
+      restartBusy: false,
+    }))
+  })
+  const mount = h.render(h.panelComponent)
+  await flush()
+  let tree = h.render(h.panelComponent, mount.hook).tree
+  const primary = () => buttons(tree).find(b => b.props['data-variant'] === 'primary')
+  primary().props.onClick()
+  await flush()
+  if (h.timerDelays().includes(900)) h.fireTimer(900)
+  tree = h.render(h.panelComponent, mount.hook).tree
+  primary().props.onClick()
+  await flush()
+  tree = h.render(h.panelComponent, mount.hook).tree
+  assert.match(textContent(tree), /跨实例重启锁/u, 'N8: 被拒原因必须立即可见')
+  assert.match(textContent(primary()), /retry|重试/ui, 'N8: 被拒后主按钮立即变「重试」')
+  // 用「刷新状态」驱动一次状态轮询（等价于 2 秒轮询那一下），比依赖定时器稳。
+  const refresh = buttons(tree).find(b => /refresh status|刷新状态/ui.test(String(b.props['aria-label'] ?? '') + String(b.props.title ?? '') + textContent(b)))
+  assert.ok(refresh, 'N8: 面板上应有「刷新状态」')
+  refresh.props.onClick()
+  await flush()
+  tree = h.render(h.panelComponent, mount.hook).tree
+  assert.doesNotMatch(textContent(tree), /跨实例重启锁/u, 'N8: 轮询后旧错误文案必须消失')
+  assert.doesNotMatch(textContent(primary()), /retry|重试/ui, 'N8: 文案清空后按钮不得继续挂着「重试」')
+  h.unmount(mount.hook)
+  passed++;console.log(`ok ${passed} - N8 a rejected request stops showing retry once the poll clears its message`)
+}
+
 // ── 2026-10-29 warn 态过期机制 + 设置可配 + 文案修正 ────────────────────────
 // 真机问题：warn 态永不过期（无 expireLater），放几小时后误碰一击 = 直接重启。
 // 修复：armWarnState 统一入口带 warnAt 时间戳（nowMs 兼容时钟）+ expireLater；
