@@ -1493,7 +1493,9 @@ await ok('client bundle：主区面板按同座位（任务看板）的页面版
   sourceTextChecks.match("T038", source, /\.dshdr-panel-title\{[^}]*font-weight:700/u, '标题字重照原生（700，不是 500）')
   // 标题与状态同一行
   sourceTextChecks.match("T039", source, /\.dshdr-panel-header\{[^}]*align-items:center/u, '标题行要横向排列')
-  sourceTextChecks.match("T040", source, /\.dshdr-panel-status\{[^}]*margin-left:auto/u, '状态词靠右')
+  // 2026-12-08 真机：状态词原本 margin-left:auto 推到最右，面板铺满主区时像孤立标签；
+  // 改成紧贴标题（重复文案另见 N12 去重）。
+  sourceTextChecks.doesNotMatch("T040", source, /\.dshdr-panel-status\{[^}]*margin-left:auto/u, '状态词紧贴标题，不再推到最右')
   sourceTextChecks.match("T041", source, /function statusOf\(action\)/u, '要有状态词函数')
   // 说明 / 警告 / 结果都是卡片，而不是一行灰字
   sourceTextChecks.match("T042", source, /\.dshdr-panel-warn\{[^}]*border:1px solid[^}]*border-radius:(?:12px|var\(--dsw-radius-md,12px\))/u, '警告块要卡片化')

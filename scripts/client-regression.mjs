@@ -2097,6 +2097,114 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N8') {
   passed++;console.log(`ok ${passed} - N8 a rejected request stops showing retry once the poll clears its message`)
 }
 
+// N9：2026-12-08 —— 按「宿主就绪 + 窗口出现」提前结案时，界面要如实说「界面回执未到」，
+// 而不是笼统的「宿主已连通」（回执迟到可能意味着页面还没挂载好）。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N9') {
+  const h = makeHarness(async () => reply(200, statusBody('off', {
+    restartOp: { id: 'op-host-only', phase: 'done', result: 'ok', reason: 'ready-host-only', busy: false, needsManualCheck: false, stages: {}, ageMs: 1000, helperVerified: true },
+    restartBusy: false,
+  })))
+  const mount = h.render(h.panelComponent)
+  await flush()
+  const tree = h.render(h.panelComponent, mount.hook).tree
+  assert.match(textContent(tree), /界面回执未到|UI receipt has not arrived/u, 'N9: 按宿主回执结案时必须如实说明界面回执未到')
+  h.unmount(mount.hook)
+  passed++;console.log(`ok ${passed} - N9 a host-only conclusion says the UI receipt is still missing`)
+}
+
+// N10：2026-12-08 —— 关掉侧栏左上角入口后，设置页「侧栏左上角的入口」这一行下方
+// 仍有一个小入口；点它直接打开面板页（面板页改成常驻注册，不再跟开关一起注销）。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N10') {
+  const h = makeHarness(
+    async () => reply(200, statusBody('off', { entries: { panel: false, footer: false, header: false, settingsRow: false } })),
+    { storage: { getItem: () => JSON.stringify({ panel: false, settingsRow: true }), setItem() {} } },
+  )
+  await flush()
+  const tree = h.render(h.settingsComponent).tree
+  const text = textContent(tree)
+  assert.match(text, /打开重启面板|Open restart panel/u, 'N10: 入口关闭时设置页仍要有打开面板的入口')
+  assert.match(text, /侧栏入口已关闭|sidebar entry is off/u, 'N10: 要说明侧栏入口已关闭')
+  const link = buttons(tree).find((b) => /打开重启面板|Open restart panel/u.test(textContent(b)))
+  assert.ok(link, 'N10: 该入口必须是可点的按钮')
+  link.props.onClick()
+  await flush()
+  assert.deepEqual(h.layoutCalls(), ['dsh-desktop-restart'], 'N10: 点击要跳到面板页')
+  assert.ok(h.activeSlots().includes('main:dsh-desktop-restart'), 'N10: 面板页必须常驻注册')
+  assert.ok(!h.activeSlots().some((key) => key.startsWith('sidebar.panellist:')), 'N10: 入口关闭时侧栏那一行不注册')
+  h.dispose()
+  passed++;console.log(`ok ${passed} - N10 the settings row keeps a small panel opener when the sidebar entry is off`)
+}
+
+// N11：2026-12-08 真机 —— 宿主没有 layout 服务时，点击不能静默无反应。
+// 真机首版就是栽在「读 ctx.layout 抛 without inject」上：整个 onClick 作废、兜底也没跑。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N11') {
+  // (a) 入口关着：应打开侧栏入口，并说清楚下一步
+  const off = makeHarness(
+    async (url, options) => (options.method === 'POST'
+      ? reply(200, { ok: true, entries: { panel: true, footer: false, header: false, settingsRow: true } })
+      : reply(200, statusBody('off', { entries: { panel: false, footer: false, header: false, settingsRow: false } }))),
+    { storage: { getItem: () => JSON.stringify({ panel: false, settingsRow: true }), setItem() {} }, layout: null, language: 'zh-CN' },
+  )
+  await flush()
+  const mounted = off.render(off.settingsComponent)
+  await flush()
+  let tree = off.render(off.settingsComponent, mounted.hook).tree
+  let link = buttons(tree).find((b) => /打开重启面板|Open restart panel/u.test(textContent(b)))
+  assert.ok(link, 'N11a: 按钮必须在')
+  link.props.onClick()
+  await flush()
+  tree = off.render(off.settingsComponent, mounted.hook).tree
+  assert.match(textContent(tree), /已打开侧栏入口|Sidebar entry turned on/u, 'N11a: 没有跳转接口时必须明说下一步，不能静默')
+  assert.ok(off.activeSlots().some((key) => key.startsWith('sidebar.panellist:')), 'N11a: 兜底要把侧栏入口打开')
+  assert.ok(walk(tree, (n) => String(n.props?.className ?? '') === 'dshdr-set-inline-panel'), 'N11a: 跳不过去时必须就地展开面板，保证点了有反应')
+  off.dispose()
+
+  // (b) 入口开着：也应给出说明，而不是什么都不发生
+  const on = makeHarness(
+    async () => reply(200, statusBody('off', { entries: { panel: true, footer: false, header: false, settingsRow: false } })),
+    { storage: { getItem: () => JSON.stringify({ panel: true, settingsRow: true }), setItem() {} }, layout: null, language: 'zh-CN' },
+  )
+  await flush()
+  const mountedOn = on.render(on.settingsComponent)
+  await flush()
+  tree = on.render(on.settingsComponent, mountedOn.hook).tree
+  link = buttons(tree).find((b) => /打开重启面板|Open restart panel/u.test(textContent(b)))
+  assert.ok(link, 'N11b: 按钮必须在')
+  link.props.onClick()
+  await flush()
+  tree = on.render(on.settingsComponent, mountedOn.hook).tree
+  assert.match(textContent(tree), /不支持从设置跳转|cannot jump from Settings/u, 'N11b: 没有跳转接口时必须直说')
+  assert.ok(walk(tree, (n) => String(n.props?.className ?? '') === 'dshdr-set-inline-panel'), 'N11b: 入口开着时同样要就地展开面板')
+  on.dispose()
+  passed++;console.log(`ok ${passed} - N11 without the layout service the button still explains itself instead of doing nothing`)
+}
+
+// N12：2026-12-08 真机 —— 面板标题旁的状态词不能漂到最右端，也不能和正文重复。
+// 「就绪」「有任务在跑」正文的「任务检查」那格已表达，标题旁只留独有信息。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N12') {
+  const idle = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN' })
+  await flush()
+  const idleMount = idle.render(idle.panelComponent)
+  await flush()
+  const idleTree = idle.render(idle.panelComponent, idleMount.hook).tree
+  assert.equal(walk(idleTree, (n) => String(n.props?.className ?? '') === 'dshdr-panel-status'), null, 'N12: 空闲时标题旁不得重复「就绪」')
+  // 屏读播报仍保留（sr-only），a11y 不能被这次去重砍掉。
+  assert.ok(walk(idleTree, (n) => n.props?.['data-phase-announcement'] === '1'), 'N12: 屏读播报必须保留')
+  idle.unmount(idleMount.hook)
+
+  const busy = makeHarness(async () => reply(200, statusBody('off', {
+    guard: { active: true, blocked: false, reasons: ['有任务在跑'], tasks: { active: true, turns: 1, queued: 0, jobs: 0 }, installs: { active: false, running: false } },
+  })), { language: 'zh-CN' })
+  await flush()
+  const busyMount = busy.render(busy.panelComponent)
+  await flush()
+  const busyTree = busy.render(busy.panelComponent, busyMount.hook).tree
+  const statusNode = walk(busyTree, (n) => String(n.props?.className ?? '') === 'dshdr-panel-status')
+  assert.equal(statusNode, null, 'N12: 有任务在跑时标题旁不重复，且不得漂在最右端')
+  busy.unmount(busyMount.hook)
+  passed++;console.log(`ok ${passed} - N12 the panel header status never repeats the facts row`)
+}
+
 // ── 2026-10-29 warn 态过期机制 + 设置可配 + 文案修正 ────────────────────────
 // 真机问题：warn 态永不过期（无 expireLater），放几小时后误碰一击 = 直接重启。
 // 修复：armWarnState 统一入口带 warnAt 时间戳（nowMs 兼容时钟）+ expireLater；

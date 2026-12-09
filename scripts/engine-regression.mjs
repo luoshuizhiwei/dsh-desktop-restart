@@ -17,7 +17,7 @@ function makeProcess(pid, parentPid, path, createdAt, commandLine = 'app.exe') {
   return { pid, parentPid, path, createdAt: new Date(createdAt).toISOString(), commandLine }
 }
 
-function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null, stopOnly = false, redactHandoff = false }) {
+function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, hostOnlyReady = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null, stopOnly = false, redactHandoff = false }) {
   let clock = Date.now()
   const main = makeProcess(100, 1, targetExe, clock - 20_000, '"C:\\DSH\\app.exe" --user-data-dir=C:\\profile-A')
   const host = makeProcess(101, 100, targetExe, clock - 15_000, '"C:\\DSH\\app.exe" --expose-internals')
@@ -171,6 +171,12 @@ const taskkillCalls = []
             operationFiles.set(opPath,JSON.stringify({...previous,profileId:'engine-fixture',readyHostPid:301,hostReadyAt:new Date(launchedAt).toISOString(),clientReadyAt:new Date(launchedAt).toISOString()}))
             // 2026-11-03 issue #4：回执齐全但 netstat 里查不到新宿主监听项
             //（真机 06:38 那次：hostReadyPid 活着、clientReadyAt 有值、readyPort 空）。
+            if (!newHostListener) listeners.delete(19001)
+          } else if (hostOnlyReady) {
+            // 2026-12-08 真机形态：新宿主已写 hostReadyAt，页面还没挂载（大会话恢复时
+            // 会拖到 50 秒以上）→ 只有宿主回执、没有 clientReadyAt。
+            const previous=JSON.parse(operationFiles.get(opPath))
+            operationFiles.set(opPath,JSON.stringify({...previous,profileId:'engine-fixture',readyHostPid:301,hostReadyAt:new Date(launchedAt).toISOString()}))
             if (!newHostListener) listeners.delete(19001)
           }
         }
@@ -532,6 +538,31 @@ assert.equal(unknownProbeUnavailable.operation.relaunchAlive, true, '存活是�
 assert.equal(Object.hasOwn(unknownProbeUnavailable.operation, 'relaunchWindow'), false, '窗口探测问不出来时不写窗口字段')
 assert.equal(Object.hasOwn(unknownProbeUnavailable.operation, 'relaunchForeground'), false, '窗口探测问不出来时不写置前字段')
 assert(unknownProbeUnavailable.noticeRecords.some((record) => record.summary.includes('（ready-unconfirmed）')), '下落查不清时诊断摘要走通用 reason 文案')
+
+// ── 2026-12-08：结论不再死等界面回执 ─────────────────────────────────────────
+// 真机 12-02（65 秒）与 12-04（53 秒）两次「明明成功却判未知」，都是新宿主 12 秒
+// 就写好了 hostReadyAt、窗口 25 秒就出来了，只有页面挂载慢。新判据：宿主已就绪 +
+// 进程存活 + 窗口出现 → 结案成功（ready-host-only），界面回执迟到只补记。
+const hostReadyNoReceipt = await runHelperScenario({
+  foreignListener: false, startNewHost: true, acknowledgeRecovery: false, hostOnlyReady: true,
+  notifications: true, windowHandle: 4177, windowForeground: true,
+})
+assert.equal(hostReadyNoReceipt.operation.result, 'ok', '宿主就绪 + 窗口出现 + 进程存活 = 成功，不再等界面回执')
+assert.equal(hostReadyNoReceipt.operation.reason, 'ready-host-only')
+assert.equal(hostReadyNoReceipt.operation.relaunchAlive, true)
+assert.equal(hostReadyNoReceipt.operation.relaunchWindow, true)
+assert.equal(hostReadyNoReceipt.operation.needsManualCheck, false, '结案成功就不该再要求人工核对')
+assert(hostReadyNoReceipt.notes.some((line) => line.includes('concluding success without the client receipt')), '日志要写明是按宿主回执结案的')
+assert(String(hostReadyNoReceipt.operation.summaryOverride).includes('界面回执尚未到达'), '记录里要如实写明界面回执未到（成功不产生诊断卡，所以这句话留在记录上）')
+
+// 反向：宿主就绪但窗口没出来 → 仍然是未知（不能因为宿主起来了就报成功）。
+const hostReadyNoWindow = await runHelperScenario({
+  foreignListener: false, startNewHost: true, acknowledgeRecovery: false, hostOnlyReady: true,
+  notifications: true, windowHandle: 0,
+})
+assert.equal(hostReadyNoWindow.operation.result, 'unknown', '没有窗口就不能判成功')
+assert.equal(hostReadyNoWindow.operation.reason, 'ready-unconfirmed')
+assert.equal(hostReadyNoWindow.operation.relaunchWindow, false)
 
 const noLogPathStdio = await runHelperScenario({ foreignListener: false, startNewHost: true, acknowledgeRecovery: false })
 const plainSpawn = noLogPathStdio.launchCalls.find((call) => call.command === targetExe)

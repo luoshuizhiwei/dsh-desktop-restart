@@ -313,11 +313,11 @@
   },
   {
     "id": "T040",
-    "line": 1318,
-    "method": "match",
+    "line": 1498,
+    "method": "doesNotMatch",
     "subject": "source",
-    "assertion": "sourceTextChecks.match(\"T040\", source, /\\.dshdr-panel-status\\{[^}]*margin-left:auto/u, '状态词靠右')",
-    "reason": "状态词靠右；静态样式或图形契约；文本检查不能证明浏览器布局。"
+    "assertion": "sourceTextChecks.doesNotMatch(\"T040\", source, /\\.dshdr-panel-status\\{[^}]*margin-left:auto/u, 状态词紧贴标题，不再推到最右)",
+    "reason": "状态词紧贴标题而非推到最右（2026-12-08 真机：面板铺满主区时右侧孤立标签）；静态样式契约；文本检查不能证明浏览器布局。"
   },
   {
     "id": "T041",

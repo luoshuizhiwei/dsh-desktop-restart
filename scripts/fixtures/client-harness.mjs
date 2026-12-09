@@ -119,16 +119,26 @@ function makeHarness(fetchHandler, options = {}) {
     },
   }
   const pluginCleanups = []
-  plugin.apply({
+  const layoutCalls = []
+  const layoutStub = options.layout === null ? undefined : (options.layout ?? { selectPanel(id) { layoutCalls.push(id) } })
+  const pluginCtx = {
+    // 2026-12-08 真机教训：`layout` 是 Cordis 服务，未在 inject 里声明就**读属性会抛错**
+    //（"cannot get property layout without inject"）。真机首版正是死在这一点上：点击毫无反应。
+    // 夹具照真实行为建一个会抛的 getter，任何靠 ctx.layout 的实现都会当场失败。
+    get layout() { throw new Error('cannot get property "layout" without inject') },
     get(name) {
       // 2026-10-29 E 系列：可选注入客户端 timer 服务（armLater/expireLater 走
       // harness 的 timers Map，可 fireTimer 快进）；默认不开 —— 既有用例的
       // 「无 timer 服务 → armLater 立即生效」行为保持不变。
       if (name === 'timer' && options.timer) return { timeout: (fn, ms) => window.setTimeout(fn, ms) }
+      // 2026-12-08：layout 服务只能经 ctx.get 取（显式读取，不受 inject 声明限制）。
+      // options.layout = null 用来模拟「宿主没有该服务」。
+      if (name === 'layout') return layoutStub
       return name === 'slots' ? slots : undefined
     },
     effect(run) { const cleanup = run(); if (typeof cleanup === "function") pluginCleanups.push(cleanup) },
-  })
+  }
+  plugin.apply(pluginCtx)
 
   function render(component, hook = hookState(), runEffects = true) {
     hook.cursor = 0
@@ -165,6 +175,7 @@ function makeHarness(fetchHandler, options = {}) {
     authCookieComponent: walk(section.tree, node => node.type?.name === 'AuthCookieHealth').type,
     hideContactComponent: walk(section.tree, node => node.type?.name === 'HideContactRow').type,
     activeSlots: () => Array.from(registrations.keys()).sort(),
+    layoutCalls: () => layoutCalls.slice(),
     settingsRestartComponent: settingsRestartRow,
     sidebarComponent: sidebarRestartAction,
     sweepComponent: sweepRow.type,

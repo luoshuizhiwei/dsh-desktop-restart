@@ -115,6 +115,8 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
       files.set(raw, String(text))
     },
     renameSync(from, to) { files.set(winPath(to), files.get(winPath(from))); files.delete(winPath(from)) },
+    // 2026-12-08：分支诊断用 appendFileSync 追加一行，夹具按同一语义实现。
+    appendFileSync(file, text) { const key = winPath(file); files.set(key, (files.get(key) ?? '') + String(text)) },
   }
   const pathApi = Object.fromEntries(['basename', 'dirname', 'join'].map((name) => [name, path.win32[name]]))
   const nodeModules = {
@@ -1906,6 +1908,47 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   results.push({case:'2026-12-04: a late client receipt upgrades unknown/ready-unconfirmed to ok, but never rescues a failed record',passed:true})
 }
 
+{
+  // 2026-12-08：提前按「宿主就绪 + 窗口出现」结案（ready-host-only）后，界面回执仍
+  // 迟到落盘时，必须补记 clientReadyAt、把原因改成「宿主+客户端都确认」，并清掉
+  // 「界面回执未到」那句说明 —— 否则面板会一直挂着过时的提示。
+  const id='host-only-late-receipt'
+  const hostReadyAt=new Date(Date.now()-20000).toISOString()
+  files.set(markerPath,JSON.stringify(makeMarker(id)))
+  files.set(`${stateDir}\\op-${id}.json`,JSON.stringify({
+    schema:1,id,profileId,hostPid:123,pid:901,phase:'done',result:'ok',reason:'ready-host-only',
+    helperVerified:true,relaunchAlive:true,relaunchWindow:true,summaryOverride:'新实例在运行，窗口已出现；界面回执尚未到达',
+    readyHostPid:200,hostReadyAt,startedAt:new Date(Date.now()-60000).toISOString(),stages:{},
+  }))
+  const host=await boot({restartId:id})
+  const late=await host.request('/dsh-desktop-restart/api/prefs','POST','/dsh-desktop-restart/api/prefs?clientReady='+id)
+  assert.equal(late.status,200)
+  const op=JSON.parse(files.get(`${stateDir}\\op-${id}.json`))
+  assert.ok(Number.isFinite(Date.parse(op.clientReadyAt)),'提前结案后迟到的回执仍要补记 clientReadyAt')
+  assert.equal(op.result,'ok')
+  assert.equal(op.reason,'ready-without-port','回执到了，原因要改成「宿主与客户端都确认」')
+  assert.equal(op.summaryOverride,null,'「界面回执未到」那句要清掉')
+  for(const dispose of host.disposers)dispose()
+  results.push({case:'2026-12-08: a late receipt completes a ready-host-only conclusion and clears its hint',passed:true})
+}
+
+{
+  // 2026-12-08：记录回收的最后一个 EPERM 洞。探不到 helper pid（Windows 上进程存在
+  // 但打不开，典型是 pid 被系统进程复用）+ 记录已老 → 必须允许回收，否则重启入口
+  // 会永久卡在「结果无法核实」，只能重开应用。
+  const id='reclaim-unprobeable-helper'
+  files.set(`${stateDir}\\op-${id}.json`,JSON.stringify({
+    schema:1,id,profileId,hostPid:200,pid:9999,phase:'unknown',result:'unknown',reason:'helper-exited',
+    helperIdentity:{pid:9999,parentPid:200,path:exe,commandLine:'helper.cjs',createdAt:'not-a-date'},
+    startedAt:new Date(Date.now()-3*60*60_000).toISOString(),stages:{},
+  }))
+  const host=await boot({restartId:id, processQueryFails:true, unprobeablePid:9999})
+  const status=(await host.request('/dsh-desktop-restart/api/status','GET','/dsh-desktop-restart/api/status')).body
+  assert.equal(status.restartOp.busy,false,'探不到（EPERM）+ 记录已老 → 必须允许回收，不能永久锁死')
+  for(const dispose of host.disposers)dispose()
+  results.push({case:'2026-12-08: an unprobeable helper pid no longer keeps an old record locked forever',passed:true})
+}
+
 console.log(JSON.stringify({ kind: 'in-memory VM; upstream V4 source admission fixture; fake fs/timers/agents; no real host, process, network, cleanup, or agent messaging', results }, null, 2))
 if (failed4a) process.exitCode = 1
 
@@ -1928,7 +1971,6 @@ if (failed4a) process.exitCode = 1
   const staleApi=stale.module.namespace.__test
   files.set(staleApi.RESTART_LOCK,JSON.stringify({pid:99999,at:'2026-01-01T00:00:00Z',token:'old'}))
   const takeoverResult = staleApi.acquireRestartLock('takeover')
-console.log('DBG-takeover', JSON.stringify(takeoverResult))
 assert.equal(takeoverResult.stale,true)
   assert.equal(JSON.parse(files.get(staleApi.RESTART_LOCK)).token,'takeover')
   staleApi.releaseRestartLock('takeover')
@@ -1962,6 +2004,23 @@ assert.equal(takeoverResult.stale,true)
   files.delete(youngApi.RESTART_LOCK)
   for (const h of [healHost, youngHost]) for (const dispose of h.disposers) dispose()
   console.log('PASS issue#5: unprobeable stale lock auto-heals; fresh unprobeable lock stays 409 with pid + age')
+}
+
+{
+  // 2026-12-08：设置页按钮的分支诊断必须落到文件里 —— 「点击毫无反应」无法从界面判断
+  // 走了哪条分支，靠猜错过一次（Cordis 服务读属性抛错）。
+  const host=await boot({restartId:null})
+  const probe=await host.request('/dsh-desktop-restart/api/prefs','POST','/dsh-desktop-restart/api/prefs?panelProbe=no-layout-service')
+  assert.equal(probe.status,200)
+  const log=files.get(`${stateDir}\\panel-probe.log`)
+  assert.ok(typeof log==='string'&&log.includes('no-layout-service'),'诊断分支要写进 panel-probe.log')
+  // 换行与超长内容必须被压平，不能靠客户端自觉
+  await host.request('/dsh-desktop-restart/api/prefs','POST','/dsh-desktop-restart/api/prefs?panelProbe='+encodeURIComponent('jumped\nsecond-line'))
+  const log2=files.get(`${stateDir}\\panel-probe.log`)
+  assert.ok(!log2.split('\n').filter(Boolean).some((line)=>line.endsWith('jumped')),'换行不得伪造出第二条记录')
+  for(const dispose of host.disposers)dispose()
+  results.push({case:'2026-12-08: the settings panel opener reports which branch it took into a log file',passed:true})
+  console.log('PASS PANEL PROBE: branch diagnostics land in panel-probe.log with newlines flattened')
 }
 
 {
