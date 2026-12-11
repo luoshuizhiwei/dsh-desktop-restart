@@ -2109,6 +2109,124 @@ assert.equal(takeoverResult.stale,true)
 }
 
 {
+  // 2026-12-11：界面耗时取证 —— 客户端把 performance 节点报上来，宿主只写一行日志。
+  const host = await boot({ restartId: null })
+  const res = await host.request('/dsh-desktop-restart/api/prefs', 'POST',
+    '/dsh-desktop-restart/api/prefs?clientTiming=r-1&pageMs=5200&domMs=4800&loadMs=5100&ackMs=300&ready=complete')
+  assert.equal(res.status, 200)
+  const log = files.get(`${stateDir}\\client-timing.log`)
+  assert.ok(typeof log === 'string', 'client-timing.log 必须被写出')
+  assert.ok(log.includes('restart=r-1') && log.includes('pageMs=5200') && log.includes('domMs=4800')
+    && log.includes('loadMs=5100') && log.includes('ackMs=300'), '耗时字段要逐个落盘：' + String(log))
+  assert.ok(log.includes('matched=0'), '没有本次 nonce 时要标成未匹配，不能冒充')
+  assert.ok(log.includes('ready=complete'))
+
+  // 换行注入必须被压平，不能伪造出第二条记录
+  await host.request('/dsh-desktop-restart/api/prefs', 'POST',
+    '/dsh-desktop-restart/api/prefs?clientTiming=r-2&ready=' + encodeURIComponent('a\nb'))
+  const log2 = files.get(`${stateDir}\\client-timing.log`)
+  assert.equal(log2.split('\n').filter(Boolean).length, 2, '两次请求只能产生两行：' + JSON.stringify(log2))
+  assert.ok(!log2.includes('a\nb'), '换行必须被压平：' + JSON.stringify(log2))
+
+  // 日志有上限：超过 64KB 要从最旧的整行开始丢
+  const big = Array.from({ length: 400 }, (_, i) => '2026-12-11T00:00:00.000Z pad-' + String(i).padStart(4, '0') + ' ' + 'x'.repeat(200)).join('\n') + '\n'
+  files.set(`${stateDir}\\client-timing.log`, big)
+  await host.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?clientTiming=r-3')
+  const capped = files.get(`${stateDir}\\client-timing.log`)
+  assert.ok(capped.length <= 64 * 1024 + 256, '日志必须按 64KB 截断（实际 ' + String(capped.length) + '）')
+  assert.ok(capped.includes('restart=r-3'), '截断后最新一行必须保留')
+
+  for (const dispose of host.disposers) dispose()
+  results.push({ case: '2026-12-11: client timing is logged, sanitized and capped', passed: true })
+  console.log('PASS CLIENT TIMING: fields logged, newlines flattened, file capped at 64KB')
+}
+
+{
+  // 2026-12-11：最近一次定时的「计划 vs 实际」要经 /status 送到界面。
+  const plannedAt = Date.now() - 120_000
+  files.set(`${stateDir}\\schedule-state-${profileId}.json`, JSON.stringify({
+    schema: 1,
+    lastAutoRestartMs: 0,
+    hits: [],
+    fired: [],
+    postpone: null,
+    missed: [],
+    lastFire: { key: '2026-12-11 08:00', kind: 'restart', plannedAt, actualAt: plannedAt + 3000, driftMs: 3000 },
+  }))
+  const host = await boot({ restartId: null })
+  const status = (await host.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.ok(status.scheduleLastFire !== null && typeof status.scheduleLastFire === 'object', 'status 必须带最近一次执行')
+  assert.equal(status.scheduleLastFire.driftMs, 3000)
+  assert.equal(status.scheduleLastFire.kind, 'restart')
+  assert.ok(Number.isFinite(Date.parse(status.scheduleLastFire.plannedAt)))
+  assert.ok(Number.isFinite(Date.parse(status.scheduleLastFire.actualAt)))
+  for (const dispose of host.disposers) dispose()
+  results.push({ case: '2026-12-11: /status exposes the last scheduled fire with its drift', passed: true })
+  console.log('PASS SCHED LAST FIRE: planned vs actual reaches the client')
+}
+
+{
+  // 2026-12-11：一键复制诊断摘要的宿主半 —— 只读、脱敏、方法受限。
+  const host = await boot({ restartId: null })
+  const res = await host.request('/dsh-desktop-restart/api/diagnostics', 'GET', '/dsh-desktop-restart/api/diagnostics')
+  assert.equal(res.status, 200)
+  const text = String(res.body.text ?? '')
+  assert.ok(text.includes('dsh-desktop-restart 诊断摘要'), '要返回诊断摘要正文')
+  assert.match(text, /版本: 0\.4\.5/u, '版本号来自 package.json')
+  assert.match(text, /最近重启/u)
+  assert.match(text, /定时:/u)
+  assert.ok(!/[A-Za-z]:\\/u.test(text), '不得包含 Windows 绝对路径：' + text)
+  assert.ok(!/\.exe/iu.test(text), '不得包含可执行文件名')
+  const wrongMethod = await host.request('/dsh-desktop-restart/api/diagnostics', 'POST', '/dsh-desktop-restart/api/diagnostics')
+  assert.equal(wrongMethod.status, 405, '只允许 GET')
+  for (const dispose of host.disposers) dispose()
+  results.push({ case: '2026-12-11: diagnostics summary is readable, redacted and GET-only', passed: true })
+  console.log('PASS DIAGNOSTICS: summary text, redacted, GET only')
+}
+
+{
+  // 2026-12-11：op 记录是原地改写，目录 mtime 不变 —— 终态写入必须立刻让历史缓存失效。
+  const host = await boot({ restartId: null })
+  const api = host.module.namespace.__test
+  const id = 'epoch-op'
+  const startedAt = new Date(Date.now() - 5000).toISOString()
+  files.set(`${stateDir}\\op-${id}.json`, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 200, pid: 901, phase: 'launch', result: 'pending',
+    startedAt, updatedAt: new Date().toISOString(), stages: {},
+  }))
+  const before = (await host.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.ok(!before.historyItems.some((item) => item.at === startedAt), 'pending 不该进历史')
+  assert.ok(api.patchOp(id, { result: 'ok', phase: 'done', reason: null }) !== null, '写终态')
+  const after = (await host.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.ok(after.historyItems.some((item) => item.at === startedAt && item.result === 'ok'),
+    '终态写入后必须立刻出现在历史里（不能等 60 秒缓存过期）')
+  for (const dispose of host.disposers) dispose()
+  results.push({ case: '2026-12-11: a finished restart shows up in history immediately', passed: true })
+  console.log('PASS HISTORY EPOCH: terminal write invalidates the history cache')
+}
+
+{
+  // 2026-12-11：阶段耗时一直在 op 记录里，但界面从没拿到过 —— 历史明细要带上它。
+  const host = await boot({ restartId: null })
+  const id = 'stages-op'
+  const startedAt = new Date(Date.now() - 3000).toISOString()
+  files.set(`${stateDir}\\op-${id}.json`, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 200, pid: 901, phase: 'done', result: 'ok', reason: null,
+    startedAt, updatedAt: new Date().toISOString(), windowMs: 24800,
+    stages: { verify: 4200, stop: 3500, portWait: 300, launch: 4500, readyWait: 27800, ready: 1200 },
+  }))
+  const body = (await host.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  const item = body.historyItems.find((row) => row.at === startedAt)
+  assert.ok(item, '历史明细里应有这条记录')
+  assert.ok(item.stages !== null && typeof item.stages === 'object', '历史明细必须带阶段耗时')
+  assert.equal(item.stages.readyWait, 27800)
+  assert.equal(item.stages.verify, 4200)
+  for (const dispose of host.disposers) dispose()
+  results.push({ case: '2026-12-11: history items carry per-stage timings', passed: true })
+  console.log('PASS HISTORY STAGES: stage timings reach the client')
+}
+
+{
   // 2026-12-08：设置页按钮的分支诊断必须落到文件里 —— 「点击毫无反应」无法从界面判断
   // 走了哪条分支，靠猜错过一次（Cordis 服务读属性抛错）。
   const host=await boot({restartId:null})

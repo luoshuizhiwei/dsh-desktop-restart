@@ -180,7 +180,7 @@ const restartRoute = routes.get('/dsh-desktop-restart/api/restart')
 const sweepRoute = routes.get('/dsh-desktop-restart/api/sweep')
 const { __test } = hostHalf
 
-await ok('注册了状态、重启、清理、设置、历史与定时操作六条路由', async () => {
+await ok('注册了状态、重启、清理、设置、历史、定时操作与诊断摘要七条路由', async () => {
   assert.ok(statusRoute, '缺少状态路由')
   assert.ok(restartRoute, '缺少重启路由')
   assert.ok(routes.get('/dsh-desktop-restart/api/sweep'), '缺少清理设置路由')
@@ -191,7 +191,9 @@ await ok('注册了状态、重启、清理、设置、历史与定时操作六�
   assert.ok(routes.get('/dsh-desktop-restart/api/history'), '缺少历史路由')
   // 2026-12-02：新增定时的一次性操作路由（推迟本次 / 跳过本次），共 6 条。
   assert.ok(routes.get('/dsh-desktop-restart/api/schedule'), '缺少定时操作路由')
-  assert.equal(routes.size, 6)
+  // 2026-12-11：新增只读诊断摘要（一键复制用），共 7 条。
+  assert.ok(routes.get('/dsh-desktop-restart/api/diagnostics'), '缺少诊断摘要路由')
+  assert.equal(routes.size, 7)
   assert.equal(
     routes.get('/dsh-desktop-restart/api/sweep').handler,
     routes.get('/dsh-desktop-restart/api/prefs').handler,
@@ -1410,6 +1412,19 @@ await ok('client bundle：忙碌时有旋转动画，并尊重系统的减少动
   sourceTextChecks.match("T018", source, /@keyframes dshdr-spin/u)
   sourceTextChecks.match("T019", source, /data-busy=\\?"1\\?"/u)
   sourceTextChecks.match("T020", source, /prefers-reduced-motion:reduce/u)
+})
+
+// 2026-12-12：DSH 0.2.3-alpha.2 起客户端跑在 React 19 上。守住两件事：
+// 不自带 React 副本（否则 React 18 元素在 React 19 下渲染不出来），
+// 不用 React 19 已移除的 API（ReactDOM.render / findDOMNode / 字符串 ref 等）。
+await ok('client bundle：按 React 19 的约束写（不自带 React、不用已移除 API）', async () => {
+  const source = readFileSync(join(libDir, 'client.js'), 'utf8')
+  for (const banned of ['ReactDOM.render', 'findDOMNode', 'unmountComponentAtNode', 'react-dom/test-utils', 'createClass', 'defaultProps', 'propTypes']) {
+    assert.ok(!source.includes(banned), `客户端不得使用 React 19 已移除的 API：${banned}`)
+  }
+  // 正确形态：从 factory 的 require 取宿主共享模块表里的 React（0.3.0 起即 React 19）。
+  assert.ok(/require\(["']react["']\)/u.test(source), '客户端必须从宿主共享模块表取 React（factory 的 require）')
+  assert.ok(!/^\s*import\s[^\n]*from\s+["']react["']/mu.test(source), '不要用 ESM import 自带 React 副本')
 })
 
 await ok('client bundle：状态色用官方 token 名（warn，不是 warning）', async () => {

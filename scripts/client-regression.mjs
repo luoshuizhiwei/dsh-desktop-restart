@@ -2233,6 +2233,157 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N13') {
   passed++;console.log(`ok ${passed} - N13 a missed schedule explains itself, and old misses stop nagging`)
 }
 
+// N14：2026-12-11 —— 最近一次定时执行的「计划 vs 实际」要显示，且只讲 36 小时内的。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N14') {
+  const now = Date.now()
+  const body = (offsetMs, driftMs) => statusBody('off', {
+    scheduleLastFire: {
+      key: '2026-12-11 08:00', kind: 'restart',
+      plannedAt: new Date(now - offsetMs).toISOString(),
+      actualAt: new Date(now - offsetMs + driftMs).toISOString(),
+      driftMs,
+    },
+  })
+  const h = makeHarness(async () => reply(200, body(60_000, 3000)), { language: 'zh-CN' })
+  await flush()
+  const mount = h.render(h.panelComponent)
+  await flush()
+  const tree = h.render(h.panelComponent, mount.hook).tree
+  assert.match(textContent(tree), /上次定时|Last schedule/u, 'N14: 要显示上次定时执行情况')
+  assert.match(textContent(tree), /3 秒|3s/u, 'N14: 要给出偏差秒数')
+  h.unmount(mount.hook)
+
+  const old = makeHarness(async () => reply(200, body(40 * 3600 * 1000, 3000)), { language: 'zh-CN' })
+  await flush()
+  const mount2 = old.render(old.panelComponent)
+  await flush()
+  const tree2 = old.render(old.panelComponent, mount2.hook).tree
+  assert.doesNotMatch(textContent(tree2), /上次定时|Last schedule/u, 'N14: 超过 36 小时的旧执行不再显示')
+  old.unmount(mount2.hook)
+  passed++;console.log(`ok ${passed} - N14 the last scheduled fire shows its drift, and old fires stop nagging`)
+}
+
+// N15：2026-12-11 —— 回执发出后要把界面耗时节点报给宿主（回执慢的取证）。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N15') {
+  const timing = []
+  const h = makeHarness(async (url) => {
+    if (String(url).includes('clientTiming=')) { timing.push(String(url)); return reply(200, { ok: true }) }
+    // 回执本身要成功，才会走到上报耗时那一步。
+    if (String(url).includes('clientReady=')) return reply(200, { ok: true })
+    return reply(200, statusBody('off'))
+  }, { recoveryHandler: async () => reply(200, { ok: true, recoveryId: 'r-1' }) })
+  await flush()
+  for (let i = 0; i < 6; i += 1) { if (h.frameCount() > 0) h.fireFrame(); await flush() }
+  assert.ok(timing.length >= 1, 'N15: 回执之后必须上报界面耗时')
+  assert.match(timing[0], /clientTiming=r-1/u, 'N15: 要带上本次 nonce')
+  assert.match(timing[0], /ackMs=\d+/u, 'N15: 要带上挂载→回执的耗时')
+  h.dispose()
+  passed++;console.log(`ok ${passed} - N15 the client reports its mount timing after acknowledging`)
+}
+
+// N16：2026-12-11 —— 宿主早就发了版本号与可用性，界面必须显示出来。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N16') {
+  // (a) 设置页显示当前版本
+  const h = makeHarness(async () => reply(200, statusBody('off', { version: '0.5.4' })), { language: 'zh-CN' })
+  await flush()
+  const mountVersion = h.render(h.settingsComponent)
+  await flush()
+  const tree = h.render(h.settingsComponent, mountVersion.hook).tree
+  assert.match(textContent(tree), /版本 0\.5\.4|Version 0\.5\.4/u, 'N16: 设置页要显示版本号')
+  h.dispose()
+
+  // (b) 宿主缺平台鉴权：面板提前说明原因，主按钮置灰（以前点了才 503）
+  const off = makeHarness(async () => reply(200, statusBody('off', {
+    enabled: false,
+    platformAuth: { enforced: true, available: false, verdict: null, error: '本组合缺少平台鉴权服务，重启功能已禁用' },
+  })), { language: 'zh-CN' })
+  await flush()
+  const mount = off.render(off.panelComponent)
+  await flush()
+  const tree2 = off.render(off.panelComponent, mount.hook).tree
+  assert.match(textContent(tree2), /缺少平台鉴权服务/u, 'N16: 要说清为什么不能用')
+  const primary = buttons(tree2).find((b) => b.props['data-variant'] === 'primary')
+  assert.ok(primary, 'N16: 主按钮仍在（只是禁用）')
+  assert.equal(primary.props.disabled, true, 'N16: 宿主不可用时主按钮必须置灰')
+  off.unmount(mount.hook)
+  off.dispose()
+  passed++;console.log(`ok ${passed} - N16 the version is visible and a disabled host explains itself`)
+}
+
+// N17：2026-12-11 —— 一键复制诊断摘要：能复制就复制，复制不了就把文本露出来。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N17') {
+  const copied = []
+  const h = makeHarness(async (url) => {
+    if (String(url).includes('/diagnostics')) return reply(200, { ok: true, text: 'dsh-desktop-restart 诊断摘要\n版本: 0.5.4' })
+    return reply(200, statusBody('off', { version: '0.5.4' }))
+  }, { language: 'zh-CN', clipboard: async (text) => { copied.push(text) } })
+  await flush()
+  const mount = h.render(h.settingsComponent)
+  await flush()
+  let tree = h.render(h.settingsComponent, mount.hook).tree
+  const btn = buttons(tree).find((b) => /复制诊断摘要|Copy diagnostics/u.test(textContent(b)))
+  assert.ok(btn, 'N17: 设置页要有「复制诊断摘要」按钮')
+  btn.props.onClick()
+  for (let i = 0; i < 4; i += 1) await flush()
+  assert.equal(copied.length, 1, 'N17: 点击后要把摘要复制到剪贴板')
+  assert.match(copied[0], /诊断摘要/u, 'N17: 复制的必须是诊断摘要正文')
+  tree = h.render(h.settingsComponent, mount.hook).tree
+  assert.match(textContent(tree), /已复制|Copied/u, 'N17: 要回显「已复制」')
+  h.dispose()
+
+  // 没有剪贴板 API 时：把文本显示出来让用户手动复制，不能吞掉。
+  const h2 = makeHarness(async (url) => (String(url).includes('/diagnostics')
+    ? reply(200, { ok: true, text: '诊断摘要 手动复制样本' })
+    : reply(200, statusBody('off'))), { language: 'zh-CN' })
+  await flush()
+  const mount2 = h2.render(h2.settingsComponent)
+  await flush()
+  let tree2 = h2.render(h2.settingsComponent, mount2.hook).tree
+  const btn2 = buttons(tree2).find((b) => /复制诊断摘要|Copy diagnostics/u.test(textContent(b)))
+  btn2.props.onClick()
+  for (let i = 0; i < 4; i += 1) await flush()
+  tree2 = h2.render(h2.settingsComponent, mount2.hook).tree
+  const box = walk(tree2, (n) => n.type === 'textarea')
+  assert.ok(box, 'N17: 复制不可用时必须显示文本框')
+  assert.match(String(box.props.value ?? ''), /手动复制样本/u, 'N17: 文本框里要是摘要正文')
+  h2.dispose()
+  passed++;console.log(`ok ${passed} - N17 diagnostics copy works, and falls back to a textarea`)
+}
+
+// N18：2026-12-11 —— 上次重启的各阶段耗时要在面板里说清楚（数据一直在，只是没展示）。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N18') {
+  const withStages = makeHarness(async () => reply(200, statusBody('off', {
+    historyItems: [{
+      at: new Date(Date.now() - 60_000).toISOString(), result: 'ok', reason: null,
+      totalMs: 42_500, readyWaitMs: 27_800, windowMs: 24_800,
+      stages: { verify: 4200, stop: 3500, portWait: 300, launch: 4500, readyWait: 27_800, ready: 1200 },
+    }],
+  })), { language: 'zh-CN' })
+  await flush()
+  const mount = withStages.render(withStages.panelComponent)
+  await flush()
+  const tree = withStages.render(withStages.panelComponent, mount.hook).tree
+  const text = textContent(tree)
+  assert.match(text, /各阶段|stages/u, 'N18: 要展示阶段耗时')
+  assert.match(text, /等就绪|ready wait/u, 'N18: 阶段名要能看懂')
+  assert.match(text, /27\.8s/u, 'N18: 数值要落到阶段上')
+  withStages.unmount(mount.hook)
+  withStages.dispose()
+
+  // 没有阶段数据时（老记录 / 没跑过）：不显示空壳
+  const bare = makeHarness(async () => reply(200, statusBody('off', {
+    historyItems: [{ at: new Date(Date.now() - 60_000).toISOString(), result: 'ok', reason: null, totalMs: 30_000, readyWaitMs: null, windowMs: null }],
+  })), { language: 'zh-CN' })
+  await flush()
+  const mount2 = bare.render(bare.panelComponent)
+  await flush()
+  const tree2 = bare.render(bare.panelComponent, mount2.hook).tree
+  assert.doesNotMatch(textContent(tree2), /各阶段|stages/u, 'N18: 没有阶段数据时不显示')
+  bare.unmount(mount2.hook)
+  bare.dispose()
+  passed++;console.log(`ok ${passed} - N18 stage timings are shown for the last restart, and hidden when absent`)
+}
+
 // ── 2026-10-29 warn 态过期机制 + 设置可配 + 文案修正 ────────────────────────
 // 真机问题：warn 态永不过期（无 expireLater），放几小时后误碰一击 = 直接重启。
 // 修复：armWarnState 统一入口带 warnAt 时间戳（nowMs 兼容时钟）+ expireLater；
@@ -3302,8 +3453,9 @@ for(const triggerConnected of [true,false]) {
   const h=makeHarness(async()=>reply(200,statusBody('off')))
   const section=h.render(h.settingsComponent)
   const children=section.tree.children
-  const extras=children.findIndex(n=>n.type==='h3'&&/Bundled extras|附带功能/u.test(textContent(n)))
-  const health=children.findIndex(n=>n.type?.name==='AuthCookieHealth')
+  // 2026-12-11：设置页新增了条件渲染（诊断按钮的提示/文本框），children 里会有 null —— 逐项判空。
+  const extras=children.findIndex(n=>n!==null&&n!==undefined&&n.type==='h3'&&/Bundled extras|附带功能/u.test(textContent(n)))
+  const health=children.findIndex(n=>n!==null&&n!==undefined&&n.type?.name==='AuthCookieHealth')
   assert.ok(extras>=0&&health>extras,'health belongs to bundled extras')
   // 2026-11-10 用户要求：设置页不再出现诊断提示块（面板里仍保留）。
   assert.equal(walk(section.tree,n=>n.type?.name==='DiagnosticNotices'),null,'settings page carries no diagnostic notices')
