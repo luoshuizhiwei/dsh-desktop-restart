@@ -2205,6 +2205,34 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N12') {
   passed++;console.log(`ok ${passed} - N12 the panel header status never repeats the facts row`)
 }
 
+// N13：2026-12-11 —— 最近一次错过的定时要在面板里解释清楚（原来静默跳过）。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N13') {
+  const missedAt = new Date(Date.now() - 60_000).toISOString()
+  const h = makeHarness(async () => reply(200, statusBody('off', {
+    scheduleMissed: { key: '2026-12-11 08:00', kind: 'restart', reason: 'app-not-running', at: missedAt },
+  })), { language: 'zh-CN' })
+  await flush()
+  const mount = h.render(h.panelComponent)
+  await flush()
+  const tree = h.render(h.panelComponent, mount.hook).tree
+  assert.match(textContent(tree), /未执行|did not run/u, 'N13: 错过的定时必须解释')
+  assert.match(textContent(tree), /应用未运行|not running/u, 'N13: 要说清原因')
+  h.unmount(mount.hook)
+
+  // 超过 36 小时的旧记录不再挂着，免得天天看见同一条旧消息。
+  const old = new Date(Date.now() - 40 * 3600 * 1000).toISOString()
+  const h2 = makeHarness(async () => reply(200, statusBody('off', {
+    scheduleMissed: { key: '2026-12-09 08:00', kind: 'restart', reason: 'app-not-running', at: old },
+  })), { language: 'zh-CN' })
+  await flush()
+  const mount2 = h2.render(h2.panelComponent)
+  await flush()
+  const tree2 = h2.render(h2.panelComponent, mount2.hook).tree
+  assert.doesNotMatch(textContent(tree2), /未执行|did not run/u, 'N13: 超过 36 小时的旧记录不再显示')
+  h2.unmount(mount2.hook)
+  passed++;console.log(`ok ${passed} - N13 a missed schedule explains itself, and old misses stop nagging`)
+}
+
 // ── 2026-10-29 warn 态过期机制 + 设置可配 + 文案修正 ────────────────────────
 // 真机问题：warn 态永不过期（无 expireLater），放几小时后误碰一击 = 直接重启。
 // 修复：armWarnState 统一入口带 warnAt 时间戳（nowMs 兼容时钟）+ expireLater；

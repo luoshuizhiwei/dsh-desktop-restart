@@ -68,7 +68,7 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
       // 2026-12-04 issue #5：unprobeablePid 模拟 Windows 的 EPERM —— 进程存在但
       // 打不开（系统进程 / 管理员进程 / 别的账户）。抛出的错误故意不带 code，
       // 让 probeProcess 只能给出 unknown，而不是 ESRCH。
-      kill(_pid, signal) { if (_pid === deadLockPid) { const e=new Error('gone');e.code='ESRCH';throw e }; if (_pid === unprobeablePid) throw new Error('fixture: process exists but access denied'); if (!fakeHelper || signal !== 0) throw new Error('fixture permits only fake liveness queries') },
+      kill(_pid, signal) { if (_pid === deadLockPid) { const e=new Error('gone');e.code='ESRCH';throw e }; if (_pid === unprobeablePid) { const e = new Error('fixture: process exists but access denied'); e.code = 'EPERM'; throw e }; if (!fakeHelper || signal !== 0) throw new Error('fixture permits only fake liveness queries') },
     },
     setTimeout(fn, ms) { const timer = { fn, ms, at: clock.now() + ms, cancelled: false, unref() {} }; timers.push(timer); if (fakeHelper && spawned > 0 && ms === 300) queueMicrotask(() => { timer.cancelled = true; fn() }); return timer },
     clearTimeout(timer) { timer.cancelled = true },
@@ -2000,10 +2000,112 @@ assert.equal(takeoverResult.stale,true)
   assert.match(young.body.error, /跨实例重启锁进程状态无法核实/u)
   assert.match(young.body.error, /pid 4/u)
   assert.match(young.body.error, /自动回收/u)
+  // 2026-12-11：用户可见文案要给人话，不能只丢一个 EPERM。
+  assert.match(young.body.error, /无权访问/u, '拒绝原因要说人话')
+  assert.doesNotMatch(young.body.error, /探测 unknown/u, '不再直接暴露内部探测词')
   assert.equal(youngHost.spawnCount(), 0, '锁太新时不得启动第二个 helper')
   files.delete(youngApi.RESTART_LOCK)
   for (const h of [healHost, youngHost]) for (const dispose of h.disposers) dispose()
   console.log('PASS issue#5: unprobeable stale lock auto-heals; fresh unprobeable lock stays 409 with pid + age')
+}
+
+{
+  // 2026-12-11：错过的定时必须留痕。原来两条错过分支都是静默 return null，
+  // 事后分不清「执行过 / 到点时应用没开 / 根本没配」，用户只会觉得「昨晚怎么没重启」。
+  const host = await boot({ restartId: null })
+  const { scheduleDecision, localTimeOf } = host.module.namespace.__test
+  const day = '2026-12-11'
+  const config = { restartAt: '08:00', shutdownAt: '', restartHours: 0, on: { hours: false, restartAt: true, shutdownAt: false } }
+
+  // (a) 宿主 08:30 才启动，计划 08:00 → 到点时应用没在运行
+  const missedNotRunning = []
+  const notRunning = scheduleDecision(config, {
+    nowMs: localTimeOf(day, '09:00'),
+    startedAtMs: localTimeOf(day, '08:30'),
+    lastAutoRestartMs: 0,
+    fired: new Set(),
+    missed: missedNotRunning,
+  })
+  assert.equal(notRunning.action, null)
+  assert.equal(missedNotRunning.length, 1, '错过的定时必须被收集')
+  assert.equal(missedNotRunning[0].reason, 'app-not-running')
+  assert.equal(missedNotRunning[0].kind, 'restart')
+  assert.equal(missedNotRunning[0].key, day + ' 08:00')
+
+  // (b) 宿主一直在跑，但窗口（120 秒）过了才轮到 → window-passed
+  const missedWindow = []
+  const windowPassed = scheduleDecision(config, {
+    nowMs: localTimeOf(day, '08:00') + 121_000,
+    startedAtMs: localTimeOf(day, '07:00'),
+    lastAutoRestartMs: 0,
+    fired: new Set(),
+    missed: missedWindow,
+  })
+  assert.equal(windowPassed.action, null)
+  assert.equal(missedWindow.length, 1)
+  assert.equal(missedWindow[0].reason, 'window-passed')
+
+  // (c) 正常到点：不记错过，照常返回 key
+  const missedNone = []
+  const due = scheduleDecision(config, {
+    nowMs: localTimeOf(day, '08:00') + 5_000,
+    startedAtMs: localTimeOf(day, '07:00'),
+    lastAutoRestartMs: 0,
+    fired: new Set(),
+    missed: missedNone,
+  })
+  assert.equal(due.action, 'restart')
+  assert.equal(missedNone.length, 0, '正常触发不得记成错过')
+
+  // (d) 同一次错过只记一次（fired 去重），下一轮心跳不再重复刷
+  const fired = new Set()
+  const first = []
+  scheduleDecision(config, { nowMs: localTimeOf(day, '09:00'), startedAtMs: localTimeOf(day, '08:30'), lastAutoRestartMs: 0, fired, missed: first })
+  const second = []
+  scheduleDecision(config, { nowMs: localTimeOf(day, '09:01'), startedAtMs: localTimeOf(day, '08:30'), lastAutoRestartMs: 0, fired, missed: second })
+  assert.equal(first.length, 1)
+  assert.equal(second.length, 0, '同一次错过不能每 30 秒重复记一遍')
+
+  for (const dispose of host.disposers) dispose()
+  results.push({ case: '2026-12-11: missed daily schedules are recorded once, with the reason', passed: true })
+  console.log('PASS SCHED MISSED: app-not-running / window-passed recorded once, normal fire not marked')
+}
+
+{
+  // 2026-12-11：错过记录要经 /status 送到界面（面板据此解释「上次定时为什么没执行」）。
+  const plannedAt = Date.now() - 60_000
+  files.set(`${stateDir}\\schedule-state-${profileId}.json`, JSON.stringify({
+    schema: 1,
+    lastAutoRestartMs: 0,
+    hits: [],
+    fired: [],
+    postpone: null,
+    missed: [{ key: '2026-12-11 08:00', kind: 'restart', plannedAt, reason: 'app-not-running' }],
+  }))
+  const host = await boot({ restartId: null })
+  const status = (await host.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.ok(status.scheduleMissed !== null && typeof status.scheduleMissed === 'object', 'status 必须带最近一次错过')
+  assert.equal(status.scheduleMissed.reason, 'app-not-running')
+  assert.equal(status.scheduleMissed.kind, 'restart')
+  assert.ok(Number.isFinite(Date.parse(status.scheduleMissed.at)))
+  for (const dispose of host.disposers) dispose()
+  results.push({ case: '2026-12-11: /status exposes the latest missed schedule', passed: true })
+  console.log('PASS SCHED MISSED STATUS: latest miss reaches the client')
+}
+
+{
+  // 2026-12-11：错误码要翻成人话（用户可见文案不再直接露 EPERM/ESRCH）。
+  const host = await boot({ restartId: null })
+  const { describeProcess, describeFileError } = host.module.namespace.__test
+  assert.match(describeProcess('unknown', 'EPERM'), /无权访问.*EPERM/u)
+  assert.match(describeProcess('absent', 'ESRCH'), /进程已退出/u)
+  assert.equal(describeProcess('present', null), '进程存在')
+  assert.match(describeProcess('unknown', 'EWEIRD'), /探测不到该进程的状态.*EWEIRD/u)
+  assert.match(describeFileError('EACCES'), /权限不足.*EACCES/u)
+  assert.equal(describeFileError('JSON 解析失败'), 'JSON 解析失败', '已经是人话的不再套一层')
+  for (const dispose of host.disposers) dispose()
+  results.push({ case: '2026-12-11: process and file error codes are translated to plain words', passed: true })
+  console.log('PASS CODE TEXT: EPERM/ESRCH/EACCES explained in plain words')
 }
 
 {
