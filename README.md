@@ -589,9 +589,20 @@ DSH 的改动对比快照位于系统 Temp 的 `dsh-workspace-changes-*` 目录�
 
 | 平台 | 状态 | 重启用到的命令 |
 | --- | --- | --- |
-| Windows | 真机验证 | PowerShell/CIM、`taskkill /PID /F`、`netstat -ano`、`reg`、Windows toast |
-| **macOS** | **真机验证（本移植）** | `ps`、`kill -9`（SIGKILL 主进程）、`lsof -nP -iTCP -sTCP:LISTEN`、`scutil --proxy`、窗口用渲染进程判定 |
+| Windows | 真机验证（0.2.2-rc.5 与 0.3.0-rc.1 都验过） | PowerShell/CIM、`taskkill /PID /F`、`netstat -ano`、`reg`、Windows toast |
+| **macOS** | **真机验证（贡献者，DSH 0.3.0-rc.1 + 本插件 0.6.0）** | `ps`、`kill -9`（SIGKILL 主进程）、`lsof -nP -iTCP -sTCP:LISTEN`、`scutil --proxy`、窗口用渲染进程判定 |
 | 其它 | 在入口直接拒绝 | —（`platformUnsupported()` 返回 409，说明当前平台不支持） |
+
+DSH 官方桌面版的分发情况（2026-12-14 核对官方更新源）：
+
+| 平台 | 通道 | 版本 |
+| --- | --- | --- |
+| Windows x64 | stable / nightly | 0.3.0-rc.1 |
+| macOS Apple Silicon | stable | 0.3.0-rc.1 |
+| macOS Intel | 仅 nightly，且停在 0.2.1-rc.4（2026-10-27） | 旧 |
+
+也就是说：**Apple Silicon 的 Mac 用户现在就能装到与 Windows 同版本的 DSH**，本插件的 macOS 支持对他们直接可用；
+Intel Mac 上 DSH 本身已落后很多版本，插件能不能用取决于那个旧宿主，不在验证范围内。
 
 macOS 说明（2026-12-13 移植）：
 
@@ -604,6 +615,13 @@ macOS 说明（2026-12-13 移植）：
   会弹自动化权限框），诊断文案会提示用程序坞找回窗口。
 - 系统横幅通知在 macOS 上**诚实降级**（`toast-unavailable`）：失败/未知诊断仍写进面板未读列表与
   脱敏 HTML，但不会谎称弹过系统通知（后台 helper 弹横幅需要自动化/通知权限且归属可疑）。
+macOS 侧由贡献者在真机复核过的两个细节（2026-12-14，DSH 0.3.0-rc.1 / Electron 44 / Chromium 152）：
+
+- **Cookie 库在 userData 根下，不在 `Network/` 子目录**：`~/Library/Application Support/@deepseek-ai/dsh-desktop/Cookies`。
+  Windows 上则是 `<userData>/Network/Cookies`。这是两个平台真实的布局差异，不要按 Chromium 的一般规律硬套。
+  该库在本机为空（0 行），所以 macOS 上的「认证 Cookie 健康」显示正常但信息量为零 —— 属已知限制，不影响重启。
+- **渲染进程名匹配**：`DeepSeek Harness Helper (Renderer)`，正则 `/Helper \(Renderer\)/` 命中。
+  注意别的应用也有 `X Helper (Renderer)`（QQ 等），判据只遍历「新主进程 pid 的子进程」，不会误判。
 
 ## 与 DSH 版本的兼容性
 

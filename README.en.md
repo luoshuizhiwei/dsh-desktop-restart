@@ -641,6 +641,26 @@ macOS notes:
   the diagnostic text tells you to find it in the Dock.
 - System banners are **honestly downgraded** on macOS: failure diagnostics still appear as unread entries
   in the panel and as redacted HTML, but the plugin does not pretend a toast was shown.
+Two details the contributor verified on real macOS hardware (2026-12-14, DSH 0.3.0-rc.1 / Electron 44 / Chromium 152):
+
+- **The cookie database lives at the userData root, not under `Network/`**:
+  `~/Library/Application Support/@deepseek-ai/dsh-desktop/Cookies`. On Windows it is `<userData>/Network/Cookies`.
+  Do not apply Chromium's general rule across platforms. That database is empty (0 rows) on macOS, so the
+  sign-in cookie health check reports "normal" with no information — a known limitation, not a restart problem.
+- **Renderer process name matches**: `DeepSeek Harness Helper (Renderer)`, so `/Helper \(Renderer\)/` hits.
+  Other apps also have `X Helper (Renderer)` (QQ and friends); the probe only walks children of the new main
+  process pid, so there is no false positive.
+
+What DSH itself ships (checked against the official update feed, 2026-12-14):
+
+| Platform | Channel | Version |
+| --- | --- | --- |
+| Windows x64 | stable / nightly | 0.3.0-rc.1 |
+| macOS Apple Silicon | stable | 0.3.0-rc.1 |
+| macOS Intel | nightly only, pinned at 0.2.1-rc.4 (2026-10-27) | old |
+
+So Apple Silicon Macs run the same DSH version as Windows and this plugin's macOS support is usable there;
+Intel Macs are several releases behind on the host itself, which is outside this plugin's verification scope.
 
 ## Testing and acceptance boundaries
 
