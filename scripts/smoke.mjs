@@ -1417,6 +1417,25 @@ await ok('client bundle：忙碌时有旋转动画，并尊重系统的减少动
 // 2026-12-12：DSH 0.2.3-alpha.2 起客户端跑在 React 19 上。守住两件事：
 // 不自带 React 副本（否则 React 18 元素在 React 19 下渲染不出来），
 // 不用 React 19 已移除的 API（ReactDOM.render / findDOMNode / 字符串 ref 等）。
+// 2026-12-13：manifest 的 client.inject 必须覆盖「槽位真正声明者」所在的包。
+// 0.3.0 把 settings.general.item / settings.section 从 dsh-client-ui-settings
+// 搬到了 dsh-client-ui-settings-general；两个包在 0.2.2 与 0.3.0 都存在，
+// 同时声明才能在两个宿主版本上都拿到槽位。
+await ok('manifest：client.inject 覆盖设置槽的声明者（0.3.0 迁移后仍可用）', async () => {
+  const manifest = JSON.parse(readFileSync(join(libDir, '..', 'package.json'), 'utf8'))
+  const inject = manifest?.dsh?.client?.inject
+  assert.ok(Array.isArray(inject), 'dsh.client.inject 必须是数组')
+  for (const required of [
+    '@deepseek-ai/dsh-client-locale',
+    '@deepseek-ai/dsh-client-ui-conversation',
+    '@deepseek-ai/dsh-client-ui-settings',
+    '@deepseek-ai/dsh-client-ui-settings-general',
+    '@deepseek-ai/dsh-client-ui-primitives',
+  ]) {
+    assert.ok(inject.includes(required), '缺少 inject 依赖：' + required)
+  }
+})
+
 await ok('client bundle：按 React 19 的约束写（不自带 React、不用已移除 API）', async () => {
   const source = readFileSync(join(libDir, 'client.js'), 'utf8')
   for (const banned of ['ReactDOM.render', 'findDOMNode', 'unmountComponentAtNode', 'react-dom/test-utils', 'createClass', 'defaultProps', 'propTypes']) {

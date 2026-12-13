@@ -106,8 +106,13 @@ function makeHarness(fetchHandler, options = {}) {
     if (name === '@deepseek-ai/dsh-client-ui-primitives' && options.primitives) return options.primitives
     throw new Error(`unexpected module ${name}`)
   })
+  // 2026-12-13：可让指定槽位在 inject 时抛错，用来验证「一个槽失效不拖垮整个插件」。
+  const throwingSlots = new Set(Array.isArray(options.throwingSlots) ? options.throwingSlots : [])
   const slots = {
-    inject(_name, callback) { return callback() },
+    inject(name, callback) {
+      if (throwingSlots.has(name)) throw new Error('slot "' + name + '" is not declared by this host')
+      return callback()
+    },
     register(spec, component) {
       const key = `${spec.name}:${spec.id ?? spec.key}`
       registrations.set(key, component)

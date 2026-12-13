@@ -2384,6 +2384,24 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N18') {
   passed++;console.log(`ok ${passed} - N18 stage timings are shown for the last restart, and hidden when absent`)
 }
 
+// N19：2026-12-13 —— 宿主升级后某个槽没了，插件也不能把界面拖垮。
+// 背景：插件与宿主独立发布；0.3.0 把设置槽从 ui-settings 搬到 ui-settings-general。
+// 若某个槽在 inject 时抛错，其余入口必须照常注册，且 apply 本身不抛。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N19') {
+  const h = makeHarness(async () => reply(200, statusBody('off')), {
+    language: 'zh-CN',
+    throwingSlots: ['conversation.session.header.actions'],
+  })
+  await flush()
+  // apply 在构造 harness 时已执行；能走到这里就说明它没把异常抛出去。
+  const slots = h.activeSlots()
+  assert.ok(slots.includes('main:dsh-desktop-restart'), 'N19: 面板页仍要注册（不受其它槽失效影响）')
+  assert.ok(slots.some((key) => key.startsWith('settings.general.item:')), 'N19: 设置页那一行仍要注册')
+  assert.ok(!slots.some((key) => key.startsWith('conversation.session.header.actions:')), 'N19: 失效的槽自然没有注册项')
+  h.dispose()
+  passed++;console.log(`ok ${passed} - N19 one missing slot never takes the whole plugin down`)
+}
+
 // ── 2026-10-29 warn 态过期机制 + 设置可配 + 文案修正 ────────────────────────
 // 真机问题：warn 态永不过期（无 expireLater），放几小时后误碰一击 = 直接重启。
 // 修复：armWarnState 统一入口带 warnAt 时间戳（nowMs 兼容时钟）+ expireLater；
