@@ -590,7 +590,7 @@ DSH 的改动对比快照位于系统 Temp 的 `dsh-workspace-changes-*` 目录�
 | 平台 | 状态 | 重启用到的命令 |
 | --- | --- | --- |
 | Windows | 真机验证（0.2.2-rc.5 与 0.3.0-rc.1 都验过） | PowerShell/CIM、`taskkill /PID /F`、`netstat -ano`、`reg`、Windows toast |
-| **macOS** | **真机验证（贡献者，DSH 0.3.0-rc.1 + 本插件 0.6.0）** | `ps`、`kill -9`（SIGKILL 主进程）、`lsof -nP -iTCP -sTCP:LISTEN`、`scutil --proxy`、窗口用渲染进程判定 |
+| **macOS** | **真机验证（贡献者；DSH 0.3.0-rc.1 + 本插件 0.6.0，整条链 `result=ok`）** | `ps`、`kill -9`（SIGKILL 主进程）、`lsof -nP -iTCP -sTCP:LISTEN`、`scutil --proxy`、窗口用渲染进程判定 |
 | 其它 | 在入口直接拒绝 | —（`platformUnsupported()` 返回 409，说明当前平台不支持） |
 
 DSH 官方桌面版的分发情况（2026-12-14 核对官方更新源）：
@@ -615,6 +615,21 @@ macOS 说明（2026-12-13 移植）：
   会弹自动化权限框），诊断文案会提示用程序坞找回窗口。
 - 系统横幅通知在 macOS 上**诚实降级**（`toast-unavailable`）：失败/未知诊断仍写进面板未读列表与
   脱敏 HTML，但不会谎称弹过系统通知（后台 helper 弹横幅需要自动化/通知权限且归属可疑）。
+macOS 整条重启链的干净样本（2026-12-13，贡献者真机；宿主、helper、新实例全部是 v0.6.0）：
+
+| 项 | 值 |
+| --- | --- |
+| 宿主 | DSH 0.3.0-rc.1 / Electron 44.11.5 / Chromium 152 |
+| 结果 | `result=ok`、`helperVerified=true`、`argsPreserved=true` |
+| 窗口 | `windowMs=1334`（关闭→出现） |
+| 回执 | `hostReadyAt` 17:18:28.299Z / `clientReadyAt` 17:18:32.755Z（双回执齐备） |
+| 阶段 | verify 1612 / stop 302 / portWait 7 / launch 1393 / readyWait 6067 ms（合计 9381） |
+| 进程 | 旧 main 39040 → 新 main 40337，`readyHostPid=40521` |
+
+对照 Windows 同版本（0.3.0-rc.1）的三次样本：窗口 17.0–28.1 秒、`readyWait` 18.9–31.0 秒。
+**macOS 明显更快（窗口 1.3 秒、`readyWait` 6.1 秒）**，但两边硬件、会话体量与启动参数都不同，
+不构成"Windows 更慢"的结论；只记事实，留待以后有同条件样本时再比。
+
 macOS 侧由贡献者在真机复核过的两个细节（2026-12-14，DSH 0.3.0-rc.1 / Electron 44 / Chromium 152）：
 
 - **Cookie 库在 userData 根下，不在 `Network/` 子目录**：`~/Library/Application Support/@deepseek-ai/dsh-desktop/Cookies`。

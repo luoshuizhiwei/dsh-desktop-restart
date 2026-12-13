@@ -641,6 +641,22 @@ macOS notes:
   the diagnostic text tells you to find it in the Dock.
 - System banners are **honestly downgraded** on macOS: failure diagnostics still appear as unread entries
   in the panel and as redacted HTML, but the plugin does not pretend a toast was shown.
+A clean end-to-end macOS restart sample (2026-12-13, contributor hardware; host, helper and the new
+instance are all v0.6.0):
+
+| Item | Value |
+| --- | --- |
+| Host | DSH 0.3.0-rc.1 / Electron 44.11.5 / Chromium 152 |
+| Result | `result=ok`, `helperVerified=true`, `argsPreserved=true` |
+| Window | `windowMs=1334` (close → shown) |
+| Receipts | `hostReadyAt` 17:18:28.299Z / `clientReadyAt` 17:18:32.755Z |
+| Stages | verify 1612 / stop 302 / portWait 7 / launch 1393 / readyWait 6067 ms (9381 total) |
+| Processes | old main 39040 → new main 40337, `readyHostPid=40521` |
+
+Windows on the same DSH version measured 17.0–28.1 s to window and 18.9–31.0 s of `readyWait` across
+three samples. macOS is clearly faster here (1.3 s / 6.1 s), but the hardware, session load and launch
+arguments all differ, so this is **not** a "Windows is slower" conclusion — just the recorded facts.
+
 Two details the contributor verified on real macOS hardware (2026-12-14, DSH 0.3.0-rc.1 / Electron 44 / Chromium 152):
 
 - **The cookie database lives at the userData root, not under `Network/`**:
