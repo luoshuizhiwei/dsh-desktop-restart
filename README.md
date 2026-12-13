@@ -609,6 +609,26 @@ DSH 的改动对比快照位于系统 Temp 的 `dsh-workspace-changes-*` 目录�
   （`trustedRequest` + `connection.admit`），并在缺服务时明确报「缺少平台鉴权服务」。
 - **Node 24.22.3 起**（alpha.1）：插件 `engines.node` 仍是 `>=20`，实际运行在宿主自带运行时里。
 
+## 支持的平台
+
+| 平台 | 状态 | 重启用到的命令 |
+| --- | --- | --- |
+| Windows | 真机验证 | PowerShell/CIM、`taskkill /PID /F`、`netstat -ano`、`reg`、Windows toast |
+| **macOS** | **真机验证（本移植）** | `ps`、`kill -9`（SIGKILL 主进程）、`lsof -nP -iTCP -sTCP:LISTEN`、`scutil --proxy`、窗口用渲染进程判定 |
+| 其它 | 在入口直接拒绝 | —（`platformUnsupported()` 返回 409，说明当前平台不支持） |
+
+macOS 说明（2026-12-13 移植）：
+
+- 结束的是 **Electron 主进程**（只对主进程发 `SIGKILL`，不杀进程组），宿主能收到 IPC 断开、
+  优雅关闭、会话照常落盘；随后用干净环境重新拉起应用。
+- 启动参数从 `ps` 的 `command` 还原；macOS 路径常含空格（`…/DeepSeek Harness.app/…`），
+  按「命令行以可执行文件路径原样开头」切分，避免误判成 `args-uncertain`。
+- 「窗口出现」的判据是主窗口渲染进程（`DeepSeek Harness Helper (Renderer)`）出现——
+  这是无需「辅助功能」权限的可观测事实；相应地**不会把窗口强行带到前台**（那需要授权，
+  会弹自动化权限框），诊断文案会提示用程序坞找回窗口。
+- 系统横幅通知在 macOS 上**诚实降级**（`toast-unavailable`）：失败/未知诊断仍写进面板未读列表与
+  脱敏 HTML，但不会谎称弹过系统通知（后台 helper 弹横幅需要自动化/通知权限且归属可疑）。
+
 ## 测试与验收边界
 
 - 包版本 `0.5.0`。
