@@ -643,12 +643,13 @@ await ok('重启回执：nonce、profile、实例与有效期匹配才接受，�
   assert.equal(receipt.downtimeMs, 60_000, '交接耗时 = 现在 - 标记时间')
 })
 
-await ok('平台：非 Windows 在入口说明白，而不是走到一半晦涩失败（C 项）', async () => {
+await ok('平台：Windows 与 macOS 放行，其它平台在入口说明白（C 项 + macOS 移植）', async () => {
   assert.equal(__test.platformUnsupported('win32'), null, 'Windows 是支持的平台')
-  for (const platform of ['linux', 'darwin', 'aix']) {
+  assert.equal(__test.platformUnsupported('darwin'), null, 'macOS 是支持的平台（ps/lsof/kill 移植）')
+  for (const platform of ['linux', 'aix', 'freebsd']) {
     const message = __test.platformUnsupported(platform)
     assert.match(String(message), new RegExp(platform, 'u'), `说明里要带上平台名（${platform}）`)
-    assert.match(String(message), /PowerShell\/CIM/u, '要说清缺的是什么')
+    assert.match(String(message), /PowerShell\/CIM|ps\/lsof\/kill/u, '要说清各平台靠什么命令，以及当前平台不在支持范围')
   }
   assert.equal(__test.platformUnsupported('win32'), null)
 })
@@ -2010,29 +2011,50 @@ await okWindows('helper：缺少可验证主进程时拒绝拉起，不伪造重
   assert.doesNotMatch(log, /restart complete/u, '不应谎报重启完成')
 })
 
-await ok('helper：把主进程的启动参数原样带回（引号与空格）', async () => {
+await ok('helper：把主进程的启动参数原样带回（引号与空格，Windows 分支）', async () => {
   const exe = 'C:\\Program Files\\DSH\\DeepSeek Harness.exe'
-  assert.deepEqual(helper.relaunchArgsFrom(`"${exe}"`, exe), [], '只有可执行文件时等于没有参数')
+  assert.deepEqual(helper.relaunchArgsFromWindows(`"${exe}"`, exe), [], '只有可执行文件时等于没有参数')
   assert.deepEqual(
-    helper.relaunchArgsFrom(`"${exe}" --user-data-dir "D:\\my data\\dsh" --inspect=9229`, exe),
+    helper.relaunchArgsFromWindows(`"${exe}" --user-data-dir "D:\\my data\\dsh" --inspect=9229`, exe),
     ['--user-data-dir', 'D:\\my data\\dsh', '--inspect=9229'],
   )
-  assert.equal(helper.relaunchArgsFrom(`"C:\\Other\\app.exe" --x`, exe), null, '命令行不是同一个程序时放弃复用')
-  assert.equal(helper.relaunchArgsFrom(`"${exe}" "a\\"b"`, exe), null, '带转义引号时不做有损解析')
+  assert.equal(helper.relaunchArgsFromWindows(`"C:\\Other\\app.exe" --x`, exe), null, '命令行不是同一个程序时放弃复用')
+  assert.equal(helper.relaunchArgsFromWindows(`"${exe}" "a\\"b"`, exe), null, '带转义引号时不做有损解析')
   // 同一个可执行文件还有渲染/GPU 子进程与 host 两种身份，抓错就宁可不带参数：
   // 2026-10-08 活体验证时，按 pid 抓错一行就能拿到一长串 Chromium 内部开关。
   assert.equal(
-    helper.relaunchArgsFrom(`"${exe}" --type=renderer --user-data-dir="C:\\x"`, exe),
+    helper.relaunchArgsFromWindows(`"${exe}" --type=renderer --user-data-dir="C:\\x"`, exe),
     null,
     '渲染/GPU 子进程的命令行不是启动参数',
   )
   assert.equal(
-    helper.relaunchArgsFrom(`"${exe}" --expose-internals "C:\\host.js" "C:\\profiles\\desktop"`, exe),
+    helper.relaunchArgsFromWindows(`"${exe}" --expose-internals "C:\\host.js" "C:\\profiles\\desktop"`, exe),
     null,
     'host 子进程的命令行不是启动参数',
   )
-  assert.equal(helper.relaunchArgsFrom('', exe), null)
-  assert.equal(helper.relaunchArgsFrom(undefined, exe), null)
+  assert.equal(helper.relaunchArgsFromWindows('', exe), null)
+  assert.equal(helper.relaunchArgsFromWindows(undefined, exe), null)
+})
+
+await ok('helper：macOS 启动参数还原——exe 路径含空格时按前缀切分（macOS 移植）', async () => {
+  // macOS 上应用可执行文件路径常含空格（…/DeepSeek Harness.app/…/DeepSeek Harness），
+  // 且 ps -o command 不加引号。走 POSIX 分支：命令行以 exe 原样开头，剩下的才是参数。
+  const exe = '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness'
+  assert.deepEqual(helper.relaunchArgsFromPosix(exe, exe), [], '只有可执行文件时等于没有参数')
+  assert.deepEqual(
+    helper.relaunchArgsFromPosix(`${exe} --user-data-dir=/tmp/my data`, exe),
+    ['--user-data-dir=/tmp/my', 'data'], '无引号时按空白切分（mac 少见，但语义要一致）',
+  )
+  assert.deepEqual(
+    helper.relaunchArgsFromPosix(`${exe} --user-data-dir="/tmp/my data"`, exe),
+    ['--user-data-dir=/tmp/my data'], '被引号包裹的参数保留内部空格',
+  )
+  assert.equal(helper.relaunchArgsFromPosix('/Applications/Other.app/x --y', exe), null, '命令行不是同一个程序时放弃复用')
+  assert.equal(helper.relaunchArgsFromPosix(`${exe} --type=renderer`, exe), null, '渲染子进程命令行不是启动参数')
+  assert.equal(helper.relaunchArgsFromPosix(`${exe} --expose-internals /x.js /profile`, exe), null, 'host 子进程命令行不是启动参数')
+  assert.equal(helper.relaunchArgsFromPosix('', exe), null)
+  // 分派：Windows 用引号分词，POSIX 用前缀分词，两条路径都要在各自平台上给出正确结果。
+  assert.deepEqual(helper.tokenizePosix('--a="x y" --b'), ['--a=x y', '--b'])
 })
 await ok('helper：拉起新实例前清掉上一次进程的痕迹，保留安装身份（2026-10-21）', async () => {
   // 借鉴 dsh-restart-desktop：只清 Node 模式变量是不够的 —— 新实例会继承
@@ -2257,6 +2279,28 @@ await ok('helper：从 netstat 里认出「谁在听」（重启完成的新判�
   assert.deepEqual(rows.find((row) => row.port === 4453), { port: 4453, pid: 47176 })
   assert.equal(helper.parseNetstatListeners(''), null, '读不到要回 null，而不是「没有在听」')
   assert.equal(helper.parseNetstatListeners(undefined), null)
+})
+
+await ok('helper：从 lsof 里认出「谁在听」（macOS 移植）', async () => {
+  const sample = [
+    'COMMAND    PID   USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME',
+    'DeepSeek  4641 roozen   25u  IPv4 0xf507f86bbe99fe91      0t0  TCP 127.0.0.1:54780 (LISTEN)',
+    'DeepSeek  4641 roozen   29u  IPv4 0x8f13faa714e98e93      0t0  TCP 127.0.0.1:9230 (LISTEN)',
+    'DeepSeek  9999 roozen   10u  IPv4 0xabc                  0t0  TCP *:6000 (LISTEN)',
+    'Other      111 roozen    1u  IPv6 0xdef                     0t0  TCP [::1]:8080 (LISTEN)',
+    'Other      222 roozen    1u  IPv4 0x123                     0t0  TCP 192.168.1.5:139 (LISTEN)',
+    'Other      333 roozen    1u  IPv4 0x456                     0t0  TCP 127.0.0.1:5000->127.0.0.1:6000 (ESTABLISHED)',
+  ].join('\n')
+  const rows = helper.parseLsofListeners(sample)
+  assert.ok(Array.isArray(rows))
+  assert.deepEqual(
+    rows.map((row) => row.port).sort((a, b) => a - b),
+    [8080, 6000, 9230, 54780].sort((a, b) => a - b),
+    '只取回环/通配地址上的 LISTEN：局域网地址、ESTABLISHED 都不算',
+  )
+  assert.deepEqual(rows.find((row) => row.port === 54780), { port: 54780, pid: 4641 })
+  assert.equal(helper.parseLsofListeners(''), null, '读不到要回 null，而不是「没有在听」')
+  assert.equal(helper.parseLsofListeners(undefined), null)
 })
 
 await ok('设置页：清理旧登录令牌的开关已接线（客户端键 + 宿主默认关闭，2026-11-10）', async () => {
