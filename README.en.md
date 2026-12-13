@@ -30,7 +30,7 @@ This plugin turns "restart" into a button, and closes each of those gaps.
 
 Four things it actually does:
 
-### 1. Six entry points, wherever you already are
+### 1. Seven entry points, wherever you already are
 
 ![Sidebar footer entry](https://raw.githubusercontent.com/luoshuizhiwei/dsh-desktop-restart/master/docs/images/sidebar-footer.png)
 
@@ -41,7 +41,8 @@ Four things it actually does:
 | Conversation header | Right side of the conversation header | Two clicks restart directly |
 | Account menu | First item in the bottom-left avatar menu | Two clicks restart directly |
 | Slash command | Type `/restart-desktop` in the composer | Enter restarts |
-| Settings → General | A read-only status row | Shows status only, never restarts |
+| Settings → General | A read-only status row | Shows status only, never restarts (off by default) |
+| Conversation header · refresh | Right side of the conversation header | Refreshes the plugin status only, does not reload the page (off by default) |
 
 Turn off any entry you do not want in **Settings → Restart desktop app**. Changes apply
 immediately — no app restart needed.
@@ -623,13 +624,15 @@ not seen yet, and clearing it would be hiding it.
 
 ## Supported platforms
 
+### Platform support
+
 | Platform | Status | Commands used for a restart |
 | --- | --- | --- |
 | Windows | verified on real hardware | PowerShell/CIM, `taskkill /PID /F`, `netstat -ano`, `reg`, Windows toast |
-| macOS | ported in this release; verified by the contributor on one Mac | `ps`, `kill -9` (SIGKILL on the main process only), `lsof -nP -iTCP -sTCP:LISTEN`, `scutil --proxy`, window detected by its renderer process |
+| macOS | verified on real hardware by the contributor (DSH 0.3.0-rc.1 + plugin 0.6.0, full chain `result=ok`) | `ps`, `kill -9` (SIGKILL on the main process only), `lsof -nP -iTCP -sTCP:LISTEN`, `scutil --proxy`, window detected by its renderer process |
 | Others | refused at the entry point | — (`platformUnsupported()` returns 409 and says the platform is unsupported) |
 
-macOS notes:
+### macOS porting notes (2026-12-13)
 
 - Only the **Electron main process** is killed (SIGKILL, never the process group), so the host sees its
   IPC drop, shuts down gracefully and flushes sessions; the app is then relaunched with a clean environment.
@@ -641,6 +644,9 @@ macOS notes:
   the diagnostic text tells you to find it in the Dock.
 - System banners are **honestly downgraded** on macOS: failure diagnostics still appear as unread entries
   in the panel and as redacted HTML, but the plugin does not pretend a toast was shown.
+
+### macOS sample
+
 A clean end-to-end macOS restart sample (2026-12-13, contributor hardware; host, helper and the new
 instance are all v0.6.0):
 
@@ -679,9 +685,40 @@ What DSH itself ships (checked against the official update feed, 2026-12-14):
 So Apple Silicon Macs run the same DSH version as Windows and this plugin's macOS support is usable there;
 Intel Macs are several releases behind on the host itself, which is outside this plugin's verification scope.
 
+## Relationship to other plugins
+
+### Experimental "session auto-resume" (`@deepseek-ai/dsh-session-auto-resume`)
+
+DSH ships this experimental bundle (off by default; enable it in Plugins → More → Experimental plugins).
+The two are **complementary**: this plugin makes sessions flush before the restart, and that one makes the
+interrupted turn continue after it.
+
+How it works, and what we measured (2026-12-14, real hardware):
+
+- It marks a session when a turn starts; the marker survives `turn/end` only when the Agent was released —
+  which is exactly what a restart does.
+- On the next Host start it applies `policy` (default `resume`): closes the interrupted turn, writes error
+  results for unfinished tool calls, then sends a "the Harness was restarted, please continue" message and
+  **starts a new turn per session** (model calls happen).
+- Measured timeline: restart 17:32:04.9 → host ready 17:32:22.3 → **resume began 17:32:27.4** → page ack
+  17:32:37.7. Its storage gained a `runs` entry with status `resumed`, and this session really was resumed.
+- `settleMs` defaults to 60 s: if the Host exits again within 60 s of starting, it switches to
+  `unsettledPolicy` (default `ask`, a card asks you first). This plugin never fires a scheduled restart
+  within 10 minutes of startup, so it does not hit that window.
+
+Two things to know once it is on:
+
+1. **A scheduled restart may not fire on time**: resumed sessions are immediately running, so this plugin's
+   "work in progress" check trips and the scheduled restart waits for idle (up to 30 minutes) before giving up.
+2. **Cost**: every restart opens a new turn for each interrupted session, with the full history plus about
+   80 tokens of continuation message.
+
+This plugin itself is unaffected: `op` records, both receipts and `helperVerified` / `argsPreserved` stayed
+intact with auto-resume enabled.
+
 ## Testing and acceptance boundaries
 
-- Package version `0.5.0`.
+- Package version `0.6.0`.
 - **Verified on a real machine**: the full restart chain (including downtime measurement and
   receipts), toggles surviving a hard kill, a late receipt no longer being misreported as
   "unknown", pre-kill identity verification, account-menu first-open injection, panel button
