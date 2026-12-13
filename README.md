@@ -585,6 +585,26 @@ DSH 的改动对比快照位于系统 Temp 的 `dsh-workspace-changes-*` 目录�
 `client-timing.log` 记界面回执的耗时节点（`pageMs` / `domMs` / `loadMs` / `ackMs`），
 用来区分「页面加载慢」和「插件挂载慢」—— 排查回执偶尔拖到 50 秒以上时看这个。
 
+## 支持的平台
+
+| 平台 | 状态 | 重启用到的命令 |
+| --- | --- | --- |
+| Windows | 真机验证 | PowerShell/CIM、`taskkill /PID /F`、`netstat -ano`、`reg`、Windows toast |
+| **macOS** | **真机验证（本移植）** | `ps`、`kill -9`（SIGKILL 主进程）、`lsof -nP -iTCP -sTCP:LISTEN`、`scutil --proxy`、窗口用渲染进程判定 |
+| 其它 | 在入口直接拒绝 | —（`platformUnsupported()` 返回 409，说明当前平台不支持） |
+
+macOS 说明（2026-12-13 移植）：
+
+- 结束的是 **Electron 主进程**（只对主进程发 `SIGKILL`，不杀进程组），宿主能收到 IPC 断开、
+  优雅关闭、会话照常落盘；随后用干净环境重新拉起应用。
+- 启动参数从 `ps` 的 `command` 还原；macOS 路径常含空格（`…/DeepSeek Harness.app/…`），
+  按「命令行以可执行文件路径原样开头」切分，避免误判成 `args-uncertain`。
+- 「窗口出现」的判据是主窗口渲染进程（`DeepSeek Harness Helper (Renderer)`）出现——
+  这是无需「辅助功能」权限的可观测事实；相应地**不会把窗口强行带到前台**（那需要授权，
+  会弹自动化权限框），诊断文案会提示用程序坞找回窗口。
+- 系统横幅通知在 macOS 上**诚实降级**（`toast-unavailable`）：失败/未知诊断仍写进面板未读列表与
+  脱敏 HTML，但不会谎称弹过系统通知（后台 helper 弹横幅需要自动化/通知权限且归属可疑）。
+
 ## 与 DSH 版本的兼容性
 
 本插件按 DSH 的插件接口（客户端 slot、宿主路由与平台鉴权）接入，不做版本嗅探。
@@ -626,7 +646,7 @@ DSH 的改动对比快照位于系统 Temp 的 `dsh-workspace-changes-*` 目录�
 - **真机已验收**：完整重启链路（含停机测量与回执）、强杀后设置不回弹、
   回执晚到时不再误报「结果未知」、杀前身份核验、账号菜单首开注入、面板按钮状态、
   日志脱敏、Cookie 采样。
-- **离线冒烟测试（137 项，其中 5 项仅 Windows）**：宿主、客户端、helper（进程/快照行为）三套 VM 回归，含一次性消费、
+- **离线冒烟测试（139 项，其中 5 项仅 Windows）**：宿主、客户端、helper（进程/快照行为）三套 VM 回归，含一次性消费、
   取消与绑定、失败回滚、重试、多语言、跨实例隔离、锁接管、预览保护。
   CI 在 Ubuntu Node 20/22/24 与 Windows Node 24 上跑这些检查。
 - **未验收**：读屏软件、逐帧视觉无闪动、菜单键盘导航、多窗口并发的人工复现、

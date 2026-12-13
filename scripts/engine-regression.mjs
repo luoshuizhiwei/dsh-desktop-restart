@@ -188,6 +188,7 @@ const taskkillCalls = []
   }
   const fakeProcess = {
     pid: 102,
+    platform: 'win32',
     ppid: 101,
     argv: [],
     // 2026-11-24：带上代理残留 —— 真机形态是「关掉代理软件后，旧宿主环境里
