@@ -621,6 +621,27 @@ restores them.
 records only — unread ones are never touched, because an unread record is an alert you have
 not seen yet, and clearing it would be hiding it.
 
+## Supported platforms
+
+| Platform | Status | Commands used for a restart |
+| --- | --- | --- |
+| Windows | verified on real hardware | PowerShell/CIM, `taskkill /PID /F`, `netstat -ano`, `reg`, Windows toast |
+| macOS | ported in this release; verified by the contributor on one Mac | `ps`, `kill -9` (SIGKILL on the main process only), `lsof -nP -iTCP -sTCP:LISTEN`, `scutil --proxy`, window detected by its renderer process |
+| Others | refused at the entry point | — (`platformUnsupported()` returns 409 and says the platform is unsupported) |
+
+macOS notes:
+
+- Only the **Electron main process** is killed (SIGKILL, never the process group), so the host sees its
+  IPC drop, shuts down gracefully and flushes sessions; the app is then relaunched with a clean environment.
+- Launch arguments are recovered from `ps` output by stripping the executable path prefix — macOS app
+  paths contain spaces (`…/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness`), so the Windows-style
+  tokenizer would shred `argv[0]` and every restart would be refused as `args-uncertain`.
+- "Window shown" is judged by the main window's renderer process, which needs no Accessibility permission.
+  Consequently the window is **not** brought to the foreground (that would require automation permission);
+  the diagnostic text tells you to find it in the Dock.
+- System banners are **honestly downgraded** on macOS: failure diagnostics still appear as unread entries
+  in the panel and as redacted HTML, but the plugin does not pretend a toast was shown.
+
 ## Testing and acceptance boundaries
 
 - Package version `0.5.0`.

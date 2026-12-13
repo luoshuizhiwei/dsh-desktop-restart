@@ -2402,6 +2402,34 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N19') {
   passed++;console.log(`ok ${passed} - N19 one missing slot never takes the whole plugin down`)
 }
 
+// N20：2026-12-14 —— 通知投递状态要分开说：macOS 上是「本平台不支持」，不是「未确认可见」。
+if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N20') {
+  const notice = (code) => statusBody('off', {
+    notifications: { error: null, items: [{
+      id: 'notice-' + code, result: 'failed', reason: 'helper-died', summary: '重启失败：辅助进程退出',
+      at: new Date().toISOString(), unread: true, details: { result: 'failed', reason: 'helper-died' },
+      delivery: { status: 'failed', code },
+    }] },
+  })
+  const mac = makeHarness(async () => reply(200, notice('toast-unavailable')), { language: 'zh-CN' })
+  await flush()
+  const m1 = mac.render(mac.panelComponent)
+  await flush()
+  const t1 = textContent(mac.render(mac.panelComponent, m1.hook).tree)
+  assert.match(t1, /本平台不支持系统通知|not supported on this platform/u, 'N20: 不支持时要直说')
+  assert.doesNotMatch(t1, /未确认可见|visibility is unconfirmed/u, 'N20: 不能说成「未确认」')
+  mac.unmount(m1.hook); mac.dispose()
+
+  const win = makeHarness(async () => reply(200, notice('visibility-unconfirmed')), { language: 'zh-CN' })
+  await flush()
+  const m2 = win.render(win.panelComponent)
+  await flush()
+  const t2 = textContent(win.render(win.panelComponent, m2.hook).tree)
+  assert.match(t2, /未确认可见|visibility is unconfirmed/u, 'N20: Windows 的「未确认」保持原样')
+  win.unmount(m2.hook); win.dispose()
+  passed++;console.log(`ok ${passed} - N20 unsupported notifications are not described as merely unconfirmed`)
+}
+
 // ── 2026-10-29 warn 态过期机制 + 设置可配 + 文案修正 ────────────────────────
 // 真机问题：warn 态永不过期（无 expireLater），放几小时后误碰一击 = 直接重启。
 // 修复：armWarnState 统一入口带 warnAt 时间戳（nowMs 兼容时钟）+ expireLater；
