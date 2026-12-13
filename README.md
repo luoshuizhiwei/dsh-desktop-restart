@@ -632,7 +632,7 @@ macOS 整条重启链的干净样本（2026-12-13，贡献者真机；宿主、h
 
 macOS 侧由贡献者在真机复核过的两个细节（2026-12-14，DSH 0.3.0-rc.1 / Electron 44 / Chromium 152）：
 
-- **Cookie 库在 userData 根下，不在 `Network/` 子目录**：`~/Library/Application Support/@deepseek-ai/dsh-desktop/Cookies`。
+- **Cookie 库在 userData 根下，不在 `Network/` 子目录**：`~/Library/Application Support/@deepseek-ai/dsh-desktop/Cookies`（本机实测结论）。代码对两种布局都做探测：优先 `Network/Cookies`，回退根 `Cookies`。
   Windows 上则是 `<userData>/Network/Cookies`。这是两个平台真实的布局差异，不要按 Chromium 的一般规律硬套。
   该库在本机为空（0 行），所以 macOS 上的「认证 Cookie 健康」显示正常但信息量为零 —— 属已知限制，不影响重启。
 - **渲染进程名匹配**：`DeepSeek Harness Helper (Renderer)`，正则 `/Helper \(Renderer\)/` 命中。
@@ -679,7 +679,7 @@ macOS 侧由贡献者在真机复核过的两个细节（2026-12-14，DSH 0.3.0-
 - **真机已验收**：完整重启链路（含停机测量与回执）、强杀后设置不回弹、
   回执晚到时不再误报「结果未知」、杀前身份核验、账号菜单首开注入、面板按钮状态、
   日志脱敏、Cookie 采样。
-- **离线冒烟测试（139 项，其中 5 项仅 Windows）**：宿主、客户端、helper（进程/快照行为）三套 VM 回归，含一次性消费、
+- **离线冒烟测试（140 项，其中 5 项仅 Windows）**：宿主、客户端、helper（进程/快照行为）三套 VM 回归，含一次性消费、
   取消与绑定、失败回滚、重试、多语言、跨实例隔离、锁接管、预览保护。
   CI 在 Ubuntu Node 20/22/24 与 Windows Node 24 上跑这些检查。
 - **未验收**：读屏软件、逐帧视觉无闪动、菜单键盘导航、多窗口并发的人工复现、
