@@ -594,7 +594,7 @@ DSH 的改动对比快照位于系统 Temp 的 `dsh-workspace-changes-*` 目录�
 | 0.2.0-rc.1 ~ 0.2.2-alpha.3 | 开发期验证 |
 | **0.2.2-rc.5** | **真机验证**（当前桌面版 FileVersion） |
 | 0.2.3-alpha.1 ~ alpha.4、0.3.0-alpha.1 | 已按官方升级指南对表，未真机运行 |
-| **0.3.0-rc.1** | **已对表并加固**（2026-12-13）：槽位全部存在；设置两槽由 `dsh-client-ui-settings-general` 声明，已加进 `client.inject` |
+| **0.3.0-rc.1** | **真机验证**（2026-12-13）：设置分区与入口正常，重启链路 `ok`（窗口 17.0s、双回执齐备、参数保留） |
 
 已对齐的官方变更（0.2.3 系列，2026-12-12 核对）：
 
@@ -618,6 +618,7 @@ DSH 的改动对比快照位于系统 Temp 的 `dsh-workspace-changes-*` 目录�
 - **`client.inject` 补齐 `dsh-client-ui-settings-general`**：0.3.0 起设置页两个槽由它声明；
   该包在 0.2.2-rc.5 也存在，所以两个宿主版本都能拿到槽位。
 - 0.3.0 唯一的破坏性变更（移除实验性 `client-ui-rewind`）本插件未使用。
+- **0.3.0 起插件路由默认受平台鉴权**：webServer.register 的 uth 默认 equired，本机进程裸调 /api/status 会拿到 401（0.2.2 时是 200）。页面带 cookie 的请求不受影响；插件自己的第二道门保留为双保险。
 
 ## 测试与验收边界
 
