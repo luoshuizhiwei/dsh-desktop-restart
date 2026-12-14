@@ -2230,7 +2230,126 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N13') {
   const tree2 = h2.render(h2.panelComponent, mount2.hook).tree
   assert.doesNotMatch(textContent(tree2), /未执行|did not run/u, 'N13: 超过 36 小时的旧记录不再显示')
   h2.unmount(mount2.hook)
+  for (const [reason, zh, en] of [
+    ['idle-timeout', /等待空闲.*超时/u, /waiting for idle.*timed out/u],
+    ['blocked', /未通过执行前检查/u, /pre-run checks did not pass/u],
+    ['failed', /执行失败/u, /execution failed/u],
+    ['rule-changed', /定时规则已更改/u, /schedule rule changed/iu],
+    ['host-restarted', /宿主已重启/u, /host restarted/iu],
+    ['rollback-failed', /回滚.*失败/u, /rollback failed/iu],
+  ]) {
+    for (const language of ['zh-CN', 'en-US']) {
+      const h3 = makeHarness(async () => reply(200, statusBody('off', {
+        scheduleMissed: { key: '2026-12-11 08:00', kind: 'shutdown', reason, at: missedAt },
+      })), { language })
+      const m3 = h3.render(h3.panelComponent)
+      await flush()
+      const actual = textContent(h3.render(h3.panelComponent, m3.hook).tree)
+      assert.match(actual, language === 'zh-CN' ? zh : en, `N13: ${reason} has a specific ${language} explanation`)
+      h3.unmount(m3.hook); h3.dispose()
+    }
+  }
   passed++;console.log(`ok ${passed} - N13 a missed schedule explains itself, and old misses stop nagging`)
+}
+
+// V2-1 daily restart help documents the daily-time exception in both locales.
+{
+  for (const language of ['zh-CN', 'en-US']) {
+    const h = makeHarness(async () => reply(200, statusBody('off', {
+      schedule: { restartHours: 0, restartAt: '08:00', shutdownAt: '', force: false, warn: true,
+        on: { hours: false, restartAt: true, shutdownAt: false } },
+    })), { language })
+    const mount = h.render(h.settingsComponent)
+    await flush()
+    const settingsTree = h.render(h.settingsComponent, mount.hook).tree
+    const behavior = formOf(settingsTree)
+    assert.ok(behavior, `V2-1: ${language} finds the schedule settings component`)
+    const behaviorMount = h.render(behavior.type)
+    await flush()
+    const text = textContent(h.render(behavior.type, behaviorMount.hook).tree)
+    h.unmount(behaviorMount.hook)
+    assert.match(text, language === 'zh-CN' ? /每天的时间。每日定点不受最小间隔限制。/u : /set the daily time\. Daily runs are not subject to the minimum interval\./u,
+      `V2-1: ${language} explains the daily restart exception`)
+    h.unmount(mount.hook); h.dispose()
+  }
+  passed++; console.log(`ok ${passed} - V2-1 daily restart help describes the minimum-interval exception`)
+}
+
+// V2-3 an anchor rollback failure is prominent even alongside lower-priority notices.
+{
+  for (const language of ['zh-CN', 'en-US']) {
+    const h = makeHarness(async () => reply(200, statusBody('off', {
+      scheduleRollbackFailed: true,
+      scheduleUnavailable: true,
+      schedule: { restartHours: 0, restartAt: '', shutdownAt: '08:00', force: false, warn: true,
+        on: { hours: false, restartAt: false, shutdownAt: true } },
+    })), { language })
+    const mount = h.render(h.panelComponent)
+    await flush()
+    const text = textContent(h.render(h.panelComponent, mount.hook).tree)
+    assert.match(text, language === 'zh-CN'
+      ? /本次定时重启未执行。定时锚点回滚失败，插件会自动重试保存。/u
+      : /this scheduled restart did not run\. the plugin could not restore the previous schedule timing and will retry saving it automatically\./iu,
+    `V2-3: ${language} states restart failure before the rollback failure and retry`)
+    const rollbackAt = text.indexOf(language === 'zh-CN' ? '本次定时重启未执行' : 'This scheduled restart')
+    const unavailableAt = text.indexOf(language === 'zh-CN' ? '定时任务已暂停' : 'Scheduled actions are paused')
+    assert.ok(rollbackAt >= 0 && rollbackAt < unavailableAt, `V2-3: ${language} rollback warning precedes the lower-priority availability notice`)
+    h.unmount(mount.hook); h.dispose()
+  }
+  passed++; console.log(`ok ${passed} - V2-3 rollback failure remains prominent`)
+}
+
+// V2-4 schedule close waits stay distinct from an explicit restartRequest wait.
+{
+  const now = Date.now()
+  const scheduledClose = { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: new Date(now - 1000).toISOString(),
+    inMs: -1000, remainSec: -1, imminent: true, waitingForIdle: true, occurrence: 'occurrence:close-wait' }
+  const h = makeHarness(async () => reply(200, statusBody('off', {
+    waiting: { since: new Date(now - 15000).toISOString(), maxMs: 1800000 },
+    restartRequest: { state: 'waiting', deadlineAt: new Date(now + 1800000).toISOString() },
+    scheduleNext: scheduledClose, scheduleNextAll: [scheduledClose],
+  })))
+  const mount = h.render(h.panelComponent)
+  await flush()
+  const tree = h.render(h.panelComponent, mount.hook).tree
+  assert.match(textContent(tree), /Waiting.*restart|Cancel waiting|等待.*重启|取消等待/iu, 'V2-4: explicit restartRequest wait and its cancellation remain visible')
+  assert.equal(walk(tree, node => String(node.props?.className ?? '').split(/\s+/u).includes('dshdr-pending')), null,
+    'V2-4: the scheduled close does not duplicate the active manual restart wait')
+  h.unmount(mount.hook); h.dispose()
+  passed++; console.log(`ok ${passed} - V2-4 scheduled close does not duplicate restartRequest wait`)
+}
+
+// H45: schedule-state read failures pause configured schedules without hiding known next runs or manual restart.
+{
+  const now = Date.now()
+  const next = { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: new Date(now + 3600000).toISOString(),
+    inMs: 3600000, remainSec: 3600, imminent: false, occurrence: 'occurrence:known-next' }
+  for (const language of ['zh-CN', 'en-US']) {
+    const h = makeHarness(async () => reply(200, statusBody('off', {
+      schedule: { restartHours: 0, restartAt: '', shutdownAt: '08:00', force: false, warn: true, on: { hours: false, restartAt: false, shutdownAt: true } },
+      scheduleUnavailable: true, scheduleNext: next, scheduleNextAll: [next],
+    })), { language })
+    const mount = h.render(h.panelComponent)
+    await flush()
+    const tree = h.render(h.panelComponent, mount.hook).tree
+    assert.match(textContent(tree), language === 'zh-CN' ? /定时任务已暂停.*手动重启仍可用/u : /scheduled actions are paused.*manual restart is still available/iu,
+      `H45: ${language} explains the pause and preserves manual restart`)
+    assert.match(textContent(tree), /Scheduled shutdown|定时关闭/u, `H45: ${language} still shows the known next run`)
+    assert.doesNotMatch(textContent(tree), /[A-Z]:\\|\/Users\/|\/home\//u, `H45: ${language} does not reveal a filesystem path`)
+    const restartButton = buttons(tree).find(button => String(button.props.className ?? '').includes('dshdr-btn-primary'))
+    assert.ok(restartButton && restartButton.props.disabled !== true, `H45: ${language} keeps manual restart enabled`)
+    h.unmount(mount.hook); h.dispose()
+  }
+  const disabled = makeHarness(async () => reply(200, statusBody('off', {
+    schedule: { restartHours: 0, restartAt: '', shutdownAt: '', force: false, warn: true, on: { hours: false, restartAt: false, shutdownAt: false } },
+    scheduleUnavailable: true,
+  })), { language: 'en-US' })
+  const disabledMount = disabled.render(disabled.panelComponent)
+  await flush()
+  assert.doesNotMatch(textContent(disabled.render(disabled.panelComponent, disabledMount.hook).tree), /scheduled actions are paused/iu,
+    'H45: no warning when no schedule is enabled')
+  disabled.unmount(disabledMount.hook); disabled.dispose()
+  passed++;console.log(`ok ${passed} - H45 an unavailable schedule warns only when a configured run is enabled`)
 }
 
 // N14：2026-12-11 —— 最近一次定时执行的「计划 vs 实际」要显示，且只讲 36 小时内的。
@@ -4275,14 +4394,15 @@ if (!process.env.DSHDR_PENDING_CASE || process.env.DSHDR_PENDING_CASE === 'H41')
   const now = Date.now()
   const farAt = new Date(now + 20 * 3600 * 1000).toISOString()
   const soonAt = new Date(now + 42 * 1000).toISOString()
+  const occurrence = 'daily:shutdownAt:2026-12-14T08:00:00+08:00';
   const schedule = { restartHours: 0, restartAt: '', shutdownAt: '08:00', force: false, warn: true, badge: true,
     on: { hours: false, restartAt: false, shutdownAt: true } }
   const mk = (at, inMs, posts) => makeHarness(async (url, options) => {
     if (options.method === 'POST') { posts.push(url); return reply(200, { ok: true }) }
     return reply(200, statusBody('off', {
       schedule,
-      scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at, inMs, remainSec: Math.round(inMs / 1000), imminent: inMs <= 60000 },
-      scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at, inMs, remainSec: Math.round(inMs / 1000), imminent: inMs <= 60000 }],
+      scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at, inMs, remainSec: Math.round(inMs / 1000), imminent: inMs <= 60000, occurrence },
+      scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at, inMs, remainSec: Math.round(inMs / 1000), imminent: inMs <= 60000, occurrence }],
     }))
   }, { timer: true })
 
@@ -4303,7 +4423,7 @@ if (!process.env.DSHDR_PENDING_CASE || process.env.DSHDR_PENDING_CASE === 'H41')
   assert.ok(postponeBtn, 'H41: postpone is offered')
   postponeBtn.props.onClick()
   await flush()
-  assert.ok(posts1.some(u => /\/api\/schedule\?action=postpone&minutes=30/u.test(u)), 'H41: postpone hits the schedule route')
+  assert.ok(posts1.some(u => u === '/dsh-desktop-restart/api/schedule?action=postpone&minutes=30&occurrence=daily%3AshutdownAt%3A2026-12-14T08%3A00%3A00%2B08%3A00'), 'H41: postpone is bound to the rendered occurrence')
   assert.ok(!posts1.some(u => /schedShutdownAt/u.test(u)), 'H41: and never rewrites the configured schedule')
 
   // ③ 次操作是取消：只跳过这一次
@@ -4311,7 +4431,7 @@ if (!process.env.DSHDR_PENDING_CASE || process.env.DSHDR_PENDING_CASE === 'H41')
   assert.ok(cancelBtn, 'H41: cancel is a text button, not a bare x')
   cancelBtn.props.onClick()
   await flush()
-  assert.ok(posts1.some(u => /\/api\/schedule\?action=skip/u.test(u)), 'H41: cancel skips this occurrence only')
+  assert.ok(posts1.some(u => u === '/dsh-desktop-restart/api/schedule?action=skip&occurrence=daily%3AshutdownAt%3A2026-12-14T08%3A00%3A00%2B08%3A00'), 'H41: cancel is bound to this occurrence only')
 
   // ④ 最后 60 秒：同一条变红并逐秒倒数（不另起一条）
   const posts2 = []
@@ -4336,6 +4456,189 @@ if (!process.env.DSHDR_PENDING_CASE || process.env.DSHDR_PENDING_CASE === 'H41')
 
 // H40（2026-12-02）：倒计时以宿主 remainSec 为准（本机时钟偏差也能显示），
 // 有定时时固定 5 秒轮询，切回窗口立即刷新。
+// H44 (2026-12-14): schedule actions bind an occurrence and report actual outcomes.
+{
+  const now = Date.now()
+  const occurrence = 'occurrence:shutdown:' + String(now)
+  const item = { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: new Date(now - 1000).toISOString(),
+    inMs: -1000, remainSec: -1, imminent: true, waitingForIdle: true, occurrence }
+  const statusFor = (next, missed = null) => statusBody('off', {
+    schedule: { restartHours: 0, restartAt: '', shutdownAt: '08:00', force: false, warn: true, on: { hours: false, restartAt: false, shutdownAt: true } },
+    scheduleNext: next, scheduleNextAll: next ? [next] : [], scheduleMissed: missed,
+  })
+  const rowOf = tree => walk(tree, node => String(node.props?.className ?? '').split(/\s+/u).includes('dshdr-pending'))
+  const cancelOf = row => buttons(row).find(button => /Cancel this run|取消本次/u.test(textContent(button)))
+
+  const waiting = makeHarness(async () => reply(200, statusFor(item)))
+  const waitingMount = waiting.render(waiting.panelComponent)
+  await flush()
+  const waitingRow = rowOf(waiting.render(waiting.panelComponent, waitingMount.hook).tree)
+  assert.ok(waitingRow, 'H44: a due schedule waiting for idle remains actionable')
+  assert.match(textContent(waitingRow), /is due, waiting for idle|已到点，正在等空闲/u, 'H44: the title says the run is due and waiting')
+  assert.match(textContent(waitingRow), /You can cancel or postpone while it waits|等待期间可取消本次或推迟/u, 'H44: the note is concise and does not repeat the due state')
+  assert.doesNotMatch(textContent(waitingRow), /waiting for the app to become idle.*waiting for the app to become idle|正在等空闲.*正在等空闲/u, 'H44: the wait explanation is not duplicated')
+  assert.doesNotMatch(textContent(waitingRow), /runs on time if you do nothing|不操作将按时执行/u, 'H44: the note does not imply it will run immediately')
+  assert.ok(buttons(waitingRow).some(button => /Postpone 30 min|推迟 30 分钟/u.test(textContent(button))), 'H44: waiting-for-idle exposes postpone')
+  assert.ok(cancelOf(waitingRow), 'H44: waiting-for-idle exposes cancel')
+  waiting.unmount(waitingMount.hook); waiting.dispose()
+
+  let legacyReads = 0
+  const legacyPosts = []
+  const legacy = makeHarness(async (url, options) => {
+    if (options.method === 'POST') { legacyPosts.push(url); return reply(200, { ok: true }) }
+    legacyReads++
+    const oldItem = { ...item }; delete oldItem.occurrence
+    return reply(200, statusFor(oldItem))
+  })
+  const legacyMount = legacy.render(legacy.panelComponent)
+  await flush()
+  const legacyRow = rowOf(legacy.render(legacy.panelComponent, legacyMount.hook).tree)
+  const legacyReadBefore = legacyReads
+  cancelOf(legacyRow).props.onClick()
+  await flush()
+  const legacyTree = legacy.render(legacy.panelComponent, legacyMount.hook).tree
+  assert.equal(legacyPosts.length, 0, 'H44: a missing occurrence never sends an unbound mutation')
+  assert.ok(legacyReads > legacyReadBefore, 'H44: missing occurrence refreshes status')
+  assert.match(textContent(legacyTree), /out of date|过期/u, 'H44: missing occurrence gives an explicit explanation')
+  legacy.unmount(legacyMount.hook); legacy.dispose()
+
+  let failedRefreshReads = 0
+  const failedRefreshPosts = []
+  const legacyRefreshFailed = makeHarness(async (_url, options) => {
+    if (options.method === 'POST') { failedRefreshPosts.push(options); return reply(200, { ok: true }) }
+    failedRefreshReads++
+    if (failedRefreshReads >= 3) return reply(503, { ok: false })
+    const oldItem = { ...item }; delete oldItem.occurrence
+    return reply(200, statusFor(oldItem))
+  })
+  const failedRefreshMount = legacyRefreshFailed.render(legacyRefreshFailed.panelComponent)
+  await flush()
+  const failedRefreshRow = rowOf(legacyRefreshFailed.render(legacyRefreshFailed.panelComponent, failedRefreshMount.hook).tree)
+  cancelOf(failedRefreshRow).props.onClick()
+  await flush()
+  const failedRefreshTree = legacyRefreshFailed.render(legacyRefreshFailed.panelComponent, failedRefreshMount.hook).tree
+  assert.equal(failedRefreshPosts.length, 0, 'H44: missing occurrence plus failed refresh still sends no mutation')
+  assert.match(textContent(failedRefreshTree), /No action was sent|没有发送操作/u, 'H44: it does not claim an action was accepted')
+  legacyRefreshFailed.unmount(failedRefreshMount.hook); legacyRefreshFailed.dispose()
+
+  for (const scenario of [
+    { name: 'conflict', response: reply(409, { ok: false, error: 'occurrence-expired' }), expected: /changed or expired|已变化或过期/u },
+    { name: 'service-500', response: reply(500, { ok: false, error: 'write-failed' }), expected: /did not save|没有保存/u },
+    { name: 'service-503', response: reply(503, { ok: false, error: 'service-unavailable' }), expected: /did not save|没有保存/u },
+    { name: 'unknown', error: new Error('connection-reset'), expected: /could not be confirmed|无法确认操作结果/u },
+  ]) {
+    let reads = 0
+    let posts = 0
+    const h = makeHarness(async (_url, options) => {
+      if (options.method === 'POST') {
+        posts++
+        if (scenario.error) throw scenario.error
+        return scenario.response
+      }
+      reads++
+      return reply(200, statusFor(item))
+    })
+    const mount = h.render(h.panelComponent)
+    await flush()
+    const beforeTree = h.render(h.panelComponent, mount.hook).tree
+    const button = buttons(rowOf(beforeTree)).find(entry => /Postpone 30 min|推迟 30 分钟/u.test(textContent(entry)))
+    const readsBefore = reads
+    button.props.onClick()
+    await flush()
+    const afterTree = h.render(h.panelComponent, mount.hook).tree
+    assert.ok(reads > readsBefore, `H44: ${scenario.name} refreshes status`)
+    assert.match(textContent(afterTree), scenario.expected, `H44: ${scenario.name} outcome is explained`)
+    const actionButtons = buttons(rowOf(afterTree)).filter(entry => /Postpone|Cancel this run/u.test(textContent(entry)))
+    if (scenario.name === 'unknown') {
+      assert.ok(actionButtons.every(entry => entry.props.disabled === true), 'H44: unknown result prevents repeating the same action')
+      cancelOf(rowOf(afterTree)).props.onClick()
+      assert.equal(posts, 1, 'H44: an unknown result does not submit twice')
+      const refresh = buttons(afterTree).find(entry => entry.props['aria-label'] === 'Refresh status')
+      assert.ok(refresh, 'H44: a manual status refresh is available to resolve the hold')
+      refresh.props.onClick()
+      await flush()
+      const refreshedTree = h.render(h.panelComponent, mount.hook).tree
+      assert.match(textContent(refreshedTree), /Status refreshed|状态已刷新/u, 'H44: explicit refresh explains that the schedule can be reviewed again')
+      assert.ok(buttons(rowOf(refreshedTree)).filter(entry => /Postpone|Cancel this run/u.test(textContent(entry))).every(entry => entry.props.disabled !== true),
+        'H44: a successful manual refresh releases the hold')
+    } else {
+      assert.ok(actionButtons.every(entry => entry.props.disabled !== true), `H44: ${scenario.name} does not leave controls busy`)
+    }
+    h.unmount(mount.hook); h.dispose()
+  }
+
+  let releasePost
+  let postCount = 0
+  const gated = makeHarness(async (_url, options) => {
+    if (options.method === 'POST') { postCount++; return await new Promise(resolve => { releasePost = resolve }) }
+    return reply(200, statusFor(item))
+  })
+  const gatedMount = gated.render(gated.panelComponent)
+  await flush()
+  const gatedRow = rowOf(gated.render(gated.panelComponent, gatedMount.hook).tree)
+  const gatedButton = cancelOf(gatedRow)
+  gatedButton.props.onClick()
+  gatedButton.props.onClick()
+  assert.equal(postCount, 1, 'H44: a second click during the request is ignored')
+  assert.equal(buttons(rowOf(gated.render(gated.panelComponent, gatedMount.hook).tree)).every(button => button.props.disabled === true), true,
+    'H44: both controls are disabled while the action is in flight')
+  releasePost(reply(200, { ok: true }))
+  await flush()
+  gated.unmount(gatedMount.hook); gated.dispose()
+
+  let accepted = false
+  const success = makeHarness(async (_url, options) => {
+    if (options.method === 'POST') { accepted = true; return reply(200, { ok: true }) }
+    return reply(200, statusFor(accepted ? null : item))
+  })
+  const successMount = success.render(success.panelComponent)
+  await flush()
+  const successRow = rowOf(success.render(success.panelComponent, successMount.hook).tree)
+  cancelOf(successRow).props.onClick()
+  await flush()
+  const successTree = success.render(success.panelComponent, successMount.hook).tree
+  assert.equal(rowOf(successTree), null, 'H44: successful skip reflects the latest status')
+  assert.match(textContent(successTree), /shutdown.*planned for|已取消关闭定时.*原计划/u, 'H44: success feedback identifies the canceled kind and its original planned time')
+  assert.ok(success.timerDelays().includes(8000), 'H44: transient success feedback is scheduled to clear after eight seconds')
+  success.unmount(successMount.hook); success.dispose()
+
+  const nextItem = { ...item, at: new Date(now + 86400000).toISOString(), remainSec: 86400, inMs: 86400000, imminent: false,
+    occurrence: 'occurrence:shutdown:next' }
+  for (const language of ['zh-CN', 'en-US']) {
+    let ended = false
+    const alreadyEnded = makeHarness(async (_url, options) => {
+      if (options.method === 'POST') { ended = true; return reply(200, { ok: true, alreadyEnded: true }) }
+      return reply(200, statusFor(ended ? nextItem : item))
+    }, { language })
+    const endedMount = alreadyEnded.render(alreadyEnded.panelComponent)
+    await flush()
+    cancelOf(rowOf(alreadyEnded.render(alreadyEnded.panelComponent, endedMount.hook).tree)).props.onClick()
+    await flush()
+    const endedText = textContent(alreadyEnded.render(alreadyEnded.panelComponent, endedMount.hook).tree)
+    assert.match(endedText, language === 'zh-CN'
+      ? /本次定时已结束。下一条安排不受影响。/u
+      : /scheduled run has already ended.*next scheduled run is unchanged/iu,
+    `H44: alreadyEnded explains the result in ${language} and protects the next schedule`)
+    assert.match(endedText, /Scheduled shutdown|定时关闭/u, `H44: ${language} keeps the next scheduled entry visible`)
+    alreadyEnded.unmount(endedMount.hook); alreadyEnded.dispose()
+  }
+  let refreshCalls = 0
+  const endedRefreshFailed = makeHarness(async (_url, options) => {
+    if (options.method === 'POST') return reply(200, { ok: true, alreadyEnded: true })
+    refreshCalls++
+    return refreshCalls >= 3 ? reply(503, { ok: false }) : reply(200, statusFor(item))
+  }, { language: 'en-US' })
+  const refreshFailedMount = endedRefreshFailed.render(endedRefreshFailed.panelComponent)
+  await flush()
+  cancelOf(rowOf(endedRefreshFailed.render(endedRefreshFailed.panelComponent, refreshFailedMount.hook).tree)).props.onClick()
+  await flush()
+  assert.match(textContent(endedRefreshFailed.render(endedRefreshFailed.panelComponent, refreshFailedMount.hook).tree),
+    /already ended.*next run is unchanged.*could not be refreshed/iu,
+    'H44: an authoritative alreadyEnded response remains clear when the follow-up status read fails')
+  endedRefreshFailed.unmount(refreshFailedMount.hook); endedRefreshFailed.dispose()
+  passed++;console.log(`ok ${passed} - H44 schedule actions bind occurrences, report outcomes, and preserve idle waits`)
+}
+
 if (!process.env.DSHDR_COUNTDOWN_CASE || process.env.DSHDR_COUNTDOWN_CASE === 'H40') {
   const schedule = { restartHours: 0, restartAt: '', shutdownAt: '23:59', force: false, warn: true, badge: true,
     on: { hours: false, restartAt: false, shutdownAt: true } }
@@ -4487,6 +4790,7 @@ if (!process.env.DSHDR_BADGEFLAG_CASE || process.env.DSHDR_BADGEFLAG_CASE === 'H
 if (!process.env.DSHDR_SELFAUDIT_CASE || process.env.DSHDR_SELFAUDIT_CASE === 'H37') {
   const now = Date.now()
   const soonAt = new Date(now + 30 * 1000).toISOString()
+  const occurrence = 'daily:shutdownAt:' + soonAt
   const liveSchedule = { restartHours: 7, restartAt: '', shutdownAt: '23:59', force: false, warn: true,
     on: { hours: true, restartAt: false, shutdownAt: true } }
 
@@ -4496,8 +4800,8 @@ if (!process.env.DSHDR_SELFAUDIT_CASE || process.env.DSHDR_SELFAUDIT_CASE === 'H
     if (options.method === 'POST') { posts.push(url); return reply(200, { ok: true }) }
     return reply(200, statusBody('off', {
       schedule: liveSchedule,
-      scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true },
-      scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true }],
+      scheduleNext: { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true, occurrence },
+      scheduleNextAll: [{ key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: soonAt, inMs: 30 * 1000, imminent: true, occurrence }],
     }))
   }, { timer: true })
   const p1 = h1.render(h1.panelComponent)
@@ -4508,7 +4812,7 @@ if (!process.env.DSHDR_SELFAUDIT_CASE || process.env.DSHDR_SELFAUDIT_CASE === 'H
   // 2026-12-02：取消改成「跳过这一次」—— 走 /schedule?action=skip，绝不动设置里的值。
   buttons(banner).find(b => textContent(b) === 'Cancel this run').props.onClick()
   await flush()
-  assert.ok(posts.some(u => /\/api\/schedule\?action=skip/u.test(u)), 'H37: cancelling skips just this run')
+  assert.ok(posts.some(u => u === '/dsh-desktop-restart/api/schedule?action=skip&occurrence=' + encodeURIComponent(occurrence)), 'H37: cancelling skips just this bound occurrence')
   assert.ok(!posts.some(u => /schedShutdownAt/u.test(u)), 'H37: and never touches the configured schedule')
 
   // ② 老宿主（/status 没有 on）：按「有值即启用」回退，不能全显示成停用

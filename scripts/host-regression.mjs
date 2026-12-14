@@ -30,6 +30,8 @@ const files = new Map([[`${stateDir}\\settings.json`, JSON.stringify({ resume: r
 const directories = new Set([profileDir, `${profileDir}\\node_modules`])
 files.set(`${profileDir}\\package.json`, '{}')
 let failSettingsWrites = false
+let failNextSettingsRead = false
+let failScheduleWrites = false
 let failOpWrites = false
 let fakeSpawnCalls = 0
 let nextFd = 1
@@ -42,8 +44,10 @@ const makeMarker = (restartId = 'restart-once', sessions = ['session-private-id'
 
 async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, entryConfig = {} } = {}) {
   let processQueryCalls = 0
+  let settingsReads = 0
   let spawned = 0
   const timers = []
+  const intervals = []
   const deliveries = []
   const disposers = [()=>{ const lock=files.get(stateDir+"\\restart.lock"); if(lock && [200,901].includes(JSON.parse(lock).pid)) files.delete(stateDir+"\\restart.lock") }]
   const routes = new Map()
@@ -72,6 +76,8 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
     },
     setTimeout(fn, ms) { const timer = { fn, ms, at: clock.now() + ms, cancelled: false, unref() {} }; timers.push(timer); if (fakeHelper && spawned > 0 && ms === 300) queueMicrotask(() => { timer.cancelled = true; fn() }); return timer },
     clearTimeout(timer) { timer.cancelled = true },
+    setInterval(fn, ms) { const timer = { fn, ms, cancelled: false, unref() {} }; intervals.push(timer); return timer },
+    clearInterval(timer) { timer.cancelled = true },
   })
   const makeModule = async (data) => {
     const mod = new vm.SyntheticModule(Object.keys(data), function () {
@@ -89,6 +95,11 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
   const fsFake = {
     readFileSync(file) {
       const key = winPath(file)
+      if (key === profileSettingsPath) settingsReads += 1
+      if (key === profileSettingsPath && failNextSettingsRead) {
+        failNextSettingsRead = false
+        throw Object.assign(new Error('simulated busy settings file'), { code: 'EBUSY' })
+      }
       if (key.endsWith('package.json')) return '{"version":"0.4.5"}'
       if (!files.has(key)) { const error = new Error('ENOENT'); error.code = 'ENOENT'; throw error }
       return files.get(key)
@@ -111,6 +122,9 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
       const raw = typeof fileOrFd === 'number' ? descriptors.get(fileOrFd) : winPath(fileOrFd)
       if (options?.flag === 'wx' && files.has(raw)) { const error = new Error('EEXIST'); error.code = 'EEXIST'; throw error }
       if (failSettingsWrites && /settings(?:-[a-f0-9]+)?\.json\./u.test(String(raw))) throw new Error('simulated disk full')
+      if (raw.includes('schedule-state-') && (failScheduleWrites === true || (failScheduleWrites && failScheduleWrites(JSON.parse(text))))) {
+        throw Object.assign(new Error('simulated disk full'), { code: 'ENOSPC' })
+      }
       if (failOpWrites && String(raw).includes('\\op-')) throw new Error('simulated operation-state disk failure')
       files.set(raw, String(text))
     },
@@ -178,7 +192,8 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
     await routes.get(route).handler(req, res)
     return { status: res.status, body }
   }
-  return { module, timers, deliveries, disposers, routes, commands, request, queryCount: () => processQueryCalls, spawnCount: () => spawned }
+  return { module, timers, intervals, deliveries, disposers, routes, commands, request,
+    queryCount: () => processQueryCalls, spawnCount: () => spawned, settingsReads: () => settingsReads }
 }
 
 /**
@@ -1182,6 +1197,20 @@ assert.equal((await host2.status()).restartRequest.state, 'executing', 'the corr
 await bound
 }
 console.log('PASS F02: choice=now needs the ask and force+now binds the original request id')
+for (const ended of ['cancelled', 'deadline', 'reloaded']) {
+  const host = await requestFixture4a()
+  host.setBusy(true)
+  const { id } = (await host.post('wait=1')).body.restartRequest
+  if (ended === 'deadline') host.jump(30 * 60_000 - 100)
+  const query = 'force=1&now=1&request=' + id + '&expiresAt=' + (host.clockNow() + 10_000)
+  if (ended === 'cancelled') assert.equal((await host.post('cancelWait=1&request=' + id)).body.cancelled, true)
+  const receiver = ended === 'reloaded' ? await requestFixture4a() : host
+  receiver.jump(200)
+  const stale = await receiver.post(query)
+  assert.equal(stale.status, 409, ended + ' confirmation must not start a fresh restart')
+  assert.equal(receiver.spawnCount(), 0)
+}
+console.log('PASS RELIABILITY: late immediate confirmation never creates a fresh request')
 {
 // F03：崩溃残留的 recovery 标记（写入者已死）可安全回收；写入者活着 → 拒绝。
 // 直接走锁协议单元路径（真实 fs 语义在 files 覆盖层上）。
@@ -2407,3 +2436,653 @@ for(const [value,expected] of [[undefined,false],[false,false],[true,true],['tru
   rmSync(dir, { recursive: true, force: true })
   console.log('PASS NOTICE CLEAR: clears read entries only; unread alerts survive; second call is a no-op')
 }
+
+// Drive the registered timer and real HTTP routes against a fresh in-memory profile.
+const scheduleStart = new Date(2026, 0, 15, 8, 59).getTime()
+const dailyClose = { schedShutdownAt: '09:00', schedShutdownAtOn: true }
+async function scheduleFixture(settings, options = {}, at = scheduleStart) {
+  if (settings !== null) {
+    files.clear()
+    files.set(`${profileDir}\\package.json`, '{}')
+    files.set(profileSettingsPath, JSON.stringify(settings))
+  }
+  let now = at
+  let busy = false
+  class ScheduleClock extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])) }
+    static now() { return now }
+  }
+  const host = await boot({ clock: ScheduleClock, restartId: '', fakeHelper: true,
+    agentsList: () => busy ? [{ id: 'task', status: 'running' }] : [], ...options })
+  const post = (name, query) => {
+    const route = '/dsh-desktop-restart/api/' + name
+    return host.request(route, 'POST', route + '?' + query)
+  }
+  const statusPath = '/dsh-desktop-restart/api/status'
+  return {
+    ...host, post,
+    act: (item, action = 'skip') => post('schedule', 'action=' + action + '&occurrence=' + encodeURIComponent(item.occurrence)),
+    status: async () => (await host.request(statusPath, 'GET', statusPath)).body,
+    setBusy: active => { busy = active },
+    setTime: time => { now = time },
+    async tick(time) {
+      now = time
+      const interval = host.intervals.find(t => t.ms === 30_000 && !t.cancelled)
+      // 和真实 setInterval 一样，调用者无需等待扫描等异步任务收尾。
+      if (interval) void interval.fn()
+      await settle4a()
+    },
+  }
+}
+
+for (const ended of ['cancelled', 'expired']) {
+  const h = await scheduleFixture({ schedShutdownAt: '10:00', schedShutdownAtOn: true })
+  h.setBusy(true)
+  const { id } = (await h.post('restart', 'wait=1')).body.restartRequest
+  assert.equal((await h.status()).scheduleNext, null)
+  if (ended === 'cancelled') await h.post('restart', 'cancelWait=1&request=' + id)
+  else h.setTime(scheduleStart + 31 * 60_000)
+  h.setBusy(false)
+  const state = await h.status()
+  assert.equal(state.restartRequest.state, 'terminal')
+  assert.equal(state.scheduleNext?.kind, 'shutdown', ended + ' manual request no longer blocks schedules')
+  assert.equal(state.scheduleNextAll.length, 1)
+  await h.tick(scheduleStart + 61 * 60_000)
+  assert.equal(h.spawnCount(), 1)
+}
+console.log('PASS RELIABILITY: terminal manual requests leave the daily schedule visible and runnable')
+
+for (const reason of ['disabled', 'installing', 'corrupt-lock', 'record-failed', 'launch-failed', 'success']) {
+  const h = await scheduleFixture({ ...dailyClose, schedForce: reason === 'installing' }, {
+    entryConfig: { enabled: reason !== 'disabled' }, spawnError: reason === 'launch-failed' ? 'EACCES' : null,
+  })
+  const lock = stateDir + '\\restart.lock'
+  if (reason === 'installing') files.set(profileDir + '\\.plugin-manager\\run.json', JSON.stringify({ pid: 444, grouped: false }))
+  if (reason === 'corrupt-lock') files.set(lock, '{')
+  failOpWrites = reason === 'record-failed'
+  try { await h.tick(scheduleStart + 61_000) } finally { failOpWrites = false }
+  assert.equal(h.spawnCount(), ['success', 'launch-failed'].includes(reason) ? 1 : 0, reason)
+  assert.equal(files.has(markerPath), false, 'stop-only must not create a new restart receipt')
+  if (reason === 'corrupt-lock') assert.equal(files.get(lock), '{', 'do not remove another instance’s lock')
+  else if (reason === 'success') {
+    const handoff = [...files].find(([name]) => name.includes('handoff-'))
+    assert.equal(JSON.parse(handoff[1]).stopOnly, true)
+    assert.equal(JSON.parse(handoff[1]).authCookie, undefined)
+    assert.equal(JSON.parse(files.get(lock)).pid, 901, 'helper keeps the lock')
+  } else {
+    assert.equal(files.has(lock), false, reason + ' must not strand a lock')
+    if (reason === 'record-failed') assert.equal((await h.post('restart', 'wait=1')).status, 202)
+  }
+}
+console.log('PASS RELIABILITY: scheduled close honors hard protections and releases only its own failed handoff')
+
+{
+  const h = await scheduleFixture({ ...dailyClose, entries: { footer: false }, hideContact: true })
+  const original = files.get(profileSettingsPath)
+  for (const patch of ['warnExpire=12', 'entry-panel=0', 'entriesImport=%7B%22panel%22%3Afalse%7D&hideContactImport=0']) {
+    failNextSettingsRead = true
+    const r = await h.post('prefs', patch)
+    assert.equal(r.status, 500, patch + ' must not overwrite unread settings')
+    assert.equal(files.get(profileSettingsPath), original)
+  }
+  for (const invalid of ['{', '[]', 'null']) {
+    files.set(profileSettingsPath, invalid)
+    assert.equal((await h.post('prefs', 'warnExpire=12')).status, 500)
+    assert.equal(files.get(profileSettingsPath), invalid)
+  }
+  files.delete(profileSettingsPath)
+  assert.equal((await h.post('prefs', 'warnExpire=12')).status, 200, 'a new user can still save')
+}
+console.log('PASS RELIABILITY: a transient settings read failure or corrupt JSON never erases preferences')
+
+{
+  const h = await scheduleFixture({ ...dailyClose, schedShutdownAt: '09:01', schedRestartAt: '09:00' })
+  h.setTime(scheduleStart + 59_900)
+  const item = (await h.status()).scheduleNext
+  assert.ok(item.occurrence, 'the displayed run has a stable identity')
+  assert.equal(item.occurrence, (await h.status()).scheduleNextAll[0].occurrence)
+  assert.equal((await h.post('schedule', 'action=skip')).status, 409)
+  h.setTime(scheduleStart + 60_100)
+  assert.equal((await h.act(item)).status, 200, 'can still cancel the displayed run before handoff')
+  assert.equal((await h.act(item)).status, 409, 'repeated click cannot skip a different run')
+  await h.tick(scheduleStart + 61_000)
+  assert.equal(h.spawnCount(), 0)
+  assert.equal((await h.status()).scheduleNext.kind, 'shutdown')
+  await h.tick(scheduleStart + 121_000)
+  assert.equal(h.spawnCount(), 1)
+  assert.equal((await h.status()).scheduleLastFire.kind, 'shutdown')
+}
+{
+  const h = await scheduleFixture(dailyClose, { authThrows: true })
+  const item = (await h.status()).scheduleNext
+  assert.equal((await h.act(item)).status, 503)
+  assert.equal((await h.status()).scheduleNext.at, item.at)
+}
+console.log('PASS RELIABILITY: schedule actions target one displayed occurrence and require platform admission')
+
+for (const action of ['postpone&minutes=30', 'skip']) {
+  const h = await scheduleFixture(dailyClose)
+  const before = (await h.status()).scheduleNext
+  failScheduleWrites = true
+  let r
+  try { r = await h.act(before, action) } finally { failScheduleWrites = false }
+  assert.equal(r.status, 500, action + ' must report failure to persist')
+  assert.equal(r.body.ok, false)
+  assert.deepEqual((await h.status()).scheduleNext, before, 'no phantom change in memory')
+  assert.equal((await h.act(before, action)).status, 200, 'retry after storage recovered')
+  const after = (await h.status()).scheduleNext
+  assert.notEqual(after.at, before.at)
+  const reopened = await scheduleFixture(null)
+  assert.equal((await reopened.status()).scheduleNext.at, after.at)
+  assert.equal((await reopened.act(before, action)).status, 409, 'pre-reload command is stale')
+}
+console.log('PASS RELIABILITY: failed postpone and skip preserve state, durable retries survive reopen')
+
+for (const hours of [1, 4, 12]) {
+  const h = await scheduleFixture({ schedRestartHours: hours, schedHoursOn: true })
+  const one = (await h.status()).scheduleNext
+  const period = hours * 3_600_000
+  h.setTime(scheduleStart + period / 2)
+  assert.equal((await h.act(one)).status, 200)
+  const expected = scheduleStart + 2 * period
+  assert.equal(Date.parse((await h.status()).scheduleNext.at), expected, 'skip exactly one interval, no fake restart')
+  await h.tick(scheduleStart + period + 1_000)
+  assert.equal(h.spawnCount(), 0, 'skipped interval stays skipped')
+  await h.tick(expected + 1_000)
+  assert.equal(h.spawnCount(), 1)
+}
+{
+  const h = await scheduleFixture({ schedShutdownAt: '08:30' })
+  const tomorrow = (await h.status()).scheduleNext
+  assert.equal((await h.act(tomorrow)).status, 200)
+  assert.equal((await h.status()).scheduleNext.at, new Date(2026, 0, 17, 8, 30).toISOString())
+  await h.tick(Date.parse(tomorrow.at))
+  assert.equal(h.spawnCount(), 0)
+}
+console.log('PASS RELIABILITY: skipping an interval or tomorrow advances the actual schedule by one slot')
+
+for (const change of ['disable', 'toggle', 'retime', 'unrelated']) {
+  const h = await scheduleFixture({ ...dailyClose, schedRestartAt: '13:00' })
+  const item = (await h.status()).scheduleNext
+  assert.equal((await h.act(item, 'postpone&minutes=30')).status, 200)
+  const later = (await h.status()).scheduleNext
+  assert.equal(later.source, 'postponed')
+  if (change === 'disable' || change === 'toggle') {
+    await h.post('prefs', 'schedShutdownAtOn=0')
+    const state = await h.status()
+    assert.equal(state.schedule.shutdownAt, '09:00')
+    assert.equal(state.schedulePostponed, null)
+    assert.equal(state.scheduleNext.kind, 'restart')
+    if (change === 'toggle') await h.post('prefs', 'schedShutdownAtOn=1')
+  } else await h.post('prefs', change === 'retime' ? 'schedShutdownAt=11%3A00' : 'schedRestartAt=14%3A00')
+  const reopened = await scheduleFixture(null)
+  await reopened.tick(scheduleStart + 31 * 60_000)
+  assert.equal(reopened.spawnCount(), change === 'unrelated' ? 1 : 0, change + ' across reopen')
+}
+{
+  const h = await scheduleFixture({ schedRestartHours: 12 })
+  await h.act((await h.status()).scheduleNext)
+  await h.post('prefs', 'schedRestartHours=2')
+  assert.equal(Date.parse((await h.status()).scheduleNext.at), scheduleStart + 2 * 3_600_000)
+}
+console.log('PASS RELIABILITY: changing one rule invalidates only its own postponed or skipped interval')
+
+for (const end of ['idle', 'still-busy', 'slept', 'cancel', 'postpone', 'disable']) {
+  const h = await scheduleFixture(dailyClose)
+  h.setBusy(true)
+  await h.tick(scheduleStart + 61_000)
+  const due = await h.status()
+  assert.equal(due.scheduleLastFire, null, 'merely waiting did not execute a close')
+  assert.equal(due.scheduleNext.waitingForIdle, true)
+  assert.equal(due.scheduleNext.at, new Date(scheduleStart + 60_000).toISOString())
+  await h.tick(scheduleStart + 91_000)
+  assert.equal(h.spawnCount(), 0)
+  if (end === 'cancel' || end === 'postpone') {
+    if (end === 'postpone') h.setTime(scheduleStart + 5 * 60_000)
+    const r = await h.act(due.scheduleNext, end === 'cancel' ? 'skip' : 'postpone&minutes=30')
+    assert.equal(r.status, 200)
+    if (end === 'postpone') assert.equal(Date.parse((await h.status()).scheduleNext.at), scheduleStart + 35 * 60_000)
+  }
+  if (end === 'disable') await h.post('prefs', 'schedShutdownAtOn=0')
+  h.setBusy(end === 'still-busy')
+  const timeout = ['slept', 'still-busy'].includes(end)
+  const when = scheduleStart + (timeout ? 32 * 60_000 : 6 * 60_000)
+  await h.tick(when)
+  await h.tick(when + 30_000)
+  const after = await h.status()
+  assert.equal(h.spawnCount(), end === 'idle' ? 1 : 0, end + ' after waiting for idle')
+  if (end === 'idle') assert.equal(Date.parse(after.scheduleLastFire.actualAt), when)
+  else assert.equal(after.scheduleLastFire, null)
+  if (timeout) assert.equal(after.scheduleMissed.reason, 'idle-timeout')
+  if (end === 'disable') assert.equal(after.scheduleNext, null)
+}
+console.log('PASS RELIABILITY: scheduled close waits, remains cancellable and expires after 30 minutes even across sleep')
+
+for (const mode of ['sleep', 'reopen', 'early-reopen']) {
+  const h = await scheduleFixture(dailyClose)
+  await h.act((await h.status()).scheduleNext, 'postpone&minutes=30')
+  const due = scheduleStart + 31 * 60_000
+  const current = mode === 'sleep' ? h : await scheduleFixture(null, {}, due + (mode === 'reopen' ? 1_000 : -1_000))
+  await current.tick(due + (mode === 'sleep' ? 121_000 : 2_000))
+  assert.equal(current.spawnCount(), mode === 'early-reopen' ? 1 : 0, mode + ' must honor the scheduled window')
+  const now = await current.status()
+  assert.equal(now.schedulePostponed, null)
+  if (mode !== 'early-reopen') {
+    assert.equal(now.scheduleMissed.reason, mode === 'reopen' ? 'app-not-running' : 'window-passed')
+    assert.equal(now.scheduleMissed.at, new Date(due).toISOString())
+  }
+}
+console.log('PASS RELIABILITY: a postponed close survives reopening before its due time and never fires after a missed window')
+
+for (const end of ['wait-then-run', 'cancel', 'disable', 'retime', 'failed', 'installing', 'timeout']) {
+  const h = await scheduleFixture({ schedRestartAt: '09:00' }, { spawnError: end === 'failed' ? 'EACCES' : null })
+  if (end === 'installing') files.set(profileDir + '\\.plugin-manager\\run.json', JSON.stringify({ pid: 444, grouped: false }))
+  h.setBusy(!['failed', 'installing'].includes(end))
+  await h.tick(scheduleStart + 61_000)
+  const pending = await h.status()
+  assert.equal(pending.scheduleLastFire, null, 'no handoff yet for ' + end)
+  if (end === 'failed' || end === 'installing') {
+    assert.equal(pending.scheduleMissed.reason, end === 'failed' ? 'failed' : 'blocked')
+    assert.equal(h.spawnCount(), end === 'failed' ? 1 : 0)
+    continue
+  }
+  assert.equal(pending.restartRequest.state, 'waiting')
+  if (end === 'cancel') await h.post('restart', 'cancelWait=1&request=' + pending.restartRequest.id)
+  if (end === 'disable') await h.post('prefs', 'schedRestartAtOn=0')
+  if (end === 'retime') await h.post('prefs', 'schedRestartAt=15%3A00')
+  h.setBusy(false)
+  const when = scheduleStart + (end === 'timeout' ? 32 * 60_000 : 66_000)
+  h.setTime(when)
+  const probe = h.timers.find(t => !t.cancelled && t.ms === 5_000)
+  if (probe) probe.fn()
+  await settle4a()
+  const state = await h.status()
+  assert.equal(h.spawnCount(), end === 'wait-then-run' ? 1 : 0, end)
+  if (end === 'wait-then-run') assert.equal(Date.parse(state.scheduleLastFire.actualAt), when)
+  else {
+    assert.equal(state.scheduleLastFire, null)
+    assert.equal(state.restartRequest.state, 'terminal')
+  }
+  if (end === 'timeout') assert.equal(state.scheduleMissed.reason, 'idle-timeout')
+}
+console.log('PASS RELIABILITY: scheduled restarts stay bound to their rule through waiting and only report successful handoffs')
+
+{
+  const badFile = stateDir + '\\schedule-state-' + profileId + '.json'
+  await scheduleFixture(dailyClose)
+  files.set(badFile, '{broken')
+  const h = await scheduleFixture(null)
+  const initial = await h.status()
+  assert.equal(initial.scheduleUnavailable, true, 'reject automation without reliable cancellation history')
+  assert.equal(initial.scheduleNext, null)
+  await h.tick(scheduleStart + 61_000)
+  assert.equal(h.spawnCount(), 0)
+  assert.equal(files.get(badFile), '{broken')
+  assert.equal((await h.post('restart', 'wait=1')).status, 202, 'manual restart remains available')
+}
+{
+  const h = await scheduleFixture(dailyClose)
+  failScheduleWrites = true
+  try { await h.tick(scheduleStart + 61_000) } finally { failScheduleWrites = false }
+  assert.equal(h.spawnCount(), 0)
+  assert.equal((await h.status()).scheduleLastFire, null)
+}
+console.log('PASS RELIABILITY: failed state loading or reservation prevents automatic handoff and preserves manual restart')
+
+{
+  let scans = 0
+  const h = await scheduleFixture({ ...dailyClose, sweep: true }, { sweepImpl: async () => { scans += 1 } })
+  const start = h.timers.find(t => t.ms === 10_000)
+  for (const dispose of h.disposers) dispose()
+  assert.equal(start.cancelled, true, 'startup scan cancelled during unload')
+  assert.equal(h.intervals.some(t => !t.cancelled), false)
+  h.setTime(scheduleStart + 61_000)
+  start.fn()
+  await h.intervals[0].fn()
+  await settle4a()
+  assert.equal(scans, 0, 'even a queued callback is inert')
+  assert.equal(h.spawnCount(), 0)
+}
+console.log('PASS RELIABILITY: unloading clears automation and prevents stale startup scans')
+
+{
+  await scheduleFixture({ schedRestartAt: '09:00', schedRestartAtOn: true, schedRestartHours: 8, schedHoursOn: true })
+  const savedState = stateDir + '\\schedule-state-' + profileId + '.json'
+  const hits = [scheduleStart - 300_000, scheduleStart - 60_000]
+  files.set(savedState, JSON.stringify({ schema: 1, hits }))
+  const h = await scheduleFixture(null)
+  failSettingsWrites = true
+  try { await h.tick(scheduleStart + 30_000) } finally { failSettingsWrites = false }
+  assert.deepEqual(JSON.parse(files.get(savedState)).hits, hits, 'never clear the breaker until disable is durable')
+  await h.tick(scheduleStart + 61_000)
+  const status = await h.status()
+  assert.equal(h.spawnCount(), 0)
+  assert.equal(status.schedule.on.restartAt, false)
+  assert.equal(status.schedule.on.hours, false)
+  assert.equal(status.schedule.restartAt, '09:00')
+  assert.equal(status.schedule.restartHours, 8)
+}
+console.log('PASS RELIABILITY: restart breaker remains effective across failed settings writes')
+
+for (const operation of ['restart','shutdown']) {
+  let finish
+  let shouldStop
+  const h = await scheduleFixture(operation === 'shutdown' ? dailyClose : { schedRestartAt: '09:00' }, {
+    sweepImpl: options => new Promise(resolve => {
+      shouldStop = options.shouldStop
+      finish = () => resolve({ scanned: 0, candidates: [], skipped: [], failed: [], removed: [], partial: true })
+    }),
+  })
+  const request = h.post('prefs', 'run=1')
+  const item = (await h.status()).scheduleNext
+  await h.tick(scheduleStart + 61_000)
+  assert.equal(shouldStop(), true, 'an automatic action stops a running scan')
+  assert.equal(h.spawnCount(), 0, 'wait for the scan to finish')
+  assert.equal((await h.act(item)).status, 200, 'still cancellable before the scan has finished')
+  finish()
+  await request
+  await settle4a()
+  assert.equal(h.spawnCount(), 0)
+  assert.equal((await h.status()).scheduleLastFire, null)
+}
+console.log('PASS RELIABILITY: automatic close and restart can be cancelled while a sweep is draining')
+
+const scheduleFile = stateDir + '\\schedule-state-' + profileId + '.json'
+const readSchedule = () => JSON.parse(files.get(scheduleFile))
+{
+  const h = await scheduleFixture({ schedRestartHours: 12, schedHoursOn: true })
+  const now = scheduleStart + 3 * 86_400_000
+  h.setTime(now)
+  const { schedule, scheduleNext } = await h.status()
+  assert.ok(Date.parse(scheduleNext.at) < now - 12 * 3_600_000)
+  assert.equal((await h.act(scheduleNext)).status, 200)
+  const { intervalAfter, lastAutoRestartMs } = readSchedule()
+  assert.equal(intervalAfter.at, now + 12 * 3_600_000, 'F2: a missed interval restarts the full clock on skip')
+  assert.equal(lastAutoRestartMs, 0, 'skipping never claims a successful restart')
+  const ctx = { nowMs: now + 30_000, startedAtMs: scheduleStart, lastAutoRestartMs, intervalAfterMs: intervalAfter.at, fired: new Set() }
+  assert.equal(h.module.namespace.__test.scheduleDecision(schedule, ctx).action, null)
+  await h.tick(ctx.nowMs)
+  assert.equal(h.spawnCount(), 0)
+  assert.equal(Date.parse((await h.status()).scheduleNext.at), intervalAfter.at)
+}
+console.log('PASS RELIABILITY: F2 skip after three days defers the 12-hour interval beyond the next tick')
+
+for (const kind of ['shutdown', 'restart']) {
+  for (const end of ['resume', 'expired', 'timeout', 'cancel', 'rule-changed']) {
+    const first = await scheduleFixture(kind === 'shutdown' ? dailyClose : { schedRestartAt: '09:00' })
+    first.setBusy(true)
+    const since = scheduleStart + 61_000
+    await first.tick(since)
+    const wait = readSchedule().pendingWait
+    assert.equal(wait?.kind, kind, 'F1: persist the active wait with the daily claim')
+    assert.equal(wait.sinceMs, since)
+    assert.equal(wait.at, scheduleStart + 60_000)
+    assert.ok(wait.rule)
+    for (const dispose of first.disposers) dispose()
+    if (end === 'rule-changed') files.set(profileSettingsPath, JSON.stringify({ schedRestartAt: '16:00' }))
+    const reopenedAt = since + (end === 'expired' ? 40 : 5) * 60_000
+    const h = await scheduleFixture(null, {}, reopenedAt)
+    const s = await h.status()
+    assert.equal(h.spawnCount(), 0, 'F1: boot never executes a pending action')
+    if (end === 'expired' || end === 'rule-changed') {
+      assert.equal(readSchedule().pendingWait, null)
+      assert.equal(readSchedule().missed[0].reason, 'host-restarted')
+      assert.equal(s.scheduleMissed.reason, 'host-restarted')
+      assert.notEqual(s.scheduleNext?.waitingForIdle, true)
+      continue
+    }
+    assert.equal(s.scheduleNext.waitingForIdle, true)
+    assert.equal(s.scheduleNext.kind, kind)
+    assert.equal(readSchedule().pendingWait.sinceMs, since, 'reload does not buy another 30 minutes')
+    if (kind === 'restart') assert.equal(Date.parse(s.restartRequest.deadlineAt), since + 30 * 60_000)
+    if (end === 'cancel') {
+      const cancel = kind === 'shutdown' ? await h.act(s.scheduleNext)
+        : await h.post('restart', 'cancelWait=1&request=' + s.restartRequest.id)
+      assert.equal(cancel.status, 200)
+    }
+    const when = end === 'timeout' ? since + 30 * 60_000 : reopenedAt + 30_000
+    h.setTime(when)
+    if (kind === 'restart') h.timers.find(t => !t.cancelled && t.ms === 5_000)?.fn()
+    await h.tick(when)
+    assert.equal(h.spawnCount(), end === 'resume' ? 1 : 0, kind + ' after reopen: ' + end)
+    assert.equal(readSchedule().pendingWait, null)
+    if (end === 'timeout') assert.equal((await h.status()).scheduleMissed.reason, 'idle-timeout')
+    const again = await scheduleFixture(null, {}, when + 1000)
+    assert.notEqual((await again.status()).scheduleNext?.waitingForIdle, true, 'no duplicate wait on the next boot')
+  }
+}
+console.log('PASS RELIABILITY: F1 restores both waits within their original deadline, never runs on boot or after expiry')
+
+{
+  const h = await scheduleFixture({ schedRestartAt: '09:00', countdown: 10 })
+  await h.tick(scheduleStart + 61_000)
+  h.setBusy(true)
+  h.setTime(scheduleStart + 62_000)
+  h.timers.find(t => !t.cancelled && t.ms === 1_000).fn()
+  await settle4a()
+  const paused = (await h.status()).restartRequest
+  assert.equal(paused.state, 'paused')
+  for (const dispose of h.disposers) dispose()
+  const reopened = await scheduleFixture(null, {}, scheduleStart + 90_000)
+  const restored = (await reopened.status()).restartRequest
+  assert.equal(restored.state, 'paused', 'F1: a pending decision is not consent to restart on reload')
+  assert.notEqual(restored.ask, paused.ask)
+  assert.equal(restored.deadlineAt, paused.deadlineAt)
+  assert.equal(reopened.spawnCount(), 0)
+  failScheduleWrites = true
+  try {
+    assert.equal((await reopened.post('restart', 'cancelWait=1&request=' + restored.id)).status, 500)
+    assert.equal((await reopened.status()).restartRequest.state, 'paused')
+  } finally { failScheduleWrites = false }
+  assert.equal((await reopened.post('restart', 'cancelWait=1&request=' + restored.id)).status, 200)
+  assert.equal(readSchedule().pendingWait, null)
+}
+console.log('PASS RELIABILITY: F1 preserve a paused decision across reload and only confirm a durable cancellation')
+
+for (const change of ['busy', 'unknown', 'forced']) {
+  let probes = 0
+  let idle = false
+  const h = await scheduleFixture({ ...dailyClose, schedForce: change === 'forced' }, {
+    agentsList: () => {
+      probes += 1
+      if (idle || (probes === 1 && change !== 'forced')) return []
+      return change === 'unknown' ? null : [{ id: 'late-message', status: 'running' }]
+    },
+  })
+  h.setTime(scheduleStart + 61_000)
+  const result = await h.intervals.find(t => t.ms === 30_000).fn()
+  await settle4a()
+  const forced = change === 'forced'
+  assert.equal(h.spawnCount(), forced ? 1 : 0, 'F4: second check catches ' + change + ' before shutdown')
+  assert.equal(result.status, 202)
+  if (forced) {
+    assert.notEqual(result.body.waiting, true)
+  } else {
+    assert.equal(result.body.waiting, true)
+    assert.equal((await h.status()).scheduleNext.waitingForIdle, true)
+    assert.equal(readSchedule().pendingWait.sinceMs, scheduleStart + 61_000)
+    assert.equal(readSchedule().lastFire, null)
+    assert.deepEqual(readSchedule().missed, [])
+    idle = true
+    await h.tick(scheduleStart + 91_000)
+    assert.equal(h.spawnCount(), 1)
+  }
+  assert.equal(readSchedule().pendingWait, null)
+  assert.equal(readSchedule().lastFire.kind, 'shutdown')
+}
+console.log('PASS RELIABILITY: F4 recheck idle at shutdown handoff; busy or unknown waits, explicit force still closes')
+
+{
+  const h = await scheduleFixture({ countdown: 9, warnExpire: 22, sweep: true, sweepDelete: true, hideContact: true,
+    authCookieBackup: true, entries: { footer: false }, schedRestartHours: 12 })
+  const before = h.settingsReads()
+  const status = await h.status()
+  assert.equal(h.settingsReads() - before, 1, 'F3: settings reads per complete status')
+  assert.deepEqual([status.countdownSeconds, status.warnExpireSeconds, status.sweep.enabled, status.sweepDelete,
+    status.hideContact, status.hideContactStored, status.authCookie.backup, status.entries.footer, status.schedule.restartHours],
+  [9, 22, true, true, true, true, true, false, 12])
+  files.set(profileSettingsPath, JSON.stringify({ countdown: 12 }))
+  const again = await h.status()
+  assert.equal(h.settingsReads() - before, 2)
+  assert.equal(again.countdownSeconds, 12)
+  assert.equal(again.hideContactStored, false)
+  const path = '/dsh-desktop-restart/api/status'
+  await h.request(path, 'GET', path + '?recoveryOnly=1')
+  assert.equal(h.settingsReads() - before, 2, 'recovery-only stays lightweight')
+}
+console.log('PASS RELIABILITY: F3 one fresh settings read per full status and none for recovery-only')
+
+{
+  const h = await scheduleFixture({ schedRestartHours: 6, schedHoursOn: false })
+  assert.equal(h.intervals.length, 0, 'F5: no timer when all schedules are off')
+  const reads = h.settingsReads()
+  await h.tick(scheduleStart + 30_000)
+  assert.equal(h.settingsReads(), reads)
+  assert.equal((await h.post('prefs', 'schedHoursOn=1')).status, 200)
+  assert.equal(h.intervals.length, 1)
+  await h.post('prefs', 'schedShutdownAt=11%3A30&schedShutdownAtOn=1')
+  await h.post('prefs', 'schedHoursOn=0')
+  assert.equal(h.intervals.length, 1, 'rule changes do not duplicate the clock')
+  assert.equal(h.intervals[0].cancelled, false)
+  await h.post('prefs', 'schedShutdownAtOn=0')
+  assert.equal(h.intervals[0].cancelled, true, 'last active rule removed')
+  await h.post('prefs', 'schedRestartAt=12%3A00&schedRestartAtOn=1')
+  assert.equal(h.intervals.length, 2)
+  assert.equal(h.intervals[1].cancelled, false)
+  for (const dispose of h.disposers) dispose()
+  assert.equal(h.intervals[1].cancelled, true)
+}
+console.log('PASS RELIABILITY: F5 no clock or periodic reads until enabled, one active timer, cleanup on disable and unload')
+
+{
+  // 用测试夹具在排程与请求之间复制对象，模拟相同的计划经序列化后再交接。
+  const copied = code.replace('async function scheduleOnce(options = {}) {',
+    '$&\n    if (options.scheduled) options.scheduled = { ...options.scheduled }')
+  assert.notEqual(copied, code, 'fixture copied the scheduled argument')
+  const h = await scheduleFixture({ schedRestartAt: '09:00' }, { hostCode: copied, spawnError: 'EACCES' })
+  await h.tick(scheduleStart + 61_000)
+  assert.equal(h.spawnCount(), 1)
+  assert.equal((await h.status()).restartRequest.state, 'terminal')
+  assert.deepEqual(readSchedule().missed.map(m => m.reason), ['failed'], 'F6: a copied occurrence must record only one outcome')
+}
+console.log('PASS RELIABILITY: F6 accepted scheduled restart records one failure even if the request copied the item')
+
+for (const other of [false, true]) {
+  const h = await scheduleFixture({ ...dailyClose, schedRestartAt: '11:00', schedRestartAtOn: other })
+  const item = (await h.status()).scheduleNext
+  await h.post('prefs', 'schedShutdownAtOn=0')
+  const stateBefore = files.get(scheduleFile)
+  const replay = await h.act(item)
+  assert.equal(replay.status, other ? 409 : 200, 'A1: distinguish a finished run from a different one')
+  if (!other) {
+    assert.deepEqual(replay.body, { ok: true, alreadyEnded: true })
+    assert.equal((await h.status()).scheduleNext, null)
+    assert.deepEqual((await h.act(item)).body, replay.body)
+    assert.equal((await h.act(item, 'postpone&minutes=30')).status, 409)
+    assert.equal((await h.post('schedule', 'action=skip')).status, 409)
+    assert.equal((await h.act({ occurrence: item.occurrence + '-unknown' })).status, 409)
+    await h.post('prefs', 'schedShutdownAtOn=1')
+    assert.equal((await h.act(item)).status, 409, 'a re-enabled rule is a new plan')
+  } else assert.equal((await h.status()).scheduleNext.kind, 'restart')
+  assert.equal(files.get(scheduleFile), stateBefore, 'a replay never writes a new skip or a postponement')
+  assert.equal(h.spawnCount(), 0)
+}
+console.log('PASS RELIABILITY: A1 only a previously offered skip with no other plan returns alreadyEnded')
+
+for (const how of ['edit', 'disabled-at-boot', 'already-changed']) {
+  await scheduleFixture({ ...dailyClose, schedShutdownAtOn: how !== 'disabled-at-boot' })
+  const untilMs = scheduleStart + 31 * 60_000
+  const postpone = { key: 'shutdownAt', kind: 'shutdown', untilMs }
+  if (how === 'already-changed') postpone.rule = 'shutdownAt/08:30/old'
+  files.set(scheduleFile, JSON.stringify({ schema: 1, postpone, fired: [] }))
+  const h = await scheduleFixture(null)
+  if (how === 'edit') {
+    assert.equal((await h.status()).scheduleNext.source, 'postponed', 'legacy postponement remains valid before changes')
+    await h.post('prefs', 'schedRestartAt=11%3A00')
+    assert.deepEqual(readSchedule().postpone, postpone, 'unrelated rule changes do not invalidate it')
+    await h.post('prefs', 'schedShutdownAt=10%3A00')
+  }
+  assert.equal(readSchedule().postpone, null, 'A2: remove stale postpone on ' + how)
+  const state = await h.status()
+  assert.equal(state.schedulePostponed, null)
+  assert.equal(state.scheduleMissed.reason, 'rule-changed')
+  assert.equal(Date.parse(state.scheduleMissed.at), untilMs)
+  assert.equal(state.scheduleMissed.kind, 'shutdown')
+  await h.tick(scheduleStart + 31 * 60_000)
+  assert.equal(h.spawnCount(), 0)
+  assert.equal(readSchedule().missed.filter(m => m.reason === 'rule-changed').length, 1)
+}
+console.log('PASS RELIABILITY: A2 legacy and revised postponements are retired once when their own rule changes')
+
+{
+  const h = await scheduleFixture(dailyClose)
+  const item = (await h.status()).scheduleNext
+  failNextSettingsRead = true
+  assert.equal((await h.act(item)).status, 503, 'busy settings cannot prove the displayed run ended')
+  await h.act(item, 'postpone&minutes=30')
+  const before = files.get(scheduleFile)
+  failNextSettingsRead = true
+  const reopened = await scheduleFixture(null)
+  assert.equal((await reopened.status()).scheduleUnavailable, true, 'do not discard a postponement on a failed settings read')
+  assert.equal(files.get(scheduleFile), before)
+  assert.equal(reopened.spawnCount(), 0)
+}
+console.log('PASS RELIABILITY: A2 unreadable settings never count as a disabled rule or an ended action')
+
+for (const persistent of [true, false]) {
+  await scheduleFixture({ schedRestartAt: '09:00' })
+  const earlier = scheduleStart - 12 * 60_000
+  files.set(scheduleFile, JSON.stringify({ lastAutoRestartMs: earlier, hits: [earlier] }))
+  const h = await scheduleFixture(null, { spawnError: 'EACCES' })
+  let charged = false
+  let failures = 0
+  failScheduleWrites = next => {
+    if (next.hits.length === 2) charged = true
+    if (!charged || next.hits.length !== 1 || (!persistent && failures)) return false
+    failures += 1
+    return true
+  }
+  try {
+    await h.tick(scheduleStart + 61_000)
+    assert.equal(h.spawnCount(), 1)
+    assert.ok(failures > 0, 'rollback write was actually rejected')
+    const status = await h.status()
+    assert.equal(status.scheduleMissed.reason, 'rollback-failed', 'A5: a failed rollback must be visible')
+    assert.equal(status.scheduleRollbackFailed, persistent)
+    assert.equal(status.scheduleLastFire, null)
+    if (persistent) {
+      await h.tick(scheduleStart + 91_000)
+      assert.equal((await h.status()).scheduleRollbackFailed, true)
+      assert.equal((await h.status()).schedule.on.restartAt, true, 'failed attempts do not trigger the breaker')
+    } else assert.equal(readSchedule().missed[0].reason, 'rollback-failed')
+  } finally { failScheduleWrites = false }
+  await h.tick(scheduleStart + 121_000)
+  assert.equal((await h.status()).scheduleRollbackFailed, false)
+  assert.equal((await h.status()).schedule.on.restartAt, true)
+  assert.equal(readSchedule().lastAutoRestartMs, earlier)
+  assert.deepEqual(readSchedule().hits, [earlier])
+  assert.deepEqual(readSchedule().missed.map(m => m.reason), ['rollback-failed'])
+  assert.equal(h.spawnCount(), 1, 'retry only the storage, never the failed restart')
+}
+console.log('PASS RELIABILITY: A5 rollback failure stays visible until saved, never trips breaker or relaunches')
+
+{
+  const h = await scheduleFixture({ schedRestartAt: '09:00' })
+  h.setBusy(true)
+  await h.tick(scheduleStart + 61_000)
+  h.setBusy(false)
+  failScheduleWrites = next => next.hits.length > 0
+  try {
+    h.setTime(scheduleStart + 66_000)
+    h.timers.find(t => !t.cancelled && t.ms === 5_000).fn()
+    await settle4a()
+  } finally { failScheduleWrites = false }
+  assert.equal(h.spawnCount(), 0)
+  assert.equal((await h.status()).restartRequest.state, 'terminal')
+  assert.equal(readSchedule().pendingWait, null, 'F1/F6: a failed reservation cannot revive an accepted wait')
+  assert.deepEqual(readSchedule().missed.map(m => m.reason), ['failed'])
+  const reopened = await scheduleFixture(null, {}, scheduleStart + 70_000)
+  assert.equal((await reopened.status()).restartRequest.state, 'idle')
+  assert.equal(reopened.timers.some(t => t.ms === 5_000 && !t.cancelled), false)
+}
+console.log('PASS RELIABILITY: F1/F6 refused anchor write ends the waiting request once and cannot re-arm on reload')

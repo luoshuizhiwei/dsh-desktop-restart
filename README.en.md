@@ -215,7 +215,7 @@ time is kept, so you never have to type it in again.
   reopen by itself — you open the app next day, and it closes itself again.
 - **Allow forcing through running work** (off by default): the waiting above is what
   happens when the time comes while work is running. Turn this on and it fires on time
-  regardless, interrupting whatever is being generated — for restarts and shutdowns alike.
+  even if that interrupts a reply. An active plugin installation or update still blocks both actions.
 - **Warn before it runs** (on by default): in the last 60 seconds the panel shows a
   live countdown ("shutdown in 42s"), and the title-bar button and sidebar entry change
   colour. Turn it off and it goes completely quiet — with no countdown either.
@@ -228,16 +228,22 @@ time is kept, so you never have to type it in again.
 | What you mean | What to press | What happens |
 | --- | --- | --- |
 | I need a little longer | **Postpone 30 min** | Moves this one run; the schedule is untouched |
-| Not today | **Cancel this run** | Skips this run only; tomorrow is normal |
+| Skip this one | **Cancel this run** | Skips one daily run. For an interval restart, the next full interval starts at the scheduled time or the time of cancellation, whichever is later |
 | Never again | the switch in settings | Turns it off for good; the time is kept |
 
 The panel row ("Scheduled shutdown · tomorrow 08:00 / It runs on time if you do nothing")
 is always there, so you do not have to catch it in the last minute; the two buttons sit
 next to it. **Doing nothing means it runs on time** — ignoring it never skips it.
 
-Three guards stop a restart loop: nothing fires within 10 minutes of boot, two
-automatic restarts are at least 4 hours apart, and two within one hour switch the
-schedule off with a diagnostic explaining why.
+Postponing a run defers other automatic actions. Changing or disabling that rule
+ends the postponement. Cancellation applies only to the run shown in the panel.
+After a host reload, a pending wait keeps its original 30-minute deadline.
+Expired runs and runs whose rule changed are skipped.
+
+Interval restarts require 10 minutes of uptime and at least 4 hours since the last
+automatic restart. **Daily runs are not subject to the minimum interval.** Two
+automatic restarts within one hour turn off both restart rules. Scheduled shutdown
+remains available.
 
 ### Restart history
 
@@ -703,8 +709,8 @@ How it works, and what we measured (2026-12-14, real hardware):
 - Measured timeline: restart 17:32:04.9 → host ready 17:32:22.3 → **resume began 17:32:27.4** → page ack
   17:32:37.7. Its storage gained a `runs` entry with status `resumed`, and this session really was resumed.
 - `settleMs` defaults to 60 s: if the Host exits again within 60 s of starting, it switches to
-  `unsettledPolicy` (default `ask`, a card asks you first). This plugin never fires a scheduled restart
-  within 10 minutes of startup, so it does not hit that window.
+  `unsettledPolicy` (default `ask`, a card asks you first). The 10-minute startup guard applies to interval
+  restarts. A daily run or a resumed wait can fall within those first 60 seconds.
 
 Two things to know once it is on:
 
