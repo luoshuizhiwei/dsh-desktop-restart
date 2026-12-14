@@ -17,7 +17,7 @@ function makeProcess(pid, parentPid, path, createdAt, commandLine = 'app.exe') {
   return { pid, parentPid, path, createdAt: new Date(createdAt).toISOString(), commandLine }
 }
 
-function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, hostOnlyReady = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null, stopOnly = false, redactHandoff = false }) {
+function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, hostOnlyReady = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null, stopOnly = false, redactHandoff = false, onOpRead = null }) {
   let clock = Date.now()
   const main = makeProcess(100, 1, targetExe, clock - 20_000, '"C:\\DSH\\app.exe" --user-data-dir=C:\\profile-A')
   const host = makeProcess(101, 100, targetExe, clock - 15_000, '"C:\\DSH\\app.exe" --expose-internals')
@@ -233,6 +233,7 @@ const taskkillCalls = []
     if (specifier === 'node:child_process') return childProcess
     if (specifier === 'node:fs') return {
       readFileSync(file) {
+        if (onOpRead && String(file) === opPath) onOpRead({ operationFiles, opPath })
         if (String(file)===opPath && opReadError === 'EACCES') { const e=new Error('locked fixture');e.code='EACCES';throw e }
         if (!operationFiles.has(String(file))) { const error = new Error('ENOENT'); error.code = 'ENOENT'; throw error }
         return operationFiles.get(String(file))
@@ -1004,3 +1005,80 @@ assert.equal(launchWriteFails.launchEnvs.length,1)
 assert.equal(launchWriteFails.operation.result,'ok')
 assert.ok(launchWriteFails.notes.some(n=>n.includes('port-wait phase could not be persisted; restart continues')))
 console.log('PASS LAUNCH BOOKKEEPING: failing op-record writes after the kill no longer strand the user with a closed app')
+
+// S2：helper writeOp 写前双读并发合并 + 终态护栏
+{
+  let injectedReady = false
+  let opReadCount = 0
+  let expectedHostAt = ''
+  let expectedClientAt = ''
+  const interleaved = await runHelperScenario({
+    foreignListener: false, startNewHost: true, acknowledgeRecovery: false, windowHandle: 4177,
+    onOpRead({ operationFiles, opPath }) {
+      opReadCount += 1
+      const cur = JSON.parse(operationFiles.get(opPath))
+      // 在一次 writeOp 的首次读取与二次校验之间，模拟宿主刚写入 hostReadyAt + clientReadyAt
+      if (!injectedReady && cur.phase === 'launch' && opReadCount % 2 === 0) {
+        injectedReady = true
+        const baseMs = Date.parse(cur.startedAt) + 60_000
+        expectedHostAt = new Date(baseMs).toISOString()
+        expectedClientAt = new Date(baseMs + 2000).toISOString()
+        operationFiles.set(opPath, JSON.stringify({
+          ...cur,
+          profileId: 'engine-fixture',
+          hostReadyAt: expectedHostAt,
+          readyHostPid: 301,
+          clientReadyAt: expectedClientAt,
+          clientReadyQueryMs: 4321,
+        }))
+      }
+    },
+  })
+  assert.equal(injectedReady, true, 'S2: concurrent host receipt was injected mid-write')
+  assert.equal(interleaved.operation.result, 'ok')
+  assert.equal(interleaved.operation.hostReadyAt, expectedHostAt, 'S2: helper writeOp preserves hostReadyAt')
+  assert.equal(interleaved.operation.clientReadyAt, expectedClientAt, 'S2: helper writeOp preserves clientReadyAt')
+  assert.equal(interleaved.operation.clientReadyQueryMs, 4321, 'S2: helper writeOp preserves host query timing')
+  assert.equal(typeof interleaved.operation.windowMs, 'number', 'S2: helper windowMs is also preserved')
+
+  let injectedTerminal = false
+  const terminalProtected = await runHelperScenario({
+    foreignListener: false, startNewHost: false,
+    onOpRead({ operationFiles, opPath }) {
+      const cur = JSON.parse(operationFiles.get(opPath))
+      if (!injectedTerminal && cur.phase === 'launch') {
+        injectedTerminal = true
+        operationFiles.set(opPath, JSON.stringify({
+          ...cur,
+          phase: 'done',
+          result: 'ok',
+          reason: 'late-receipt',
+          hostReadyAt: '2026-12-14T10:00:05.000Z',
+          clientReadyAt: '2026-12-14T10:00:07.000Z',
+        }))
+      }
+    },
+  })
+  assert.equal(injectedTerminal, true)
+  assert.equal(terminalProtected.operation.result, 'ok', 'S2: helper writeOp cannot overwrite terminal ok with unknown')
+  assert.equal(terminalProtected.operation.phase, 'done')
+  assert.ok(terminalProtected.notes.some(n => n.includes('operation record') && (n.includes('skipped') || n.includes('conflict'))), 'S2: terminal conflict is logged')
+}
+console.log('PASS S2-HELPER: helper writeOp re-merges concurrent host receipts and preserves terminal results')
+
+// B14(a)：拉起后探活遇到 EPERM/EACCES 时改走三态 unknown，不把权限受限误判成已退出而重复拉起
+{
+  const epermRelaunch = await runHelperScenario({
+    foreignListener: false, startNewHost: true, relaunchAttempts: 3, probeKillErrors: { 300: 'EPERM' },
+  })
+  assert.equal(epermRelaunch.operation.result, 'ok', 'B14a: unprobeable relaunched child still succeeds via receipts')
+  assert.equal(epermRelaunch.launchCalls.filter(c => c.command === targetExe).length, 1, 'B14a: EPERM never triggers duplicate relaunch attempts')
+  assert.ok(epermRelaunch.notes.some(n => n.includes('liveness unprobeable after')), 'B14a: logs unprobeable liveness clearly')
+
+  const esrchRelaunch = await runHelperScenario({
+    foreignListener: false, startNewHost: false, relaunchAttempts: 3, probeKillErrors: { 300: 'ESRCH' },
+  })
+  assert.equal(esrchRelaunch.launchCalls.filter(c => c.command === targetExe).length, 3, 'B14a: confirmed ESRCH still retries up to max attempts')
+  assert.equal(esrchRelaunch.operation.result, 'failed')
+}
+console.log('PASS B14a: relaunch liveness check distinguishes EPERM/unknown from confirmed ESRCH exit')

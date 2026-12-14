@@ -61,6 +61,7 @@ async function expandSweepDetail(h, hook) {
     if (reads === 2) return Promise.reject(new Error('temporary offline'))
     return reply(200, statusBody())
   })
+  await flush()
   const instance = harness.render(harness.panelComponent)
   await flush()
   let tree = harness.render(harness.panelComponent, instance.hook).tree
@@ -222,6 +223,7 @@ const build = (sweepDelete) => makeHarness(async (url, options) => {
     if (reads === 2) return Promise.reject(new Error('status offline'))
     return reply(200, statusBody('off', { sweep: { enabled: false, last: null } }))
   })
+  await flush()
   const instance = harness.render(harness.sweepComponent)
   await flush()
   let tree = await expandSweepDetail(harness, instance.hook)
@@ -314,12 +316,12 @@ const build = (sweepDelete) => makeHarness(async (url, options) => {
       : { id: 'new-op', result: 'pending', phase: 'scheduled', reason: null, helperAlive: true, busy: true }
     return reply(200, statusBody('off', { restartOp }))
   })
+  await flush()
   const instance = harness.render(harness.panelComponent)
   await flush()
   let tree = harness.render(harness.panelComponent, instance.hook).tree
   let action = buttons(tree).find((button) => button.props['data-variant'] === 'primary')
   action.props.onClick()
-  tree = harness.render(harness.panelComponent, instance.hook).tree
   action = buttons(tree).find((button) => button.props['data-variant'] === 'primary')
   action.props.onClick()
   await flush()
@@ -346,6 +348,7 @@ const build = (sweepDelete) => makeHarness(async (url, options) => {
     }))
     return reads >= 5 ? Promise.reject(new Error('status offline')) : reply(200, statusBody('off', { restartOp: pending }))
   })
+  await flush()
   const instance = harness.render(harness.panelComponent)
   await flush()
   let tree = harness.render(harness.panelComponent, instance.hook).tree
@@ -367,6 +370,7 @@ const build = (sweepDelete) => makeHarness(async (url, options) => {
     if (reads < 6) return Promise.reject(new Error('poll offline'))
     return reply(200, statusBody('off', { restartOp: { result: 'ok', phase: 'ready', helperAlive: false, busy: false } }))
   })
+  await flush()
   const instance = harness.render(harness.panelComponent)
   await flush()
   harness.render(harness.panelComponent, instance.hook)
@@ -554,7 +558,7 @@ await testTerminalRestart('sidebarComponent', { id: 'unknown-op', result: 'unkno
   harness.render(harness.panelComponent, panel.hook)
   harness.render(harness.sidebarComponent, sidebar.hook)
   harness.render(harness.settingsRestartComponent, row.hook)
-  assert.equal(gets, 2, '三个入口必须共用一次状态读取（apply 的那次 + 共享的一次）')
+  assert.equal(gets, 1, 'apply() 与三个入口并发挂载时共用一次状态读取')
   assert.deepEqual(harness.timerDelays(), [2000], '三个入口必须共用一条轮询')
   harness.unmount(panel.hook)
   assert.deepEqual(harness.timerDelays(), [2000], '还有入口挂着时轮询不能停')
@@ -2235,6 +2239,7 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N13') {
     ['blocked', /未通过执行前检查/u, /pre-run checks did not pass/u],
     ['failed', /执行失败/u, /execution failed/u],
     ['rule-changed', /定时规则已更改/u, /schedule rule changed/iu],
+    ['expired-while-closed', /超过.*等待总期限/u, /expired while the app was closed/iu],
     ['host-restarted', /宿主已重启/u, /host restarted/iu],
     ['rollback-failed', /回滚.*失败/u, /rollback failed/iu],
   ]) {
@@ -3537,6 +3542,7 @@ passed++;console.log(`ok ${passed} - an unstored feedback preference rides the o
 {
   let resolveInitial;let reads=0
   const h=makeHarness(()=>++reads===2?new Promise(r=>{resolveInitial=r}):Promise.resolve(reply(200,statusBody())))
+  await flush()
   const id=h.store.newViewId(),off=h.store.subscribe(()=>{},id,false)
   h.store.getSnapshot(id).refresh();await flush()
   resolveInitial(reply(200,busyStatus()));await flush()
@@ -4511,6 +4517,7 @@ if (!process.env.DSHDR_PENDING_CASE || process.env.DSHDR_PENDING_CASE === 'H41')
     const oldItem = { ...item }; delete oldItem.occurrence
     return reply(200, statusFor(oldItem))
   })
+  await flush()
   const failedRefreshMount = legacyRefreshFailed.render(legacyRefreshFailed.panelComponent)
   await flush()
   const failedRefreshRow = rowOf(legacyRefreshFailed.render(legacyRefreshFailed.panelComponent, failedRefreshMount.hook).tree)
@@ -4628,6 +4635,7 @@ if (!process.env.DSHDR_PENDING_CASE || process.env.DSHDR_PENDING_CASE === 'H41')
     refreshCalls++
     return refreshCalls >= 3 ? reply(503, { ok: false }) : reply(200, statusFor(item))
   }, { language: 'en-US' })
+  await flush()
   const refreshFailedMount = endedRefreshFailed.render(endedRefreshFailed.panelComponent)
   await flush()
   cancelOf(rowOf(endedRefreshFailed.render(endedRefreshFailed.panelComponent, refreshFailedMount.hook).tree)).props.onClick()
@@ -5680,5 +5688,181 @@ const {menuFirstOpen2Checks}=await import('./menu-firstopen2-regression.mjs')
 passed+=menuFirstOpen2Checks
 const {hoverChecks}=await import('./hover-flicker-regression.mjs')
 passed+=hoverChecks
+
+// B12：op.windowMs 为 null 时不得转成「0 秒」，应回退到 downtimeMs（带约字）
+{
+  for (const [language, expected] of [['zh-CN', /约20\s*秒/u], ['en-US', /~20s/u]]) {
+    const h = makeHarness(async () => reply(200, statusBody('off', {
+      lastRestart: { at: new Date().toISOString(), hostReadyAt: new Date().toISOString(), downtimeMs: 20_000 },
+      restartOp: { id: 'b12-client', phase: 'done', result: 'ok', reason: null, windowMs: null, stages: {} },
+    })), { language })
+    const m = h.render(h.panelComponent)
+    await flush()
+    const text = textContent(h.render(h.panelComponent, m.hook).tree)
+    assert.match(text, expected, `B12: ${language} falls back to downtimeMs when windowMs is null instead of 0s`)
+    assert.doesNotMatch(text, /(?:停机|downtime)\s*0\s*(?:秒|s)/iu, `B12: ${language} never shows 0s for null windowMs`)
+    h.unmount(m.hook); h.dispose()
+  }
+  passed++; console.log(`ok ${passed} - B12 client never treats null op.windowMs as 0s`)
+}
+
+// S1：客户端并发 fetchStatus 合并成一次 GET；结算后再次读取发新请求；POST 写操作使进行中的 GET 失效
+{
+  let statusGets = 0
+  let countdown = 3
+  let gateResolve = null
+  let holdFirstGet = true
+  const h = makeHarness(async (url, options) => {
+    const method = String(options?.method ?? 'GET').toUpperCase()
+    if (method === 'POST') {
+      countdown = 9
+      return reply(200, { ok: true, countdownSeconds: 9 })
+    }
+    statusGets += 1
+    const body = statusBody('off', { countdownSeconds: countdown })
+    if (holdFirstGet && statusGets === 1) {
+      await new Promise((resolve) => { gateResolve = resolve })
+    }
+    return reply(200, body)
+  })
+  // 1) 四个组件同时挂载（含 panel 启动订阅 + 三个设置子组件）：只能发出 1 次 GET /status
+  const m1 = h.render(h.settingsComponent)
+  const m2 = h.render(h.sweepComponent)
+  const m3 = h.render(h.authCookieComponent)
+  const m4 = h.render(h.panelComponent)
+  await Promise.resolve()
+  assert.equal(statusGets, 1, 'S1: concurrent mounts coalesce into one GET /status')
+  gateResolve()
+  await flush()
+  assert.equal(statusGets, 1, 'S1: still only one GET /status after concurrent callers settle')
+
+  // 2) 结算后再次 refresh() 必须发新请求（不用旧结果替代本次查询）
+  await h.store.getSnapshot(null).refresh()
+  assert.equal(statusGets, 2, 'S1: subsequent refresh after settle sends a fresh GET /status')
+
+  // 3) 进行中的 GET 期间发生 POST 写操作，写后 fetchStatus() 必须发新请求读取最新值
+  let pendingGate = null
+  let holdSlowGet = false
+  let slowReads = 0
+  let postDone = false
+  const h2 = makeHarness(async (url, options) => {
+    const method = String(options?.method ?? 'GET').toUpperCase()
+    if (method === 'POST') {
+      postDone = true
+      return reply(200, { ok: true, countdownSeconds: 12 })
+    }
+    slowReads += 1
+    if (holdSlowGet) {
+      return new Promise((resolve) => {
+        pendingGate = () => resolve(reply(200, statusBody('off', { countdownSeconds: 4 })))
+      })
+    }
+    return reply(200, statusBody('off', { countdownSeconds: postDone ? 12 : 4 }))
+  })
+  await flush()
+  const form = formOf(h2.render(h2.settingsComponent).tree)
+  const sMount = h2.render(form.type)
+  await flush()
+  const treeBefore = h2.render(form.type, sMount.hook).tree
+  editFor(treeBefore, 'countdown')
+  const editingTree = h2.render(form.type, sMount.hook).tree
+  setVal(inputById(editingTree, 'dshdr-countdown'), '12')
+  // 启动一个慢 GET（挂载 sweepComponent），同时触发保存（POST），保存后的 fetchStatus 不能复用慢 GET
+  slowReads = 0
+  holdSlowGet = true
+  const staleMount = h2.render(h2.sweepComponent)
+  await Promise.resolve()
+  assert.equal(slowReads, 1, 'S1: slow pre-mutation GET is in flight')
+  holdSlowGet = false
+  saveFor(h2.render(form.type, sMount.hook).tree, 'countdown').props.onClick()
+  await flush()
+  assert.ok(slowReads >= 2, 'S1: post-mutation refresh sends a fresh GET instead of reusing the pre-mutation in-flight GET')
+  assert.equal(valueOf(h2.render(form.type, sMount.hook).tree, 'countdown'), '12s')
+  pendingGate()
+  await flush()
+  assert.equal(valueOf(h2.render(form.type, sMount.hook).tree, 'countdown'), '12s')
+  h.unmount(m1.hook); h.unmount(m2.hook); h.unmount(m3.hook); h.unmount(m4.hook); h.dispose()
+  h2.unmount(sMount.hook); h2.unmount(staleMount.hook); h2.dispose()
+  passed++; console.log(`ok ${passed} - S1 concurrent fetchStatus shares one GET while mutations invalidate in-flight reads`)
+}
+
+// historyCount：近 N 次全部失败（historyStats 为 null）时设置页不再误报「还没有记录」
+{
+  for (const [language, expected, forbidden] of [
+    ['zh-CN', /已记录 3 次，暂无有效耗时样本/u, /还没有记录/u],
+    ['en-US', /3 recorded, no valid timing samples yet/u, /No records yet/u],
+  ]) {
+    const h = makeHarness(async () => reply(200, statusBody('off', {
+      historyCount: 3, historyStats: null, historyItems: [],
+    })), { language })
+    await flush()
+    const sectionTree = h.render(h.settingsComponent).tree
+    const histNode = walk(sectionTree, n => n.type?.name === 'RestartHistory')
+    assert.ok(histNode, 'RestartHistory component exists')
+    const m = h.render(histNode.type)
+    await flush()
+    const text = textContent(h.render(histNode.type, m.hook).tree)
+    assert.match(text, expected, `historyCount fallback matches ${language}`)
+    assert.doesNotMatch(text, forbidden, `historyCount fallback avoids empty-history copy in ${language}`)
+    h.unmount(m.hook); h.dispose()
+  }
+  passed++; console.log(`ok ${passed} - B12+historyCount distinguishes zero-valid-sample runs from empty history`)
+}
+
+// B17：连续切换两个入口开关且响应乱序到达时，互不丢弃确认也不互相覆盖
+{
+  const storageMap = new Map([['dsh-desktop-restart.entries', JSON.stringify({ panel: true, footer: true, header: true, settingsRow: false })]])
+  const storage = {
+    getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+    setItem: (key, val) => { storageMap.set(key, String(val)) },
+  }
+  let resolvePanel
+  let resolveFooter
+  const h = makeHarness(async (url, options) => {
+    if (options.method === 'POST') {
+      if (String(url).includes('entry-panel=0')) {
+        return new Promise(r => { resolvePanel = () => r(reply(200, { ok: true, entries: { panel: false, footer: true, header: true, settingsRow: false } })) })
+      }
+      if (String(url).includes('entry-footer=0')) {
+        return new Promise(r => { resolveFooter = () => r(reply(200, { ok: true, entries: { panel: false, footer: false, header: true, settingsRow: false } })) })
+      }
+    }
+    return reply(200, statusBody('off', {
+      entriesStored: true,
+      entriesSavedKeys: ['panel', 'footer', 'header', 'settingsRow'],
+      entries: { panel: true, footer: true, header: true, settingsRow: false },
+    }))
+  }, { storage })
+  await flush()
+  const m = h.render(h.settingsComponent)
+  await flush()
+  const tree = h.render(h.settingsComponent, m.hook).tree
+  const switches = []
+  const collectSwitches = (node) => {
+    if (!node || typeof node !== 'object') return
+    if (node.type === 'input' && node.props?.type === 'checkbox') switches.push(node)
+    const kids = Array.isArray(node.children) ? node.children : [node.children]
+    for (const c of kids) collectSwitches(c)
+    if (node.props?.children) collectSwitches(node.props.children)
+  }
+  collectSwitches(tree)
+  const panelBox = switches.find(s => s.props['aria-label'] === 'Sidebar panel entry')
+  const footerBox = switches.find(s => s.props['aria-label'] === 'Sidebar footer entry')
+  assert.ok(panelBox && footerBox, 'B17: panel and footer entry switches exist')
+  panelBox.props.onChange({ target: { checked: false } })
+  footerBox.props.onChange({ target: { checked: false } })
+  await Promise.resolve()
+  // 先让后点的 footer 响应回来，再让早先的（带旧 footer:true 的）panel 响应回来
+  resolveFooter()
+  await flush()
+  resolvePanel()
+  await flush()
+  const storedAfter = JSON.parse(storageMap.get('dsh-desktop-restart.entries'))
+  assert.equal(storedAfter.panel, false, 'B17: panel confirmation survives subsequent footer toggle')
+  assert.equal(storedAfter.footer, false, 'B17: out-of-order panel response cannot revert footer to true')
+  h.unmount(m.hook); h.dispose()
+  passed++; console.log(`ok ${passed} - B17 per-key entryWriteSeq prevents out-of-order entry switches from clobbering each other`)
+}
+
 console.log(`all ${passed} client regression checks passed`)
 

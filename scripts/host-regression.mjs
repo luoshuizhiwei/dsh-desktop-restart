@@ -42,7 +42,7 @@ const makeMarker = (restartId = 'restart-once', sessions = ['session-private-id'
   requestedAt: new Date(Date.now() - 1000).toISOString(), sessions,
 })
 
-async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, entryConfig = {} } = {}) {
+async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, entryConfig = {}, env = {}, onRead = null } = {}) {
   let processQueryCalls = 0
   let settingsReads = 0
   let spawned = 0
@@ -66,7 +66,7 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
     process: {
       env: {
         DSH_HOME: home, DSH_PROFILE_DIR: profile, DSH_DESKTOP_RESTART_ID: restartId,
-        ELECTRON_RUN_AS_NODE: '1',
+        ELECTRON_RUN_AS_NODE: '1', ...env,
       },
       pid: 200, ppid: 100, execPath: exe, platform: 'win32', argv: [], uptime: () => 10,
       // 2026-12-04 issue #5：unprobeablePid 模拟 Windows 的 EPERM —— 进程存在但
@@ -101,6 +101,7 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
         throw Object.assign(new Error('simulated busy settings file'), { code: 'EBUSY' })
       }
       if (key.endsWith('package.json')) return '{"version":"0.4.5"}'
+      if (onRead) onRead(key)
       if (!files.has(key)) { const error = new Error('ENOENT'); error.code = 'ENOENT'; throw error }
       return files.get(key)
     },
@@ -2825,9 +2826,10 @@ for (const kind of ['shutdown', 'restart']) {
     const s = await h.status()
     assert.equal(h.spawnCount(), 0, 'F1: boot never executes a pending action')
     if (end === 'expired' || end === 'rule-changed') {
+      const expectedReason = end === 'expired' ? 'expired-while-closed' : 'rule-changed'
       assert.equal(readSchedule().pendingWait, null)
-      assert.equal(readSchedule().missed[0].reason, 'host-restarted')
-      assert.equal(s.scheduleMissed.reason, 'host-restarted')
+      assert.equal(readSchedule().missed[0].reason, expectedReason)
+      assert.equal(s.scheduleMissed.reason, expectedReason)
       assert.notEqual(s.scheduleNext?.waitingForIdle, true)
       continue
     }
@@ -3086,3 +3088,234 @@ console.log('PASS RELIABILITY: A5 rollback failure stays visible until saved, ne
   assert.equal(reopened.timers.some(t => t.ms === 5_000 && !t.cancelled), false)
 }
 console.log('PASS RELIABILITY: F1/F6 refused anchor write ends the waiting request once and cannot re-arm on reload')
+
+// T3：时钟回拨（elapsed < 0）归入 host-restarted，超期归入 expired-while-closed，改规则归入 rule-changed
+{
+  const first = await scheduleFixture({ schedRestartAt: '09:00' })
+  first.setBusy(true)
+  const since = scheduleStart + 61_000
+  await first.tick(since)
+  for (const dispose of first.disposers) dispose()
+  const reopened = await scheduleFixture(null, {}, since - 10_000)
+  const s = await reopened.status()
+  assert.equal(readSchedule().pendingWait, null)
+  assert.equal(readSchedule().missed[0].reason, 'host-restarted')
+  assert.equal(s.scheduleMissed.reason, 'host-restarted')
+  for (const dispose of reopened.disposers) dispose()
+}
+console.log('PASS T3: host startup recovery separates expired-while-closed, rule-changed, and host-restarted')
+
+// B15：captureChildOutput 写在 handoff 根字段，不再藏在 authCookie 内
+for (const capture of [false, true]) {
+  for (const [k] of [...files]) if (k.includes('handoff-')) files.delete(k)
+  const h = await boot({
+    restartId: null, fakeHelper: true,
+    env: capture ? { DSH_DESKTOP_RESTART_CAPTURE: '1' } : {},
+  })
+  const res = await h.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1')
+  assert.equal(res.status, 202)
+  const handoffEntry = [...files].find(([k]) => k.includes('handoff-'))
+  assert.ok(handoffEntry, 'B15: handoff file should be written')
+  const handoff = JSON.parse(handoffEntry[1])
+  assert.equal(handoff.captureChildOutput, capture, 'B15: captureChildOutput must live at handoff root')
+  assert.equal(Object.hasOwn(handoff.authCookie, 'captureChildOutput'), false, 'B15: authCookie must not hold captureChildOutput')
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS B15: captureChildOutput is serialized at handoff root rather than inside authCookie')
+
+// B12：windowMs: null 不得被 Number(null) 变成 0，且 failed/unknown 不进入历史统计
+{
+  for (const [k] of [...files]) if (k.includes('\\op-')) files.delete(k)
+  const h = await boot({ restartId: null })
+  const base = Date.now() - 10_000
+  files.set(`${stateDir}\\op-b12-null.json`, JSON.stringify({
+    schema: 1, id: 'b12-null', profileId, hostPid: 200, pid: 901, phase: 'done', result: 'ok', reason: null,
+    startedAt: new Date(base - 3000).toISOString(), updatedAt: new Date(base - 2000).toISOString(),
+    windowMs: null, windowProbe: 'timeout', stages: { readyWait: 14000 },
+  }))
+  files.set(`${stateDir}\\op-b12-ok.json`, JSON.stringify({
+    schema: 1, id: 'b12-ok', profileId, hostPid: 200, pid: 901, phase: 'done', result: 'ok', reason: null,
+    startedAt: new Date(base - 1000).toISOString(), updatedAt: new Date(base).toISOString(),
+    windowMs: 12000, stages: { readyWait: 15000 },
+  }))
+  files.set(`${stateDir}\\op-b12-unknown.json`, JSON.stringify({
+    schema: 1, id: 'b12-unknown', profileId, hostPid: 200, pid: 901, phase: 'ready', result: 'unknown', reason: 'ready-unconfirmed',
+    startedAt: new Date(base + 1000).toISOString(), updatedAt: new Date(base + 2000).toISOString(),
+    windowMs: 5000, stages: { readyWait: 8000 },
+  }))
+  const status = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  const nullRow = status.historyItems.find(row => row.reason === null && row.readyWaitMs === 14000)
+  assert.ok(nullRow, 'B12: record with null windowMs stays in historyItems')
+  assert.equal(nullRow.windowMs, null, 'B12: null windowMs must stay null, never 0')
+  assert.deepEqual(status.historyStats, {
+    metric: 'window', n: 1, medianMs: 12000, avgMs: 12000, minMs: 12000, maxMs: 12000,
+  }, 'B12: only ok records with valid numeric windowMs enter historyStats')
+  const summary = h.module.namespace.__test.opSummary({
+    id: 'b12-sum', phase: 'done', result: 'ok', reason: null, startedAt: new Date(base).toISOString(), windowMs: null, stages: {},
+  }, Date.now())
+  assert.equal(summary.windowMs, null, 'B12: opSummary must preserve null windowMs')
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS B12: null windowMs stays null and non-ok records are excluded from historyStats')
+
+// T1：回滚失败后即使关掉全部规则，重试定时器也继续保留，写盘恢复后自动清标志并停掉定时器
+{
+  await scheduleFixture({ schedRestartAt: '09:00' })
+  const earlier = scheduleStart - 12 * 60_000
+  files.set(scheduleFile, JSON.stringify({ lastAutoRestartMs: earlier, hits: [earlier] }))
+  const h = await scheduleFixture(null, { spawnError: 'EACCES' })
+  let charged = false
+  let rollbackDenied = false
+  failScheduleWrites = next => {
+    if (next.hits.length === 2) charged = true
+    if (!charged || next.hits.length !== 1) return false
+    rollbackDenied = true
+    return true
+  }
+  try {
+    await h.tick(scheduleStart + 61_000)
+    assert.ok(rollbackDenied)
+    assert.equal((await h.status()).scheduleRollbackFailed, true)
+    assert.equal((await h.post('prefs', 'schedRestartAtOn=0')).status, 200)
+    assert.equal((await h.status()).schedule.on.restartAt, false)
+    assert.equal((await h.status()).scheduleRollbackFailed, true)
+    assert.equal(h.intervals.some(t => !t.cancelled && t.ms === 30_000), true, 'T1: keep retry timer while rollbackFailed is true even with no active rules')
+  } finally { failScheduleWrites = false }
+  await h.tick(scheduleStart + 91_000)
+  assert.equal((await h.status()).scheduleRollbackFailed, false, 'T1: retry clears rollbackFailed after disk recovers')
+  assert.equal(h.intervals.some(t => !t.cancelled), false, 'T1: retry timer stops once rollbackFailed clears and no rules are active')
+  assert.equal(h.spawnCount(), 1, 'T1: retrying rollback save never fires another restart')
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS T1: rollback failure retries even after all rules are disabled and stops timer once saved')
+
+// T2：多条定时展示后全部停用，跳过第 2 条展示过的 occurrence 也应返回 200 alreadyEnded:true
+{
+  const h = await scheduleFixture({ schedRestartAt: '09:00', schedShutdownAt: '10:00', schedRestartHours: 12 })
+  const offered = (await h.status()).scheduleNextAll
+  assert.equal(offered.length, 3, 'T2: status offers all 3 schedules')
+  assert.equal((await h.post('prefs', 'schedRestartAtOn=0')).status, 200)
+  assert.equal((await h.post('prefs', 'schedShutdownAtOn=0')).status, 200)
+  assert.equal((await h.post('prefs', 'schedHoursOn=0')).status, 200)
+  assert.equal((await h.status()).scheduleNext, null)
+  const second = await h.act(offered[1])
+  assert.equal(second.status, 200)
+  assert.deepEqual(second.body, { ok: true, alreadyEnded: true }, 'T2: second offered occurrence returns alreadyEnded')
+  assert.equal((await h.act({ occurrence: offered[1].occurrence + '-forged' })).status, 409, 'T2: unoffered occurrence still returns 409')
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS T2: A1 recognizes any recently offered occurrence up to 8 entries')
+
+// S2：宿主 patchOp 写前双读并发合并 + 终态护栏
+{
+  const id = 's2-host-merge'
+  const opFile = `${stateDir}\\op-${id}.json`
+  const startedAt = new Date(Date.now() - 5000).toISOString()
+  let readCalls = 0
+  const h = await boot({
+    restartId: null,
+    onRead(key) {
+      if (key !== opFile) return
+      readCalls += 1
+      if (readCalls === 2) {
+        // 模拟 helper 在 patchOp 第一次读与 rename 之间写入 windowMs 与 readyWait
+        const cur = JSON.parse(files.get(opFile))
+        files.set(opFile, JSON.stringify({
+          ...cur,
+          windowMs: 17000,
+          stages: { ...(cur.stages ?? {}), readyWait: 1200 },
+          updatedAt: new Date().toISOString(),
+        }))
+      }
+    },
+  })
+  files.set(opFile, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 200, pid: 901, phase: 'ready', result: 'pending',
+    startedAt, updatedAt: startedAt, stages: {},
+  }))
+  const merged = h.module.namespace.__test.patchOp(id, { clientReadyAt: new Date().toISOString(), result: 'ok', phase: 'done' })
+  assert.ok(merged !== null, 'S2: concurrent merge succeeds on single re-read')
+  assert.equal(merged.windowMs, 17000, 'S2: host patchOp preserves concurrent helper windowMs')
+  assert.equal(merged.stages.readyWait, 1200, 'S2: host patchOp preserves concurrent helper stage timings')
+  assert.equal(merged.result, 'ok')
+  const regressed = h.module.namespace.__test.patchOp(id, { phase: 'launch', result: 'pending' })
+  assert.equal(regressed, null, 'S2: host patchOp refuses to downgrade terminal ok back to pending')
+  assert.equal(JSON.parse(files.get(opFile)).result, 'ok')
+  assert.equal(JSON.parse(files.get(opFile)).phase, 'done')
+  const corruptFile = `${stateDir}\\op-s2-corrupt.json`
+  files.set(corruptFile, '{broken-op')
+  assert.equal(h.module.namespace.__test.patchOp('s2-corrupt', { result: 'ok', phase: 'done' }), null, 'S2: host patchOp fails closed on corrupt JSON')
+  assert.equal(files.get(corruptFile), '{broken-op', 'S2: corrupt op file bytes remain preserved')
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS S2-HOST: patchOp re-merges concurrent helper writes, preserves corrupt files, and never downgrades terminal results')
+
+// B11：迟到客户端在 ready-unconfirmed / ready-host-only 下仍能取到 recoveryId 补交回执；failed 与已收过回执的不发放
+{
+  const id = 'b11-late-id'
+  const opFile = `${stateDir}\\op-${id}.json`
+  const marker = { schema: 1, status: 'pending', profileId, instanceId, restartId: id, requestedAt: new Date(Date.now() - 60_000).toISOString() }
+  files.set(markerPath, JSON.stringify(marker))
+  files.set(opFile, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 199, readyHostPid: 200, pid: 901,
+    phase: 'ready', result: 'unknown', reason: 'ready-unconfirmed',
+    helperVerified: true, relaunchAlive: true,
+    startedAt: new Date(Date.now() - 60_000).toISOString(),
+    updatedAt: new Date(Date.now() - 5_000).toISOString(),
+    hostReadyAt: new Date(Date.now() - 45_000).toISOString(),
+    stages: { readyWait: 45_000 },
+  }))
+  const h = await boot({ restartId: id })
+  const lite = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status?recoveryOnly=1')).body
+  const full = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(lite.recoveryId, id, 'B11: recoveryOnly returns recoveryId for eligible ready-unconfirmed op')
+  assert.equal(full.recoveryId, id, 'B11: full status returns recoveryId for eligible ready-unconfirmed op')
+  const ack = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(id)}`)
+  assert.equal(ack.status, 200)
+  assert.equal(JSON.parse(files.get(opFile)).result, 'ok')
+  assert.equal(JSON.parse(files.get(opFile)).reason, 'late-receipt')
+  const liteAfter = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status?recoveryOnly=1')).body
+  assert.equal(liteAfter.recoveryId, null, 'B11: recoveryId stops once clientReadyAt is recorded')
+
+  files.set(opFile, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 199, readyHostPid: 200, pid: 901,
+    phase: 'done', result: 'ok', reason: 'ready-host-only',
+    startedAt: new Date(Date.now() - 60_000).toISOString(),
+    updatedAt: new Date(Date.now() - 5_000).toISOString(),
+    hostReadyAt: new Date(Date.now() - 45_000).toISOString(),
+    stages: {},
+  }))
+  const hostOnlyLite = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status?recoveryOnly=1')).body
+  assert.equal(hostOnlyLite.recoveryId, id, 'B11: ready-host-only also exposes recoveryId until client receipt lands')
+
+  files.set(opFile, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 199, readyHostPid: 200, pid: 901,
+    phase: 'failed', result: 'failed', reason: 'relaunch-failed',
+    startedAt: new Date(Date.now() - 60_000).toISOString(),
+    updatedAt: new Date(Date.now() - 5_000).toISOString(),
+    hostReadyAt: new Date(Date.now() - 45_000).toISOString(),
+    stages: {},
+  }))
+  const failedLite = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status?recoveryOnly=1')).body
+  assert.equal(failedLite.recoveryId, null, 'B11: failed operations never expose recoveryId')
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS B11: late client recoveryId covers eligible ready-unconfirmed and ready-host-only records safely')
+
+// historyCount：全部记录均失败时 historyStats 为 null，但 /status 必须带出 historyCount
+{
+  for (const [k] of [...files]) if (k.includes('\\op-')) files.delete(k)
+  const h = await boot({ restartId: null })
+  const base = Date.now() - 10_000
+  for (let i = 0; i < 2; i += 1) {
+    files.set(`${stateDir}\\op-hc-${i}.json`, JSON.stringify({
+      schema: 1, id: `hc-${i}`, profileId, hostPid: 200, pid: 901, phase: 'failed', result: 'failed', reason: 'relaunch-failed',
+      startedAt: new Date(base + i * 1000).toISOString(), updatedAt: new Date(base + i * 1000 + 500).toISOString(), stages: {},
+    }))
+  }
+  const s = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(s.historyStats, null)
+  assert.equal(s.historyCount, 2, 'status exposes historyCount even when no successful timing samples exist')
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS HISTORY-COUNT: status exposes historyCount when all recent runs lack valid timing samples')

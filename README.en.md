@@ -724,7 +724,7 @@ intact with auto-resume enabled.
 
 ## Testing and acceptance boundaries
 
-- Package version `0.6.0`.
+- Package version `0.6.1`.
 - **Verified on a real machine**: the full restart chain (including downtime measurement and
   receipts), toggles surviving a hard kill, a late receipt no longer being misreported as
   "unknown", pre-kill identity verification, account-menu first-open injection, panel button
@@ -738,4 +738,4 @@ intact with auto-resume enabled.
   and narrow widths. Source-regex checks are not real UI acceptance.
 - Core restart requires Node.js ≥ 20; the cookie health check requires Node.js ≥ 22.16
   (`node:sqlite`) and is skipped automatically on older versions.
-- Development commands: `npm test` (nine chains), `npm run lint`.
+- Development commands: `npm test` (ten chains), `npm run lint`.
