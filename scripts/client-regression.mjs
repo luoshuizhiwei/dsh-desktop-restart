@@ -205,6 +205,7 @@ const build = (sweepDelete) => makeHarness(async (url, options) => {
   await flush()
   onTree = on.render(on.sweepComponent, onMount.hook).tree
   assert.equal(calls.filter((c) => c.url.includes('delete=1')).length, before, 'first click only arms')
+  assert.equal(calls.filter((c) => c.url.endsWith('?run=1')).length, 1, 'B08: first click primes a fresh preview')
   assert.match(textContent(onTree), /cannot be undone|6 seconds/u, 'first click asks for confirmation')
   walk(onTree, (node) => (typeof node.type === 'string' || node.type?.name) && textContent(node).trim() === 'Confirm delete?').props.onClick()
   await flush()
@@ -213,6 +214,47 @@ const build = (sweepDelete) => makeHarness(async (url, options) => {
   assert.match(textContent(afterTree), /Deleted 2 folder/u, 'result reports what was removed')
   passed += 1
   console.log(`ok ${passed} - sweep delete is opt-in and needs a second confirmation`)
+}
+
+// B08：未预览拒绝与预览后变更拒绝需显示对应具体原因，不能误显示「无法确认归属」或「已删除 0 个」
+{
+  const notPreviewedLast = {
+    at: '2026-12-14T03:00:00.000Z', scanned: 2, removed: 0, failed: 1, bytes: 0,
+    candidateCount: 1, candidateBytes: 1024, skippedCount: 1, skipReason: 'not-previewed',
+    candidates: [{ name: 'dsh-workspace-changes-new', bytes: 1024, files: 1 }],
+  }
+  const changedLast = { ...notPreviewedLast, skipReason: 'changed-since-preview' }
+  let step = 0
+  const harness = makeHarness(async (url, options) => {
+    if (options.method === 'POST' && url.includes('delete=1')) {
+      step += 1
+      return reply(200, { ok: true, enabled: true, sweepDelete: true, last: step === 1 ? notPreviewedLast : changedLast })
+    }
+    if (options.method === 'POST') return reply(200, { ok: true, enabled: true, last: notPreviewedLast })
+    return reply(200, statusBody('off', { sweep: { enabled: true, last: notPreviewedLast }, sweepDelete: true }))
+  })
+  const inst = harness.render(harness.sweepComponent)
+  await flush()
+  let tree = await expandSweepDetail(harness, inst.hook)
+  assert.match(textContent(tree), /preview candidates first/u)
+  walk(tree, (n) => (typeof n.type === 'string' || n.type?.name) && textContent(n).trim() === 'Clean up').props.onClick()
+  await flush()
+  tree = harness.render(harness.sweepComponent, inst.hook).tree
+  walk(tree, (n) => (typeof n.type === 'string' || n.type?.name) && textContent(n).trim() === 'Confirm delete?').props.onClick()
+  await flush()
+  tree = harness.render(harness.sweepComponent, inst.hook).tree
+  assert.match(textContent(tree), /preview candidates first/u)
+  assert.doesNotMatch(textContent(tree), /Deleted 0 folder/u)
+  walk(tree, (n) => (typeof n.type === 'string' || n.type?.name) && textContent(n).trim() === 'Clean up').props.onClick()
+  await flush()
+  tree = harness.render(harness.sweepComponent, inst.hook).tree
+  walk(tree, (n) => (typeof n.type === 'string' || n.type?.name) && textContent(n).trim() === 'Confirm delete?').props.onClick()
+  await flush()
+  tree = harness.render(harness.sweepComponent, inst.hook).tree
+  assert.match(textContent(tree), /changed after preview/u)
+  assert.doesNotMatch(textContent(tree), /Deleted 0 folder/u)
+  passed += 1
+  console.log(`ok ${passed} - B08 client displays not-previewed and changed-since-preview reasons accurately`)
 }
 
 {

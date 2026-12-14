@@ -17,7 +17,7 @@ function makeProcess(pid, parentPid, path, createdAt, commandLine = 'app.exe') {
   return { pid, parentPid, path, createdAt: new Date(createdAt).toISOString(), commandLine }
 }
 
-function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, hostOnlyReady = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null, stopOnly = false, redactHandoff = false, onOpRead = null }) {
+function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, hostOnlyReady = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, extraNewHostListeners = null, readyHostPort = undefined, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null, stopOnly = false, redactHandoff = false, onOpRead = null } = {}) {
   let clock = Date.now()
   const main = makeProcess(100, 1, targetExe, clock - 20_000, '"C:\\DSH\\app.exe" --user-data-dir=C:\\profile-A')
   const host = makeProcess(101, 100, targetExe, clock - 15_000, '"C:\\DSH\\app.exe" --expose-internals')
@@ -47,6 +47,7 @@ const taskkillCalls = []
   if (withLock) operationFiles.set(lockPath,JSON.stringify({pid:101,token:'restart-test-123',at:new Date(clock).toISOString()}))
   const listeners = new Map()
   if (foreignListener) listeners.set(18000, 201)
+  if (Array.isArray(extraNewHostListeners)) for (const p of extraNewHostListeners) listeners.set(p, 301)
   if (startNewHost) listeners.set(19001, 301)
   const fakeDate = class extends Date {
     constructor(value) { super(value === undefined ? clock : value) }
@@ -168,7 +169,7 @@ const taskkillCalls = []
           processes.set(301, makeProcess(301, 300, targetExe, launchedAt, '"C:\\DSH\\app.exe" --expose-internals'))
           if(acknowledgeRecovery) {
             const previous=JSON.parse(operationFiles.get(opPath))
-            operationFiles.set(opPath,JSON.stringify({...previous,profileId:'engine-fixture',readyHostPid:301,hostReadyAt:new Date(launchedAt).toISOString(),clientReadyAt:new Date(launchedAt).toISOString()}))
+            operationFiles.set(opPath,JSON.stringify({...previous,profileId:'engine-fixture',readyHostPid:301,...(readyHostPort !== undefined ? {readyHostPort} : {}),hostReadyAt:new Date(launchedAt).toISOString(),clientReadyAt:new Date(launchedAt).toISOString()}))
             // 2026-11-03 issue #4：回执齐全但 netstat 里查不到新宿主监听项
             //（真机 06:38 那次：hostReadyPid 活着、clientReadyAt 有值、readyPort 空）。
             if (!newHostListener) listeners.delete(19001)
@@ -816,7 +817,11 @@ if (!process.env.DSHDR4B_CASE || process.env.DSHDR4B_CASE === '3') {
     const previewOnly = await sweepOrphanSnapshots({ tempRoot: root, startedAtMs, minAgeMs: 0, now, statOf })
     assert.deepEqual(previewOnly.removed, [], 'preview never deletes by default')
     assert(existsSync(old), 'old candidate still on disk after a preview scan')
-    const deleted = await sweepOrphanSnapshots({ tempRoot: root, startedAtMs, minAgeMs: 0, now, statOf, deleteCandidates: true })
+    const unpreviewedDelete = await sweepOrphanSnapshots({ tempRoot: root, startedAtMs, minAgeMs: 0, now, statOf, deleteCandidates: true })
+    assert.deepEqual(unpreviewedDelete.removed, [], 'delete without expectedCandidates fails closed')
+    assert.equal(unpreviewedDelete.skipReason, 'not-previewed', 'missing preview reports not-previewed skipReason')
+    assert(existsSync(old), 'old candidate still on disk after unpreviewed delete attempt')
+    const deleted = await sweepOrphanSnapshots({ tempRoot: root, startedAtMs, minAgeMs: 0, now, statOf, deleteCandidates: true, expectedCandidates: previewOnly.candidates })
     assert.deepEqual(deleted.removed, ['dsh-workspace-changes-old'], 'only the verified old folder is removed')
     assert.equal(existsSync(old), false, 'candidate folder is gone')
     assert.equal(existsSync(young), true, 'too-young folder is never touched')
@@ -1082,3 +1087,88 @@ console.log('PASS S2-HELPER: helper writeOp re-merges concurrent host receipts a
   assert.equal(esrchRelaunch.operation.result, 'failed')
 }
 console.log('PASS B14a: relaunch liveness check distinguishes EPERM/unknown from confirmed ESRCH exit')
+
+// B08：sweepOrphanSnapshots 绑定预览批次；预览后文件内容变更或新增目录均不删除
+{
+  const root = mkdtempSync(join(tmpdir(), 'dshdr-b08-bind-'))
+  try {
+    const old = join(root, 'dsh-workspace-changes-previewed')
+    const addedLater = join(root, 'dsh-workspace-changes-added-later')
+    mkdirSync(old)
+    const oldFile = join(old, 'a.bin')
+    writeFileSync(oldFile, 'x')
+    const past = new Date(Date.now() - 5 * 86400000)
+    utimesSync(old, past, past)
+    utimesSync(oldFile, past, past)
+    const now = Date.now()
+    const startedAtMs = now - 60_000
+    const statOf = () => ({ isDirectory: () => true, birthtimeMs: now - 5 * 86400000, ctimeMs: now - 5 * 86400000, mtimeMs: now - 86400000 })
+
+    const preview = await sweepOrphanSnapshots({ tempRoot: root, startedAtMs, minAgeMs: 0, now, statOf })
+    assert.equal(preview.candidates.length, 1)
+
+    // 1) 预览后新出现同规则目录：未在预览批次中，不得删除
+    mkdirSync(addedLater)
+    writeFileSync(join(addedLater, 'b.bin'), 'y')
+    utimesSync(addedLater, past, past)
+    utimesSync(join(addedLater, 'b.bin'), past, past)
+
+    // 2) 已预览目录在预览后被重写了文件（即使时间戳未变导致仍符合孤儿规则）：指纹变更，不得删除
+    writeFileSync(oldFile, 'rewritten-after-preview')
+    utimesSync(oldFile, past, past)
+    const attempt1 = await sweepOrphanSnapshots({
+      tempRoot: root, startedAtMs, minAgeMs: 0, now, statOf,
+      deleteCandidates: true, expectedCandidates: preview.candidates,
+    })
+    assert.deepEqual(attempt1.removed, [], 'B08: rewritten candidate and unpreviewed folder must not be deleted')
+    assert.equal(attempt1.skipReason, 'changed-since-preview')
+    assert.equal(existsSync(old), true)
+    assert.equal(existsSync(addedLater), true)
+    assert.ok(attempt1.failed.some(f => f.name === 'dsh-workspace-changes-previewed' && f.error === 'changed-since-preview'))
+    assert.ok(attempt1.failed.some(f => f.name === 'dsh-workspace-changes-added-later' && f.error === 'unpreviewed-candidate'))
+
+    const unpreviewedAttempt = await sweepOrphanSnapshots({
+      tempRoot: root, startedAtMs, minAgeMs: 0, now, statOf,
+      deleteCandidates: true, expectedCandidates: [],
+    })
+    assert.equal(unpreviewedAttempt.skipReason, 'not-previewed')
+
+    // 3) 重新预览后与批次完全一致时允许删除
+    const freshPreview = await sweepOrphanSnapshots({ tempRoot: root, startedAtMs, minAgeMs: 0, now, statOf })
+    const attempt2 = await sweepOrphanSnapshots({
+      tempRoot: root, startedAtMs, minAgeMs: 0, now, statOf,
+      deleteCandidates: true, expectedCandidates: freshPreview.candidates,
+    })
+    assert.deepEqual(attempt2.removed.sort(), ['dsh-workspace-changes-added-later', 'dsh-workspace-changes-previewed'])
+    assert.equal(existsSync(old), false)
+    assert.equal(existsSync(addedLater), false)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+console.log('PASS B08: snapshot deletion verifies preview batch identity and skips changed or unpreviewed candidates')
+
+// B09(a)：helper 显式 --user-data-dir 与默认路径统一走 macOS/Windows 候选规则
+{
+  const helperApi = createRequire(import.meta.url)('../lib/helper.cjs')
+  assert.equal(helperApi.pickCookieDatabasePath('C:\\profile', 'win32', () => true), 'C:\\profile\\Network\\Cookies')
+  assert.equal(helperApi.pickCookieDatabasePath('/Users/a/profile', 'darwin', p => p === '/Users/a/profile/Network/Cookies'), '/Users/a/profile/Network/Cookies')
+  assert.equal(helperApi.pickCookieDatabasePath('/Users/a/profile', 'darwin', p => p === '/Users/a/profile/Cookies'), '/Users/a/profile/Cookies')
+  assert.equal(helperApi.pickCookieDatabasePath('/Users/a/profile', 'darwin', () => false), '/Users/a/profile/Cookies')
+}
+console.log('PASS B09a: helper explicit user-data-dir uses the same dual Cookie candidate selection on macOS')
+
+// B13：新宿主上报 readyHostPort 时，即使 9230 检查器先出现在监听列表也不误选 9230
+{
+  const withInspectorFirst = await runHelperScenario({
+    foreignListener: false, startNewHost: true, extraNewHostListeners: [9230], readyHostPort: 19001,
+  })
+  assert.equal(withInspectorFirst.operation.result, 'ok')
+  assert.equal(withInspectorFirst.operation.readyPort, 19001, 'B13: selects reported readyHostPort over earlier 9230 listener')
+
+  const inspectorOnly = await runHelperScenario({
+    foreignListener: false, startNewHost: true, newHostListener: false, extraNewHostListeners: [9230], readyHostPort: 19001,
+  })
+  assert.equal(inspectorOnly.operation.result, 'ok')
+  assert.equal(inspectorOnly.operation.reason, 'ready-without-port', 'B13: stays ready-without-port when only non-web listener 9230 exists')
+  assert.equal(inspectorOnly.operation.readyPort, null, 'B13: never fills readyPort with unrelated port 9230')
+}
+console.log('PASS B13: helper matches readyHostPort against host listeners instead of blindly picking 9230')

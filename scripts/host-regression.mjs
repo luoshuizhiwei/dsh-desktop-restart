@@ -42,7 +42,7 @@ const makeMarker = (restartId = 'restart-once', sessions = ['session-private-id'
   requestedAt: new Date(Date.now() - 1000).toISOString(), sessions,
 })
 
-async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, entryConfig = {}, env = {}, onRead = null } = {}) {
+async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, webPort = 19387, entryConfig = {}, env = {}, onRead = null } = {}) {
   let processQueryCalls = 0
   let settingsReads = 0
   let spawned = 0
@@ -164,6 +164,7 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
   })
   await module.link(async (specifier) => makeModule(nodeModules[specifier]))
   await module.evaluate()
+  const webServer = { port: webPort, register(spec) { routes.set(spec.path, spec); return () => routes.delete(spec.path) } }
   const ctx = {
     get(name) {
       if (name === 'agents' && knownTasks) return { get: () => agent, list: agentsList }
@@ -179,7 +180,7 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
       })
     },
     logger: () => ({ info() {}, warn() {}, error() {} }),
-    webServer: { port: 19387, register(spec) { routes.set(spec.path, spec); return () => routes.delete(spec.path) } },
+    webServer,
   }
   module.namespace.apply(ctx, { sweep: false, command: commandsEnabled, platformAuth: authThrows, ...entryConfig })
   const request = async (route, method, urlPath) => {
@@ -194,6 +195,7 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
     return { status: res.status, body }
   }
   return { module, timers, intervals, deliveries, disposers, routes, commands, request,
+    setWebPort: (port) => { webServer.port = port },
     queryCount: () => processQueryCalls, spawnCount: () => spawned, settingsReads: () => settingsReads }
 }
 
@@ -3290,6 +3292,34 @@ console.log('PASS S2-HOST: patchOp re-merges concurrent helper writes, preserves
 
   files.set(opFile, JSON.stringify({
     schema: 1, id, profileId, hostPid: 199, readyHostPid: 200, pid: 901,
+    phase: 'unknown', result: 'unknown', reason: 'ready-unconfirmed',
+    helperVerified: true,
+    startedAt: new Date(Date.now() - 60_000).toISOString(),
+    updatedAt: new Date(Date.now() - 5_000).toISOString(),
+    hostReadyAt: new Date(Date.now() - 45_000).toISOString(),
+    stages: {},
+  }))
+  const unknownAliveLite = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status?recoveryOnly=1')).body
+  assert.equal(unknownAliveLite.recoveryId, id, 'B11: unknown liveness (EPERM) still exposes recoveryId so late receipt proves liveness')
+  const unknownAck = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(id)}`)
+  assert.equal(unknownAck.status, 200)
+  assert.equal(JSON.parse(files.get(opFile)).result, 'ok')
+  assert.equal(JSON.parse(files.get(opFile)).reason, 'late-receipt')
+
+  files.set(opFile, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 199, readyHostPid: 200, pid: 901,
+    phase: 'unknown', result: 'unknown', reason: 'ready-unconfirmed',
+    helperVerified: true, relaunchAlive: false,
+    startedAt: new Date(Date.now() - 60_000).toISOString(),
+    updatedAt: new Date(Date.now() - 5_000).toISOString(),
+    hostReadyAt: new Date(Date.now() - 45_000).toISOString(),
+    stages: {},
+  }))
+  const deadLite = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status?recoveryOnly=1')).body
+  assert.equal(deadLite.recoveryId, null, 'B11: confirmed dead child (relaunchAlive=false) never exposes recoveryId')
+
+  files.set(opFile, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 199, readyHostPid: 200, pid: 901,
     phase: 'failed', result: 'failed', reason: 'relaunch-failed',
     startedAt: new Date(Date.now() - 60_000).toISOString(),
     updatedAt: new Date(Date.now() - 5_000).toISOString(),
@@ -3319,3 +3349,97 @@ console.log('PASS B11: late client recoveryId covers eligible ready-unconfirmed 
   for (const dispose of h.disposers) dispose()
 }
 console.log('PASS HISTORY-COUNT: status exposes historyCount when all recent runs lack valid timing samples')
+
+// B15：诊断摘要即使碰到含路径（含空格、正斜杠 Windows、/private/var）、可执行文件名与 PID 的日志/错误文本，也必须脱敏，同时保留 URL 与 readyHostPid
+{
+  const host = await boot({ restartId: null, authThrows: true })
+  files.set(`${stateDir}\\client-timing.log`, '2026-12-14T10:00:00.000Z err=C:\\Users\\alice\\AppData\\app.exe fwd=C:/Users/bob/Desktop/dsh readyHostPid=301 pid=43210 url=http://127.0.0.1:19387/dsh-desktop-restart/api/status\n')
+  files.set(`${stateDir}\\panel-probe.log`, '2026-12-14T10:00:01.000Z mac=/Users/alice/Library/Application Support/dsh priv=/private/var/folders/ab/c d/T/x\n')
+  const res = await host.request('/dsh-desktop-restart/api/diagnostics', 'GET', '/dsh-desktop-restart/api/diagnostics')
+  assert.equal(res.status, 200)
+  const text = String(res.body.text ?? '')
+  assert.doesNotMatch(text, /(?<![A-Za-z])[A-Za-z]:[\\/]/u, 'B15: diagnostics must scrub both backslash and forward-slash Windows paths')
+  assert.doesNotMatch(text, /\/Users\/alice|Application Support\/dsh/u, 'B15: diagnostics must scrub full POSIX paths including spaces')
+  assert.doesNotMatch(text, /\/private\/var\/folders/u, 'B15: diagnostics must scrub /private/var paths')
+  assert.doesNotMatch(text, /\.exe\b/iu, 'B15: diagnostics must scrub executable names')
+  assert.doesNotMatch(text, /\bpid=43210\b/u, 'B15: diagnostics must scrub standalone PIDs')
+  assert.match(text, /readyHostPid=301/u, 'B15: diagnostics keeps structured readyHostPid intact')
+  assert.match(text, /http:\/\/127\.0\.0\.1:19387\/dsh-desktop-restart\/api\/status/u, 'B15: diagnostics preserves localhost URLs')
+  assert.match(text, /<path>/u)
+  assert.match(text, /pid=<pid>/u)
+  for (const dispose of host.disposers) dispose()
+}
+console.log('PASS B15-DIAG: diagnostics summary scrubs paths, executables, and PIDs from tail logs')
+
+// B13：新宿主启动回执上报 readyHostPort（并在启动晚于监听时由 ?clientReady= 补写）
+{
+  const id = 'b13-host-port'
+  const opFile = `${stateDir}\\op-${id}.json`
+  files.set(markerPath, JSON.stringify(makeMarker(id)))
+  files.set(opFile, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 199, pid: 901, phase: 'ready', result: 'pending',
+    startedAt: new Date(Date.now() - 5000).toISOString(), updatedAt: new Date(Date.now() - 1000).toISOString(), stages: {},
+  }))
+  const h = await boot({ restartId: id })
+  const savedOp = JSON.parse(files.get(opFile))
+  assert.equal(savedOp.readyHostPort, 19387, 'B13: new host records ctx.webServer.port on op receipt')
+  for (const dispose of h.disposers) dispose()
+
+  const lateId = 'b13-late-port'
+  const lateOpFile = `${stateDir}\\op-${lateId}.json`
+  files.set(markerPath, JSON.stringify(makeMarker(lateId)))
+  files.set(lateOpFile, JSON.stringify({
+    schema: 1, id: lateId, profileId, hostPid: 199, pid: 901, phase: 'ready', result: 'pending',
+    startedAt: new Date(Date.now() - 5000).toISOString(), updatedAt: new Date(Date.now() - 1000).toISOString(), stages: {},
+  }))
+  const hDelayed = await boot({ restartId: lateId, webPort: null })
+  assert.equal(JSON.parse(files.get(lateOpFile)).readyHostPort, null, 'B13: starts null if webServer.port not ready at apply')
+  hDelayed.setWebPort(19402)
+  const lateAck = await hDelayed.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(lateId)}`)
+  assert.equal(lateAck.status, 200)
+  assert.equal(JSON.parse(files.get(lateOpFile)).readyHostPort, 19402, 'B13: clientReady backfills readyHostPort once server is listening')
+  for (const dispose of hDelayed.disposers) dispose()
+}
+console.log('PASS B13-HOST: new host reports ctx.webServer.port as readyHostPort')
+
+// B08：宿主侧删除必须绑定上一次预览批次（未先预览时传入空期望集合，不得删任何未预览目录）
+{
+  let lastSeenOptions = null
+  const h = await boot({
+    restartId: null,
+    sweepImpl: async (options) => {
+      lastSeenOptions = options
+      const preview = [{ name: 'dsh-workspace-changes-old', bytes: 32, files: 1, createdAtMs: 1, latestModifiedAtMs: 1 }]
+      if (!options.deleteCandidates) {
+        return { scanned: 1, candidates: preview, preview: { bytes: 32, files: 1 }, skipped: [], skipReason: 'preview-only', removed: [], failed: [], bytes: 0, files: 0, error: null, partial: false, prefiltered: 0 }
+      }
+      const expected = Array.isArray(options.expectedCandidates) ? options.expectedCandidates : []
+      return {
+        scanned: 1,
+        candidates: preview,
+        preview: { bytes: 32, files: 1 },
+        skipped: expected.length > 0 ? [] : [{ name: 'dsh-workspace-changes-old', reason: 'unpreviewed-candidate' }],
+        skipReason: expected.length > 0 ? null : 'not-previewed',
+        removed: expected.length > 0 ? ['dsh-workspace-changes-old'] : [],
+        failed: [],
+        bytes: expected.length > 0 ? 32 : 0,
+        files: expected.length > 0 ? 1 : 0,
+        error: null,
+        partial: false,
+        prefiltered: 0,
+      }
+    },
+  })
+  await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?sweepDelete=1')
+  const delWithoutPreview = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1&delete=1')
+  assert.equal(Array.isArray(lastSeenOptions.expectedCandidates), true, 'B08: delete without preview binds expectedCandidates array')
+  assert.deepEqual(Array.from(lastSeenOptions.expectedCandidates), [], 'B08: delete without preview binds empty expectedCandidates')
+  assert.equal(delWithoutPreview.body.last.skipReason, 'not-previewed', 'B08: delete without preview explains not-previewed')
+  assert.equal(delWithoutPreview.body.last.removed, 0, 'B08: nothing deleted without prior preview')
+  await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+  const delAfterPreview = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1&delete=1')
+  assert.equal(lastSeenOptions.expectedCandidates.length, 1, 'B08: delete after preview binds the previewed batch')
+  assert.equal(delAfterPreview.body.last.removed, 1)
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS B08-HOST: sweep deletion binds the prior preview batch and refuses unpreviewed deletes')
