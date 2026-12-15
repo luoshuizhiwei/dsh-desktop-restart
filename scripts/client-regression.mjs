@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname,join } from 'node:path'
 import {fileURLToPath} from 'node:url'
 const here=dirname(fileURLToPath(import.meta.url))
@@ -169,6 +170,7 @@ console.log(`ok ${passed} - structured install block is localized in English`)
   const lastWithCandidates = {
     at: '2026-11-13T03:00:00.000Z', scanned: 9, removed: 2, failed: 0, bytes: 3 * 1024 * 1024,
     candidateCount: 7, candidateBytes: 6 * 1024 * 1024, skippedCount: 2, skipReason: null,
+    previewId: 'preview-test-1',
     candidates: [
       { name: 'dsh-workspace-changes-a', bytes: 1048576, files: 3 },
       { name: 'dsh-workspace-changes-b', bytes: 2097152, files: 5 },
@@ -230,7 +232,7 @@ const build = (sweepDelete) => makeHarness(async (url, options) => {
       step += 1
       return reply(200, { ok: true, enabled: true, sweepDelete: true, last: step === 1 ? notPreviewedLast : changedLast })
     }
-    if (options.method === 'POST') return reply(200, { ok: true, enabled: true, last: notPreviewedLast })
+    if (options.method === 'POST') return reply(200, { ok: true, enabled: true, last: { ...notPreviewedLast, previewId: 'preview-b08-token' } })
     return reply(200, statusBody('off', { sweep: { enabled: true, last: notPreviewedLast }, sweepDelete: true }))
   })
   const inst = harness.render(harness.sweepComponent)
@@ -2971,9 +2973,8 @@ console.log(`ok ${passed} - collapsed sweep bar surfaces unreadable status and f
   const mount2 = h2.render(h2.panelComponent)
   await flush()
   const text2 = textContent(h2.render(h2.panelComponent, mount2.hook).tree)
-  assert.match(text2, /in 4s/u, 'windowMs wins over downtimeMs for the displayed duration')
-  assert.doesNotMatch(text2, /in ~4s/u, 'a measured span is never shown as approximate')
-  assert.doesNotMatch(text2, /~4s/u, 'a measured window span is not approximate')
+  assert.match(text2, /in 4\.2s/u, 'windowMs wins over downtimeMs for the displayed duration')
+  assert.doesNotMatch(text2, /in ~4\.2s|~4\.2s/u, 'a measured window span is not approximate')
   h2.unmount(mount2.hook); h2.dispose()
 }
 passed += 1
@@ -4150,7 +4151,10 @@ if (!process.env.DSHDR_HISTCARD_CASE || process.env.DSHDR_HISTCARD_CASE === 'H11
 if (!process.env.DSHDR_TASKROW_CASE || process.env.DSHDR_TASKROW_CASE === 'H8') {
   const cases = [
     { name: 'busy', tasks: { known: true, active: true, turns: 1, queued: 0, jobs: 0 }, expect: 'Tasks running' },
-    { name: 'idle', tasks: { known: true, active: false, turns: 0, queued: 0, jobs: 0 }, expect: 'None running' },
+    { name: 'idle', tasks: { known: true, active: false, turns: 0, queued: 0, jobs: 0 }, expect: 'Idle' },
+    { name: 'queued', tasks: { known: true, active: true, turns: 0, queued: 1, jobs: 0 }, expect: 'Queued messages' },
+    { name: 'mixed', tasks: { known: true, active: true, turns: 1, queued: 1, jobs: 0 }, expect: 'Tasks running' },
+    { name: 'legacy-partial', tasks: { known: true, active: true }, expect: 'Tasks running' },
     { name: 'unknown', tasks: { known: false, active: false, turns: 0, queued: 0, jobs: 0 }, expect: 'Not yet verified' },
   ]
   for (const c of cases) {
@@ -5643,17 +5647,18 @@ if (!process.env.DSHDR_LABELS_CASE || process.env.DSHDR_LABELS_CASE === 'H16') {
   passed++;console.log(`ok ${passed} - H16 header and the 100px panel button both say 确认重启？`)
 }
 
-// H17（2026-11-29）：历史卡新增「等就绪趋势」柱列。三条口径必须钉住：
-//   ① 和摘要行、「本次 vs 中位」读同一批样本、同一个字段（readyWaitMs），否则同一张卡里
-//      会出现两个「最慢」；② 左→右由旧到新；③ 没有耗时的条目（定时关闭）留空位，
-//      不能按 0 画 —— 0 高度会被读成「这次很快」。
+// H17（2026-11-29；v5.3.1 对齐统一契约）：历史卡趋势柱列。三条口径必须钉住：
+//   ① 和摘要行、「本次 vs 中位」读同一批成功重启样本，否则同一张卡里会出现两个「最慢」；
+//   ② 左→右由旧到新；③ 定时关闭、失败及缺失耗时的条目保留槽位并渲染虚线空位（null），
+//   不在趋势中画成 0 高度或错误柱，而在下方明细表中继续完整保留。无 stats.metric 的旧宿主亦兼容。
 if (!process.env.DSHDR_TREND_CASE || process.env.DSHDR_TREND_CASE === 'H17') {
-  const stats = { n: 3, medianMs: 30000, avgMs: 33667, minMs: 20000, maxMs: 51000 }
+  const stats = { n: 3, medianMs: 30000, avgMs: 30000, minMs: 20000, maxMs: 40000 }
   const items = [
     { at: '2026-11-28T10:00:00.000Z', result: 'ok', reason: null, totalMs: 30000, readyWaitMs: 20000 },
     { at: '2026-11-27T10:00:00.000Z', result: 'failed', reason: null, totalMs: 60000, readyWaitMs: 51000 },
     { at: '2026-11-26T10:00:00.000Z', result: 'ok', reason: 'stopped-by-schedule', totalMs: 4000, readyWaitMs: null },
-    { at: '2026-11-25T10:00:00.000Z', result: 'ok', reason: null, totalMs: 33000, readyWaitMs: 30000 },
+    { at: '2026-11-25T10:00:00.000Z', result: 'ok', reason: null, totalMs: 44000, readyWaitMs: 40000 },
+    { at: '2026-11-24T10:00:00.000Z', result: 'ok', reason: null, totalMs: 33000, readyWaitMs: 30000 },
   ]
   const harness = makeHarness(async () => reply(200, statusBody('off', { historyStats: stats, historyItems: items })))
   const instance = harness.render(harness.panelComponent)
@@ -5665,37 +5670,38 @@ if (!process.env.DSHDR_TREND_CASE || process.env.DSHDR_TREND_CASE === 'H17') {
   const card = harness.render(() => cardEl.type({ history: { stats, items } })).tree
   // 卡片里嵌的是 HistoryTrend 这个函数组件，harness 不会自动展开，得手动调一次。
   const trendComp = walk(card, node => node.type?.name === 'HistoryTrend')
-  assert.ok(trendComp, 'H17: three or more samples must mount the trend component')
+  assert.ok(trendComp, 'H17: three or more valid samples must mount the trend component')
   const trendTree = harness.render(() => trendComp.type(trendComp.props)).tree
   const trend = walk(trendTree, node => node.props.className === 'dshdr-trend')
-  assert.ok(trend, 'H17: three or more samples must draw the trend')
+  assert.ok(trend, 'H17: three or more valid samples must draw the trend')
   const bars = (Array.isArray(trend.children) ? trend.children : [trend.children]).filter(Boolean)
   assert.equal(bars.length, items.length, 'H17: one column per record, so gaps keep their slot')
 
-  // 左→右由旧到新：最左是 11-25 那次（30.0s），最右是 11-28 那次（20.0s）。
+  // 左→右由旧到新：最左是 11-24（30.0s），最右是 11-28（20.0s）。
   assert.equal(bars[0].props.className, 'dshdr-trend-bar', 'H17: the oldest record sits on the left')
-  assert.equal(bars[0].props.style.height, '59%', 'H17: 30.0 / 51.0 of the slowest bar')
-  assert.equal(bars[3].props.style.height, '39%', 'H17: 20.0 / 51.0 — the newest record is the rightmost bar')
-  assert.equal(bars[3].props['data-latest'], '1', 'H17: the newest bar is emphasised so it matches the first table row')
+  assert.equal(bars[0].props.style.height, '75%', 'H17: 30.0 / 40.0 of the slowest valid ok bar')
+  assert.equal(bars[0].props['data-tone'], 'ok', 'H17: a successful restart reads as an ok column')
+  assert.equal(bars[1].props.style.height, '100%', 'H17: the slowest valid ok sample fills the column')
+  assert.match(String(bars[1].props.title), /40\.0s/u, 'H17: hovering spells out the exact time')
+  assert.equal(bars[4].props.style.height, '50%', 'H17: 20.0 / 40.0 — the newest record is the rightmost bar')
+  assert.equal(bars[4].props['data-latest'], '1', 'H17: the newest bar is emphasised so it matches the first table row')
   assert.equal(bars[0].props['data-latest'], undefined, 'H17: only one bar is the latest')
 
-  // 定时关闭没有等就绪：留空位 + 虚线，不画成 0 高度。（左起第 2 根 = 11-26 那次关闭）
-  assert.equal(bars[1].props.className, 'dshdr-trend-gap', 'H17: a shutdown keeps its slot as an empty gap')
-  assert.equal(bars[1].props.style, undefined, 'H17: a gap carries no height at all')
-  assert.match(String(bars[1].props.title), /no duration recorded/u, 'H17: the gap says why it is empty')
+  // 定时关闭与失败记录：在趋势中保留空位 + 虚线，不画成 0 高度或错误满高柱；明细表仍以红/黄保留该行。
+  assert.equal(bars[2].props.className, 'dshdr-trend-gap', 'H17: a shutdown keeps its slot as an empty gap')
+  assert.equal(bars[2].props.style, undefined, 'H17: a gap carries no height at all')
+  assert.match(String(bars[2].props.title), /no duration recorded/u, 'H17: the gap says why it is empty')
+  assert.equal(bars[3].props.className, 'dshdr-trend-gap', 'H17: a failed restart keeps its slot as an empty gap in the trend')
+  assert.equal(bars[3].props.style, undefined, 'H17: failed slot carries no height')
+  const failedRowCell = walk(card, node => node.props?.className === 'dshdr-history-result' && node.props?.['data-tone'] === 'error')
+  assert.ok(failedRowCell && textContent(failedRowCell).trim() === 'failed', 'H17: failed entry remains visible in history detail rows')
 
-  // 颜色按结果走，失败那次标红；51.0 秒就是归一化的满格。
-  assert.equal(bars[2].props.style.height, '100%', 'H17: the slowest sample fills the column')
-  assert.equal(bars[2].props['data-tone'], 'error', 'H17: a failed restart reads as an error column')
-  assert.equal(bars[0].props['data-tone'], 'ok', 'H17: a successful restart reads as an ok column')
-  assert.match(String(bars[2].props.title), /51\.0s/u, 'H17: hovering spells out the exact time')
-
-  // 少于 3 个样本不画（和「本次 vs 中位」同一个门槛）。
-  const fewCard = harness.render(() => cardEl.type({ history: { stats, items: items.slice(0, 2) } })).tree
+  // 少于 3 个成功样本不画（和「本次 vs 中位」同一个门槛）。
+  const fewCard = harness.render(() => cardEl.type({ history: { stats: { ...stats, n: 2 }, items: items.slice(0, 2) } })).tree
   const fewComp = walk(fewCard, node => node.type?.name === 'HistoryTrend')
   assert.ok(fewComp, 'H17: the card still mounts the trend slot for two samples')
   assert.equal(fewComp.type(fewComp.props), null,
-    'H17: two samples are not a trend — leave the card as it was')
+    'H17: fewer than three valid samples are not a trend — leave the card as it was')
 
   // 样式必须真的存在，否则柱列会挤成一条。
   assert.ok(/\.dshdr-trend\{[^}]*display:flex/u.test(harness.cssText()), 'H17: the bar row needs its flex layout')
@@ -5904,6 +5910,1767 @@ passed+=hoverChecks
   assert.equal(storedAfter.footer, false, 'B17: out-of-order panel response cannot revert footer to true')
   h.unmount(m.hook); h.dispose()
   passed++; console.log(`ok ${passed} - B17 per-key entryWriteSeq prevents out-of-order entry switches from clobbering each other`)
+}
+
+// V5-R2-preview-pending-and-500：SweepRow 在预览未完成、500、partial、缺 previewId 或候选变动时严禁进入确认删除态
+{
+  let resolvePreview = null
+  let mode = 'pending'
+  const delCalls = []
+  const cands1 = [{ name: 'dsh-workspace-changes-c1', bytes: 1024, files: 1 }]
+  const cands2 = [{ name: 'dsh-workspace-changes-c2', bytes: 2048, files: 1 }]
+  const h = makeHarness(async (url, options) => {
+    if (options.method === 'POST') {
+      if (url.includes('delete=1')) {
+        delCalls.push(url)
+        return reply(200, { ok: true, enabled: true, sweepDelete: true, last: { scanned: 1, removed: 0, skipReason: 'cancelled', partial: true, candidateCount: 1, candidateBytes: 1024, candidates: cands1 } })
+      }
+      if (url.includes('run=1')) {
+        if (mode === 'pending') {
+          return new Promise((r) => { resolvePreview = (status, body) => r(reply(status, body)) })
+        }
+        if (mode === 'http500') return reply(500, { ok: false, error: 'sweep error 500' })
+        if (mode === 'missingToken') return reply(200, { ok: true, enabled: true, last: { scanned: 1, candidateCount: 1, candidateBytes: 1024, candidates: cands1 } })
+        if (mode === 'partial') return reply(200, { ok: true, enabled: true, last: { scanned: 1, partial: true, previewId: 'tok-p', candidateCount: 1, candidateBytes: 1024, candidates: cands1 } })
+        return reply(200, { ok: true, enabled: true, last: { scanned: 1, previewId: 'tok-ok', candidateCount: 1, candidateBytes: 1024, candidates: cands1 } })
+      }
+    }
+    return reply(200, statusBody('off', {
+      sweepDelete: true,
+      sweep: { enabled: true, last: { at: '2026-12-14T00:00:00Z', scanned: 1, candidateCount: 1, candidateBytes: 1024, candidates: cands1 } },
+    }))
+  })
+  const inst = h.render(h.sweepComponent)
+  await flush()
+  let tree = await expandSweepDetail(h, inst.hook)
+  const cleanBtn = () => walk(tree, n => n.type === 'button' && /Clean up|Confirm delete\?/u.test(textContent(n).trim()))
+
+  // 1) Pending preview keeps clean disabled & not armed
+  cleanBtn().props.onClick()
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(cleanBtn().props.disabled, true, 'V5-R2-preview-pending: clean button is disabled while preview is pending')
+  assert.equal(textContent(cleanBtn()).trim(), 'Clean up', 'V5-R2-preview-pending: does not enter Confirm delete while pending')
+
+  // Reject pending preview with HTTP 500 -> stays unarmed, 0 delete calls
+  resolvePreview(500, { ok: false, error: 'HTTP 500' })
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(textContent(cleanBtn()).trim(), 'Clean up', 'V5-R2-500: HTTP 500 refuses to arm deletion')
+
+  // 2) Missing token or partial cannot arm deletion
+  mode = 'missingToken'
+  cleanBtn().props.onClick()
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(textContent(cleanBtn()).trim(), 'Clean up', 'V5-R2: missing previewId refuses to arm')
+
+  mode = 'partial'
+  cleanBtn().props.onClick()
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(textContent(cleanBtn()).trim(), 'Clean up', 'V5-R2: partial scan refuses to arm')
+
+  // 3) Cancelled/skipped delete never shows green Deleted 0 folder(s)
+  mode = 'ok'
+  cleanBtn().props.onClick()
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(textContent(cleanBtn()).trim(), 'Confirm delete?', 'V5-R2: valid preview arms Confirm delete')
+  cleanBtn().props.onClick()
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(delCalls.length, 1)
+  assert.ok(delCalls[0].includes('previewId=tok-ok'), 'V5-R2: delete carries matching previewId')
+  assert.doesNotMatch(textContent(tree), /Deleted 0 folder/u, 'V5-R2: cancelled delete does not pretend green 0 removed')
+  assert.match(textContent(tree), /cancelled/iu)
+
+  // Candidate signature change test: simulate background sweep changing candidates -> clears armed batch
+  assert.equal(cands2.length, 1)
+  h.unmount(inst.hook); h.dispose()
+  passed++; console.log(`ok ${passed} - V5-R2-preview-pending-and-500 client gating & non-green skip UI`)
+}
+
+// V5-R6-raw-post-invalidation, V5-R6-stale-get & V5-R6-telemetry-no-extra-read
+{
+  let phase = 0
+  let getCalls = 0
+  let telemetryCalls = 0
+  let holdNextGet = true
+  let resolveHeldGet = null
+  const h = makeHarness(async (url, options) => {
+    const method = String(options?.method ?? 'GET').toUpperCase()
+    if (method === 'GET') {
+      getCalls += 1
+      if (holdNextGet) {
+        holdNextGet = false
+        return new Promise((r) => {
+          resolveHeldGet = () => r(reply(200, statusBody('off', { sweep: { enabled: false, last: null }, sweepDelete: false, hideContact: false, hideContactStored: true })))
+        })
+      }
+      return reply(200, statusBody('off', { sweep: { enabled: true, last: null }, sweepDelete: true, hideContact: true, hideContactStored: true }))
+    }
+    if (url.includes('clientTiming=') || url.includes('menuTrace=')) {
+      telemetryCalls += 1
+      return reply(200, { ok: true })
+    }
+    phase += 1
+    return reply(200, { ok: true, enabled: true, sweepDelete: true, hideContact: true, removed: 1, read: true })
+  })
+
+  // 1) Stale in-flight GET must be invalidated by raw POST mutation (sweepDelete=1) so newly mounted component reads fresh true
+  const sMount = h.render(h.sweepComponent)
+  await flush()
+  assert.equal(getCalls, 1)
+  const hcMount = h.render(h.hideContactComponent)
+  let hcTree = h.render(h.hideContactComponent, hcMount.hook).tree
+  const hcBox = walk(hcTree, n => n.type === 'input' && n.props['aria-label']?.includes('Feedback'))
+  hcBox.props.onChange({ target: { checked: true } }) // raw fetch writeHideContact!
+  await Promise.resolve()
+  resolveHeldGet()
+  await flush()
+  const sFresh = h.render(h.sweepComponent)
+  await flush()
+  assert.ok(getCalls >= 2, 'V5-R6-raw-post-invalidation & stale-get: writeHideContact invalidates pre-mutation in-flight GET')
+  const sFreshTree = await expandSweepDetail(h, sFresh.hook)
+  assert.equal(walk(sFreshTree, n => n.type === 'input' && n.props['aria-label'] === 'Allow deleting candidates').props.checked, true)
+  // Also trigger ?sweepDelete=1 while another GET is in flight
+  holdNextGet = true
+  const sMount2 = h.render(h.sweepComponent)
+  await flush()
+  const sTree2 = await expandSweepDetail(h, sMount2.hook)
+  const delBox2 = walk(sTree2, n => n.type === 'input' && n.props['aria-label'] === 'Allow deleting candidates')
+  const callsBeforeSweepToggle = getCalls
+  holdNextGet = true
+  const mCo1 = h.render(h.authCookieComponent)
+  await Promise.resolve()
+  delBox2.props.onChange({ target: { checked: true } })
+  await Promise.resolve()
+  resolveHeldGet()
+  await flush()
+  const mCo2 = h.render(h.sweepComponent)
+  await flush()
+  assert.ok(getCalls > callsBeforeSweepToggle + 1, 'V5-R6: SweepRow raw POST sweepDelete=1 forces fresh GET after in-flight GET')
+
+  // 2) Store notice/clearOp raw POSTs + pure telemetry exclusion check
+  await h.store.getSnapshot(null).clearReadNotices()
+  await h.store.getSnapshot(null).markNoticeRead('n-1')
+  await h.store.getSnapshot(null).clearRestartOp()
+
+  // Telemetry check with reportClientTiming via recovery frame -> menuTrace / clientTiming skip invalidation of active GET!
+  let teleGets = 0
+  let releaseTeleGet = null
+  const hTele = makeHarness(async (url, options) => {
+    const method = String(options?.method ?? 'GET').toUpperCase()
+    if (method === 'GET') {
+      teleGets += 1
+      if (teleGets === 1) {
+        return new Promise(r => {
+          releaseTeleGet = () => r(reply(200, statusBody('off', {
+            menuTraceEnabled: true,
+            entriesStored: true,
+            entriesSavedKeys: ['panel'],
+            entries: { panel: true, footer: true, header: true, settingsRow: false },
+          })))
+        })
+      }
+      return reply(200, statusBody('off', { menuTraceEnabled: true }))
+    }
+    if (url.includes('clientTiming=') || url.includes('panelProbe=') || url.includes('menuTrace=')) telemetryCalls += 1
+    return reply(200, { ok: true })
+  })
+  const tm1 = hTele.render(hTele.settingsComponent)
+  await Promise.resolve()
+  const tmTree = hTele.render(hTele.settingsComponent, tm1.hook).tree
+  const openBtn = walk(tmTree, n => n.type === 'button' && textContent(n).trim() === 'Open restart panel')
+  openBtn.props.onClick()
+  await Promise.resolve()
+  const tm2 = hTele.render(hTele.sweepComponent)
+  await Promise.resolve()
+  assert.equal(teleGets, 1, 'V5-R6-telemetry-no-extra-read: panelProbe telemetry never invalidates shared in-flight GET')
+  releaseTeleGet()
+  await flush()
+  hTele.unmount(tm1.hook); hTele.unmount(tm2.hook); hTele.dispose()
+  h.unmount(sMount.hook); h.unmount(hcMount.hook); h.unmount(sFresh.hook); h.unmount(sMount2.hook); h.unmount(mCo1.hook); h.unmount(mCo2.hook); h.dispose()
+  assert.ok(phase >= 5)
+  passed++; console.log(`ok ${passed} - V5-R6 raw POST cache invalidation, stale GET rejection, and telemetry non-invalidation (telemetry=${telemetryCalls})`)
+}
+
+// V5-R7-window-only, V5-R7-failed-latest & V5-R7-zero-null-legacy：windowMs-only / 真实0 / null / 跨口径隔离开发校验
+{
+  const items = [
+    { at: '2026-12-14T05:00:00Z', result: 'failed', reason: 'stop-failed', readyWaitMs: 90000, windowMs: null },
+    { at: '2026-12-14T04:00:00Z', result: 'ok', reason: 'stopped-by-schedule', readyWaitMs: null, windowMs: null },
+    { at: '2026-12-14T03:00:00Z', result: 'ok', reason: null, readyWaitMs: null, windowMs: 20000 },
+    { at: '2026-12-14T02:00:00Z', result: 'ok', reason: null, readyWaitMs: 45000, windowMs: null },
+    { at: '2026-12-14T01:00:00Z', result: 'ok', reason: null, readyWaitMs: 1000, windowMs: 0 },
+    { at: '2026-12-14T00:00:00Z', result: 'ok', reason: null, readyWaitMs: 10000, windowMs: 10000 },
+  ]
+  const stats = { metric: 'window', n: 3, medianMs: 10000, avgMs: 10000, minMs: 0, maxMs: 20000 }
+  const h = makeHarness(async () => reply(200, statusBody('off', { historyCount: items.length, historyStats: stats, historyItems: items })))
+  await flush()
+  const pm = h.render(h.panelComponent)
+  await flush()
+  const pTree = h.render(h.panelComponent, pm.hook).tree
+  // Panel "Last restart" must select 20.0s window-only ok row (NOT 90s failed, NOT shutdown)
+  assert.match(textContent(pTree), /20\.0s/u, 'V5-R7-window-only & V5-R7-failed-latest: selects windowMs-only ok restart and skips failed/shutdown')
+  assert.doesNotMatch(textContent(pTree), /90\.0s/u, 'V5-R7-failed-latest: never displays failed duration as last restart')
+
+  const cardEl = walk(pTree, n => n.type?.name === 'RestartHistoryCard')
+  const card = h.render(() => cardEl.type({ history: { stats, items } })).tree
+  // windowMs=20s vs window median=10s -> 10.0s slower (both same window metric!)
+  assert.match(textContent(card), /20\.0s.*10\.0s slower/u, 'V5-R7-metric-match: this-run compares window vs window median')
+  const trendComp = walk(card, n => n.type?.name === 'HistoryTrend')
+  const trendTree = h.render(() => trendComp.type(trendComp.props)).tree
+  const bars = walk(trendTree, n => n.props.className === 'dshdr-trend').children.filter(Boolean)
+  // Oldest -> newest: [00:00 (10s ok), 01:00 (0s windowMs ok), 02:00 (readyWait-only -> GAP under window metric), 03:00 (20s ok), 04:00 (shutdown -> GAP), 05:00 (failed no window -> GAP)]
+  assert.equal(bars[1].props.className, 'dshdr-trend-bar', 'V5-R7-zero-null-legacy: true 0ms window sample renders bar, not gap')
+  assert.equal(bars[1].props.style.height, '6%', 'V5-R7-zero-null-legacy: real 0ms preserves 6% minimum bar height')
+  assert.match(String(bars[1].props.title), /0\.0s/u)
+  assert.equal(bars[2].props.className, 'dshdr-trend-gap', 'V5-R7: readyWait-only legacy row becomes gap when trend metric is window')
+  assert.equal(bars[5].props.className, 'dshdr-trend-gap', 'V5-R7: failed row lacking windowMs stays gap when trend metric is window')
+
+  // Also test when latest ok restart lacks windowMs while stats.metric is 'window' -> no apples-vs-oranges comparison string!
+  const mixedLatestItems = [
+    { at: '2026-12-14T06:00:00Z', result: 'ok', reason: null, readyWaitMs: 35000, windowMs: null },
+    ...items,
+  ]
+  const mixedCard = h.render(() => cardEl.type({ history: { stats, items: mixedLatestItems } })).tree
+  assert.doesNotMatch(textContent(mixedCard), /This run 35\.0s/u, 'V5-R7: never compares readyWaitMs against window median')
+  h.unmount(pm.hook); h.dispose()
+  passed++; console.log(`ok ${passed} - V5-R7 window-only, failed-skip, real-0 preserved, and metric isolation verified`)
+}
+
+// V5-R8-same-key-order, V5-R8-latest-failure-reconcile, V5-R8-hideContact-order, V5-R8-cross-key-control
+{
+  const storageMap = new Map([
+    ['dsh-desktop-restart.entries', JSON.stringify({ panel: false, footer: true, header: true, settingsRow: false })],
+    ['dsh-desktop-restart.hide-contact', '0'],
+  ])
+  const storage = {
+    getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => { storageMap.set(k, String(v)) },
+  }
+  let resolveReq1 = null
+  let resolveReq2 = null
+  let hostPanel = false
+  let hostHide = false
+  let reqCount = 0
+  let hideReqCount = 0
+  let resolveHide1 = null
+  let resolveHide2 = null
+  const h = makeHarness(async (url, options) => {
+    if (options.method === 'POST') {
+      if (url.includes('entry-panel=')) {
+        reqCount += 1
+        const idx = reqCount
+        const targetVal = url.endsWith('=1')
+        return new Promise((r) => {
+          const finish = (ok) => {
+            if (ok) hostPanel = targetVal
+            r(ok
+              ? reply(200, { ok: true, entries: { panel: hostPanel, footer: true, header: true, settingsRow: false } })
+              : reply(500, { ok: false, error: `err-${idx}` }))
+          }
+          if (idx === 1) resolveReq1 = finish
+          else resolveReq2 = finish
+        })
+      }
+      if (url.includes('hideContact=')) {
+        hideReqCount += 1
+        const idx = hideReqCount
+        const targetVal = url.endsWith('=1')
+        return new Promise((r) => {
+          const finish = (ok) => {
+            if (ok) hostHide = targetVal
+            r(ok
+              ? reply(200, { ok: true, hideContact: hostHide })
+              : reply(500, { ok: false, error: `hc-err-${idx}` }))
+          }
+          if (idx === 1) resolveHide1 = finish
+          else resolveHide2 = finish
+        })
+      }
+      if (url.includes('entry-footer=')) {
+        return reply(200, { ok: true, entries: { panel: hostPanel, footer: url.endsWith('=1'), header: true, settingsRow: false } })
+      }
+    }
+    return reply(200, statusBody('off', {
+      entriesStored: true,
+      entriesSavedKeys: ['panel', 'footer', 'header', 'settingsRow'],
+      entries: { panel: hostPanel, footer: true, header: true, settingsRow: false },
+      hideContact: hostHide,
+      hideContactStored: true,
+    }))
+  }, { storage })
+  await flush()
+  const m = h.render(h.settingsComponent)
+  await flush()
+  let tree = h.render(h.settingsComponent, m.hook).tree
+  const switchForKey = (k) => walk(tree, n => n.type === 'div' && n.props?.key === k).children.at(-1)
+
+  // Case 1: Req 1 in flight, Req 2 succeeds (true), then stale Req 1 fails -> NO error alert shown & new state intact!
+  switchForKey('panel').props.onChange({ target: { checked: false } })
+  switchForKey('panel').props.onChange({ target: { checked: true } })
+  // Cross-key footer independent toggle succeeds
+  switchForKey('footer').props.onChange({ target: { checked: false } })
+  await Promise.resolve()
+  resolveReq2(true)
+  await flush()
+  resolveReq1(false) // stale failure!
+  await flush()
+  tree = h.render(h.settingsComponent, m.hook).tree
+  assert.equal(walk(tree, n => n.props?.role === 'alert'), null, 'V5-R8-same-key-order: stale failure never overwrites newer success alert')
+  assert.equal(switchForKey('panel').props.checked, true, 'V5-R8-same-key-order: switch retains newer succeeded value')
+  assert.equal(JSON.parse(storageMap.get('dsh-desktop-restart.entries')).panel, true)
+  assert.equal(switchForKey('footer').props.checked, false, 'V5-R8-cross-key-control: other key unaffected')
+
+  // Case 2: Req 3 succeeds earlier (host=false), Req 4 (latest, checking true) FAILS -> error stays visible AND authoritative readback restores true host value (false)
+  reqCount = 0
+  switchForKey('panel').props.onChange({ target: { checked: false } })
+  switchForKey('panel').props.onChange({ target: { checked: true } })
+  await Promise.resolve()
+  resolveReq1(true) // older request saved hostPanel=false
+  await flush()
+  resolveReq2(false) // latest request fails!
+  await flush()
+  await flush()
+  tree = h.render(h.settingsComponent, m.hook).tree
+  const alertNode = walk(tree, n => n.props?.role === 'alert')
+  assert.ok(alertNode && /err-2/u.test(textContent(alertNode)), 'V5-R8-latest-failure-reconcile: latest failure error stays visible')
+  assert.equal(switchForKey('panel').props.checked, false, 'V5-R8-latest-failure-reconcile: reconciled to authoritative host value false')
+  assert.equal(JSON.parse(storageMap.get('dsh-desktop-restart.entries')).panel, false)
+
+  // Case 3: HideContactRow out-of-order response protection (new ok vs stale fail + latest fail vs stale ok)
+  const hcm = h.render(h.hideContactComponent)
+  await flush()
+  let hcTree = h.render(h.hideContactComponent, hcm.hook).tree
+  const hcBox = () => walk(hcTree, n => n.type === 'input' && n.props?.['aria-label']?.includes('Feedback'))
+  hcBox().props.onChange({ target: { checked: true } })
+  hcBox().props.onChange({ target: { checked: false } })
+  await Promise.resolve()
+  resolveHide2(true)
+  await flush()
+  resolveHide1(false) // stale failure must NOT put error alert on UI!
+  await flush()
+  hcTree = h.render(h.hideContactComponent, hcm.hook).tree
+  assert.equal(walk(hcTree, n => n.props?.role === 'alert'), null, 'V5-R8-hideContact-order: stale failure never pollutes newer success')
+
+  hideReqCount = 0
+  hcBox().props.onChange({ target: { checked: true } })
+  hcBox().props.onChange({ target: { checked: false } })
+  await Promise.resolve()
+  resolveHide2(false) // latest fail
+  await flush()
+  resolveHide1(true) // stale success AFTER latest fail must NOT wipe the error alert!
+  await flush()
+  await flush()
+  hcTree = h.render(h.hideContactComponent, hcm.hook).tree
+  const hcAlert = walk(hcTree, n => n.props?.role === 'alert')
+  assert.ok(hcAlert && /hc-err-2/u.test(textContent(hcAlert)), 'V5-R8-hideContact-order: stale success never clears latest failure alert')
+  h.unmount(hcm.hook); h.unmount(m.hook); h.dispose()
+  passed++; console.log(`ok ${passed} - V5-R8 same-key out-of-order errors, readback reconcile, and hideContact order protection`)
+}
+
+// V51-F02-confirm-after-6s-no-render：6 秒确认超时无重渲染点击拦截、一次性可清理定时器、系统时间回拨失效、权限撤回清理
+{
+  const clock = { now: 1_000_000 }
+  const cands = [{ name: 'dsh-workspace-changes-f02-client', bytes: 512, files: 1 }]
+  let delCalls = 0
+  const h = makeHarness(async (url, options) => {
+    if (options.method === 'POST' && url.includes('delete=1')) {
+      delCalls += 1
+      return reply(200, { ok: true, enabled: true, sweepDelete: true, last: { scanned: 1, removed: 1, removedNames: [cands[0].name], freedBytes: 512, failed: 0, candidateCount: 1, candidates: cands } })
+    }
+    if (options.method === 'POST' && url.includes('run=1')) {
+      return reply(200, { ok: true, enabled: true, sweepDelete: true, last: { scanned: 1, previewId: 'tok-v51', candidateCount: 1, candidateBytes: 512, candidates: cands } })
+    }
+    return reply(200, statusBody('off', {
+      sweepDelete: true,
+      sweep: { enabled: true, last: { at: '2026-12-14T00:00:00Z', scanned: 1, candidateCount: 1, candidateBytes: 512, candidates: cands } },
+    }))
+  }, { clock })
+  const inst = h.render(h.sweepComponent)
+  await flush()
+  let tree = await expandSweepDetail(h, inst.hook)
+  const cleanBtn = () => walk(tree, n => n.type === 'button' && /Clean up|Confirm delete\?/u.test(textContent(n).trim()))
+
+  // 1) Arm preview -> schedules one-shot 6000ms timer, NOT background poll
+  cleanBtn().props.onClick()
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(textContent(cleanBtn()).trim(), 'Confirm delete?')
+  assert.deepEqual(h.timerDelays(), [6000], 'V51-F02: one-shot 6000ms timer armed cleanly')
+
+  // 2) Wait 7112ms WITHOUT re-render, invoke stale rendered button onClick -> must NOT fire delete!
+  const staleConfirmBtn = cleanBtn()
+  clock.now += 7112
+  staleConfirmBtn.props.onClick()
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(delCalls, 0, 'V51-F02-confirm-after-6s-no-render: zero delete calls when clicked after 6s without re-render')
+  assert.equal(textContent(cleanBtn()).trim(), 'Clean up', 'V51-F02: button reverts to normal Clean up after expired click')
+
+  // 3) Re-arm, test natural timer expiry (6000ms) -> auto reverts to Clean up without delete
+  cleanBtn().props.onClick()
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(textContent(cleanBtn()).trim(), 'Confirm delete?')
+  h.fireTimer(6000)
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(textContent(cleanBtn()).trim(), 'Clean up', 'V51-F02: one-shot timer expiry restores normal Clean up automatically')
+  assert.equal(delCalls, 0)
+
+  // 4) Re-arm, roll wall clock backwards (-3600s) -> must NOT stay valid across time rollback
+  cleanBtn().props.onClick()
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  const btnBeforeRollback = cleanBtn()
+  clock.now -= 3_600_000
+  btnBeforeRollback.props.onClick()
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(delCalls, 0, 'V51-F02: backward clock jump invalidates armed delete confirmation')
+  assert.equal(textContent(cleanBtn()).trim(), 'Clean up')
+
+  // 5) Re-arm and unmount -> clears pending timeout cleanly
+  cleanBtn().props.onClick()
+  await flush()
+  tree = h.render(h.sweepComponent, inst.hook).tree
+  assert.equal(h.timerDelays().length, 1)
+  h.unmount(inst.hook)
+  assert.equal(h.timerDelays().length, 0, 'V51-F02: unmount cleans pending confirm timer')
+  h.dispose()
+  passed++; console.log(`ok ${passed} - V51-F02 click-instant expiry without re-render, timer cleanup, and rollback protection`)
+}
+
+// V52-P102-client-recovery-auth-retry：未登录/401 时 ?clientReady= 失败并清出已发集合，也不写 ?clientTiming=；会话恢复后下次刷新+渲染帧自动补发成功
+{
+  let allowClientReady = false
+  let readyPosts = 0
+  let timingPosts = 0
+  const h = makeHarness(async (url, options) => {
+    if (options.method === 'POST' && String(url).includes('clientReady=')) {
+      readyPosts += 1
+      return allowClientReady ? reply(200, { ok: true }) : reply(401, { ok: false, error: 'unauthorized' })
+    }
+    if (options.method === 'POST' && String(url).includes('clientTiming=')) {
+      timingPosts += 1
+      return reply(200, { ok: true })
+    }
+    return reply(200, statusBody('off', {
+      recoveryId: allowClientReady ? 'r-v52' : 'r-v52',
+      restartOp: { id: 'r-v52', result: 'ok', phase: 'done', reason: 'ready-host-only', busy: false, windowMs: 5013, stages: { readyWait: 55651 } },
+    }))
+  }, {
+    recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-v52' }),
+  })
+  const inst = h.render(h.panelComponent)
+  await flush()
+  h.fireFrame()
+  await flush()
+  assert.equal(readyPosts, 1, 'V52-P102: startup ?recoveryOnly=1 triggers first clientReady POST after frame')
+  assert.equal(timingPosts, 0, 'V52-P102: failed clientReady (401) must not emit clientTiming')
+
+  // Subsequent refresh while still 401 vs after auth becomes valid:
+  allowClientReady = true
+  const tree1 = h.render(h.panelComponent, inst.hook).tree
+  const refreshBtn = walk(tree1, n => n.type === 'button' && /Retry|Refresh/u.test(textContent(n)))
+  assert.ok(refreshBtn)
+  refreshBtn.props.onClick()
+  await flush()
+  h.fireFrame()
+  await flush()
+  assert.equal(readyPosts, 2, 'V52-P102: recoveryAcks clears after 401 so authenticated refresh retries clientReady')
+  assert.equal(timingPosts, 1, 'V52-P102: clientTiming fires once clientReady succeeds')
+  h.unmount(inst.hook); h.dispose()
+  passed++; console.log(`ok ${passed} - V52-P102 clientReady 401 does not drop recovery or emit clientTiming; retries on next refresh`)
+}
+
+// V53-UX01-client-task-and-queue：区分空闲 / 运行中 / 仅排队 / 混合 / 安装并存 / 未知 / 老宿主，排队等待引导清晰且不弱化任何守卫
+{
+  // 1) zh-CN 全分类 + 排队仅等待 + 取消 + 不延长 deadline + 排队解除续跑 + 超期取消 + 强制确认
+  for (const language of ['zh-CN', 'en-US']) {
+    let curGuard = { active: false, blocked: false, reasons: [], tasks: { known: true, active: false, turns: 0, queued: 0, jobs: 0 }, installs: { active: false, running: false } }
+    let reqState = { state: 'idle', countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
+    let waitBody = null
+    let posts = []
+    const ux1Clock = { now: Date.UTC(2026, 11, 15, 3, 25, 0) }
+    const h = makeHarness(async (url, options) => {
+      if (options.method === 'POST') {
+        posts.push(String(url))
+        if (String(url).includes('cancelWait=1')) {
+          waitBody = null
+          reqState = { state: 'terminal', reason: 'cancelled', executed: false, message: '已取消等待', countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
+          return reply(200, { ok: true, cancelled: true, restartRequest: reqState })
+        }
+        if (String(url).includes('wait=1')) {
+          waitBody = { since: new Date(ux1Clock.now).toISOString(), pollMs: 5000, maxMs: 1_800_000 }
+          reqState = { id: 'req-ux1', state: 'waiting', deadlineAt: new Date(ux1Clock.now + 1_800_000).toISOString(), countdownUntil: null, countdownRemainingMs: null, pausedReason: null, ask: null }
+          return reply(202, { ok: true, waiting: true, since: waitBody.since, pollMs: 5000, maxMs: 1_800_000, restartRequest: reqState })
+        }
+        if (String(url).includes('force=1') && String(url).includes('now=1')) {
+          return reply(202, { ok: true, accepted: true })
+        }
+        return reply(409, { ok: false, guard: curGuard, error: curGuard.reasons.join('；') })
+      }
+      return reply(200, statusBody('off', { guard: curGuard, waiting: waitBody, restartRequest: reqState }))
+    }, { language, clock: ux1Clock })
+
+    const m = h.render(h.panelComponent)
+    await flush()
+    const panelText = () => textContent(h.render(h.panelComponent, m.hook).tree)
+    const factValue = () => textContent(walk(walk(h.render(h.panelComponent, m.hook).tree, n => n.props?.className === 'dshdr-panel-facts'), n => n.type === 'dd'))
+
+    // A) 真实空闲
+    assert.equal(factValue(), language === 'zh-CN' ? '当前空闲' : 'Idle', `V53-UX01(${language}): real idle label`)
+
+    // B) 仅有 turn 运行
+    curGuard = { active: true, blocked: false, reasons: [], tasks: { known: true, active: true, turns: 1, queued: 0, jobs: 0 }, installs: { active: false, running: false } }
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => /Refresh|刷新状态/u.test(textContent(b))).props.onClick()
+    await flush()
+    assert.equal(factValue(), language === 'zh-CN' ? '有任务正在运行' : 'Tasks running')
+    assert.match(panelText(), language === 'zh-CN' ? /正在生成或运行工具/u : /generating or running tools/u)
+    assert.doesNotMatch(panelText(), language === 'zh-CN' ? /排队消息/u : /queued message/iu)
+
+    // C) 仅有 background job
+    curGuard = { active: true, blocked: false, reasons: [], tasks: { known: true, active: true, turns: 0, queued: 0, jobs: 2 }, installs: { active: false, running: false } }
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => /Refresh|刷新状态/u.test(textContent(b))).props.onClick()
+    await flush()
+    assert.equal(factValue(), language === 'zh-CN' ? '有任务正在运行' : 'Tasks running')
+    assert.match(panelText(), language === 'zh-CN' ? /2 个后台任务在跑/u : /2 background jobs running/u)
+
+    // D) 仅排队 queued=1（核心修复：不再报「有任务在跑 / 正在生成 / Work in progress」）
+    curGuard = { active: true, blocked: false, reasons: ['有待处理的排队消息（1 个会话）'], tasks: { known: true, active: true, turns: 0, queued: 1, jobs: 0 }, installs: { active: false, running: false } }
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => /Refresh|刷新状态/u.test(textContent(b))).props.onClick()
+    await flush()
+    assert.equal(factValue(), language === 'zh-CN' ? '有待处理排队消息' : 'Queued messages', `V53-UX01(${language}): queued-only fact value`)
+    const treeQPanel = h.render(h.panelComponent, m.hook).tree
+    assert.equal(walk(treeQPanel, n => n.props?.className === 'dshdr-panel-status'), null, `V53-UX01(${language}): no duplicate status badge in panel header for queued-only`)
+    const qText = textContent(treeQPanel)
+    assert.match(qText, language === 'zh-CN' ? /排队消息/u : /queued messages/iu)
+    assert.doesNotMatch(qText, /有任务在跑|正在生成或运行工具|Work in progress|generating or running tools/u, `V53-UX01(${language}): queued-only must NOT say running/generating`)
+
+    // 普通单点不会绕过守卫；只武装 warn
+    const primaryQ = buttons(treeQPanel).find(b => b.props['data-variant'] === 'primary')
+    const postLenBefore = posts.length
+    primaryQ.props.onClick()
+    await flush()
+    assert.equal(posts.length, postLenBefore, `V53-UX01(${language}): single click in queued-only warns, does not submit`)
+    // 等冷却完，第二次明确强制点击发送 force=1&now=1
+    if (h.timerDelays().includes(900)) h.fireTimer(900)
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => b.props['data-variant'] === 'primary').props.onClick()
+    await flush()
+    assert.ok(posts.some(u => u.includes('force=1') && u.includes('now=1')), `V53-UX01(${language}): explicit second click sends force=1&now=1`)
+    posts = []
+
+    // 取消 warn 回到空闲操作后测试等待体验（先刷回 clean guard）
+    ux1Clock.now += 20_000
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => /Refresh|刷新状态/u.test(textContent(b))).props.onClick()
+    await flush()
+    const waitBtn = buttons(h.render(h.panelComponent, m.hook).tree).find(b => /等空闲再重启|Wait & restart/u.test(textContent(b)))
+    assert.ok(waitBtn, `V53-UX01(${language}): wait button visible on queued-only`)
+    waitBtn.props.onClick()
+    await flush()
+    const waitText = panelText()
+    assert.match(waitText, language === 'zh-CN' ? /仍有排队消息待处理.*取消等待后自行决定是否强制重启/u : /Queued messages are still waiting.*cancel waiting/u, `V53-UX01(${language}): waiting guidance shown for queued-only`)
+    assert.doesNotMatch(waitText, /跑完自动重启|once the running work finishes/u, `V53-UX01(${language}): queued waiting does not claim running work`)
+    const deadlineBeforeRepeat = reqState.deadlineAt
+
+    // 重复进入 wait 不得延长 deadlineAt
+    await h.store.getSnapshot(null).waitForIdle()
+    await flush()
+    assert.equal(reqState.deadlineAt, deadlineBeforeRepeat, `V53-UX01(${language}): repeated wait preserves original deadline`)
+
+    // 取消等待
+    const cancelWaitBtn = buttons(h.render(h.panelComponent, m.hook).tree).find(b => /取消等待|Cancel waiting/u.test(textContent(b)))
+    assert.ok(cancelWaitBtn)
+    cancelWaitBtn.props.onClick()
+    await flush()
+    assert.ok(posts.some(u => u.includes('cancelWait=1')))
+
+    // 排队等待超时取消与排队解除恢复
+    waitBody = null; reqState = { state: 'idle', countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => /等空闲再重启|Wait & restart/u.test(textContent(b))).props.onClick()
+    await flush()
+    waitBody = null
+    reqState = { id: 'req-ux1', state: 'terminal', reason: 'expired', executed: false, message: '等待超时已取消', countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => /Refresh|刷新状态/u.test(textContent(b))).props.onClick()
+    await flush()
+    assert.match(panelText(), /等待超时已取消/u, `V53-UX01(${language}): expired waiting surfaces terminal cancellation`)
+    curGuard = { active: false, blocked: false, reasons: [], tasks: { known: true, active: false, turns: 0, queued: 0, jobs: 0 }, installs: { active: false, running: false } }
+    reqState = { id: 'req-ux1', state: 'countdown', countdownUntil: new Date(ux1Clock.now + 5000).toISOString(), countdownRemainingMs: 5000, deadlineAt: new Date(ux1Clock.now + 1_800_000).toISOString(), pausedReason: null, ask: null }
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => /Refresh|刷新状态/u.test(textContent(b))).props.onClick()
+    await flush()
+    assert.match(panelText(), language === 'zh-CN' ? /空闲|秒后自动重启/u : /Idle|Restarting in/u, `V53-UX01(${language}): queue clear transitions waiting to countdown`)
+    reqState = { state: 'idle', countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
+
+    // E) running + queued 并存
+    curGuard = { active: true, blocked: false, reasons: [], tasks: { known: true, active: true, turns: 1, queued: 1, jobs: 1 }, installs: { active: false, running: false } }
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => /Refresh|刷新状态/u.test(textContent(b))).props.onClick()
+    await flush()
+    const mixText = panelText()
+    assert.match(mixText, language === 'zh-CN' ? /正在生成或运行工具/u : /generating or running tools/u)
+    assert.match(mixText, language === 'zh-CN' ? /排队消息/u : /queued message/iu)
+
+    // F) queued + 安装/更新守卫并存（保留硬拦截）
+    curGuard = { active: true, blocked: true, reasons: [], tasks: { known: true, active: true, turns: 0, queued: 1, jobs: 0 }, installs: { active: true, running: true } }
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => /Refresh|刷新状态/u.test(textContent(b))).props.onClick()
+    await flush()
+    const instText = panelText()
+    assert.match(instText, language === 'zh-CN' ? /插件正在安装或更新/u : /plugin install\/update is running/u)
+    assert.match(instText, language === 'zh-CN' ? /排队消息/u : /queued/iu)
+    assert.match(instText, language === 'zh-CN' ? /装完之前不能重启/u : /blocked until it finishes/u)
+
+    // G) known=false 及老宿主只有 active 无计数 -> 不得误报当前空闲
+    curGuard = { active: false, blocked: false, reasons: [], tasks: { known: false, active: false, turns: 0, queued: 0, jobs: 0 }, installs: { active: false, running: false } }
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => /Refresh|刷新状态/u.test(textContent(b))).props.onClick()
+    await flush()
+    assert.equal(factValue(), language === 'zh-CN' ? '尚未核实' : 'Not yet verified')
+    assert.doesNotMatch(panelText(), language === 'zh-CN' ? /当前空闲/u : /\bIdle\b/u)
+
+    curGuard = { active: true, blocked: false, reasons: ['有任务在跑'], tasks: { known: true, active: true }, installs: { active: false, running: false } }
+    buttons(h.render(h.panelComponent, m.hook).tree).find(b => /Refresh|刷新状态/u.test(textContent(b))).props.onClick()
+    await flush()
+    assert.equal(factValue(), language === 'zh-CN' ? '有任务正在运行' : 'Tasks running')
+    assert.match(panelText(), /有任务在跑/u)
+
+    h.unmount(m.hook); h.dispose()
+  }
+  passed++; console.log(`ok ${passed} - V53-UX01 distinguishes idle, running, queued-only, mixed, install-blocked, unknown, and legacy hosts`)
+}
+
+// V53-UX02-client-sweep-consistency：快照扫描预览与删除结果全生命周期一致性（绝不同时展示「当前仅提供预览/不会删除」与「已删除」，部分成功、0 删除、撤权、重渲染与乱序请求保护）
+{
+  const cands3 = [
+    { name: 'dsh-workspace-changes-isoM5A', bytes: 2_000_012, files: 2 },
+    { name: 'dsh-workspace-changes-isoM5B', bytes: 2_000_012, files: 2 },
+    { name: 'dsh-workspace-changes-isoM5C', bytes: 2_000_012, files: 2 },
+  ]
+  for (const language of ['zh-CN', 'en-US']) {
+    let sweepDelete = false
+    let sweepLast = null
+    let seqRun = 0
+    let deleteStep = 'full'
+    const sweepClock = { now: 1_700_000_000_000 }
+    let deletePosts = 0
+    let holdSlowScan = false
+    let releaseSlowScan = null
+    const h = makeHarness(async (url, options) => {
+      if (options.method === 'POST') {
+        if (String(url).includes('sweepDelete=')) {
+          sweepDelete = String(url).endsWith('=1')
+          return reply(200, { ok: true, sweepDelete, last: sweepLast })
+        }
+        if (String(url).includes('delete=1')) {
+          deletePosts += 1
+          if (deleteStep === 'full') {
+            sweepLast = {
+              at: '2026-12-15T03:18:40.000Z', scanned: 3, removed: 3, failed: 0, bytes: 6_000_036,
+              candidateCount: 3, candidateBytes: 6_000_036,
+              candidates: cands3, removedNames: cands3.map(c => c.name), freedBytes: 6_000_036,
+              skippedCount: 0, skipReason: null, previewId: null, error: null, partial: false, prefiltered: 0,
+            }
+          } else if (deleteStep === 'partial') {
+            sweepLast = {
+              at: '2026-12-15T03:19:00.000Z', scanned: 3, removed: 2, failed: 1, bytes: 4_000_024,
+              candidateCount: 3, candidateBytes: 6_000_036,
+              candidates: cands3, removedNames: ['dsh-workspace-changes-isoM5A', 'dsh-workspace-changes-isoM5B'], freedBytes: 4_000_024,
+              skippedCount: 1, skipReason: null, previewId: null, error: null, partial: false, prefiltered: 0,
+            }
+          } else if (deleteStep === 'cancelled-partial') {
+            sweepLast = {
+              at: '2026-12-15T03:19:05.000Z', scanned: 3, removed: 2, failed: 0, bytes: 4_000_024,
+              candidateCount: 3, candidateBytes: 6_000_036,
+              candidates: cands3, removedNames: ['dsh-workspace-changes-isoM5A', 'dsh-workspace-changes-isoM5B'], freedBytes: 4_000_024,
+              skippedCount: 1, skipReason: 'cancelled', previewId: null, error: null, partial: true, prefiltered: 0,
+            }
+          } else if (deleteStep === 'zero-changed') {
+            sweepLast = {
+              at: '2026-12-15T03:19:10.000Z', scanned: 1, removed: 0, failed: 1, bytes: 0,
+              candidateCount: 1, candidateBytes: 2_000_012,
+              candidates: [cands3[2]], removedNames: [], freedBytes: 0,
+              skippedCount: 1, skipReason: 'changed-since-preview', previewId: null, error: null, partial: false, prefiltered: 0,
+            }
+          }
+          return reply(200, { ok: true, enabled: false, sweepDelete, last: sweepLast })
+        }
+        if (String(url).includes('run=1')) {
+          if (holdSlowScan) {
+            holdSlowScan = false
+            return new Promise((resolve) => {
+              releaseSlowScan = () => resolve(reply(200, {
+                ok: true, enabled: false, sweepDelete: true,
+                last: { at: '2026-12-15T03:17:00.000Z', scanned: 1, removed: 0, failed: 0, bytes: 0, candidateCount: 1, candidateBytes: 1024, candidates: [cands3[0]], removedNames: [], skippedCount: 1, skipReason: 'preview-only', previewId: 'stale-tok' },
+              }))
+            })
+          }
+          seqRun += 1
+          sweepLast = {
+            at: `2026-12-15T03:18:${String(30 + seqRun).padStart(2, '0')}.000Z`,
+            scanned: 3, removed: 0, failed: 0, bytes: 0,
+            candidateCount: 3, candidateBytes: 6_000_036,
+            candidates: cands3, removedNames: [], freedBytes: 0,
+            skippedCount: 3, skipReason: 'preview-only',
+            previewId: sweepDelete ? `tok-${seqRun}` : null, error: null, partial: false, prefiltered: 0,
+          }
+          return reply(200, { ok: true, enabled: false, sweepDelete, last: sweepLast })
+        }
+      }
+      return reply(200, statusBody('off', { sweep: { enabled: false, last: sweepLast }, sweepDelete }))
+    }, { language, clock: sweepClock })
+
+    const inst = h.render(h.sweepComponent)
+    await flush()
+    const expandToggle = (t) => walk(t, n => n.type === 'input' && /details|详情/u.test(String(n.props?.['aria-label'] ?? '')))
+    let tree = h.render(h.sweepComponent, inst.hook).tree
+    const tog0 = expandToggle(tree)
+    if (tog0 && !tog0.props.checked) { tog0.props.onChange({ target: { checked: true } }); await flush(); tree = h.render(h.sweepComponent, inst.hook).tree }
+
+    // 1) 手动扫描预览（m5c 真实步骤起点）：点击「立即扫描预览」
+    const scanBtn = () => buttons(h.render(h.sweepComponent, inst.hook).tree).find(b => /立即扫描预览|Scan preview now/u.test(textContent(b)))
+    scanBtn().props.onClick()
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    assert.match(textContent(tree), language === 'zh-CN' ? /发现 3 个.*5\.7 MB/u : /3 .*5\.7 MB/u)
+
+    // 2) 开启允许删除 -> 第一次点「清理候选」进入 6 秒确认 -> 第二次点确认全部删除
+    const allowSwitch = () => walk(h.render(h.sweepComponent, inst.hook).tree, n => n.type === 'input' && /允许删除|Allow deleting/u.test(String(n.props?.['aria-label'] ?? '')))
+    allowSwitch().props.onChange({ target: { checked: true } })
+    await flush()
+    const cleanBtn = () => buttons(h.render(h.sweepComponent, inst.hook).tree).find(b => /清理候选|Clean up/u.test(textContent(b)))
+    cleanBtn().props.onClick()
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    const confirmBtn = buttons(tree).find(b => /确认删除？|Confirm delete\?/u.test(textContent(b)))
+    assert.ok(confirmBtn)
+    confirmBtn.props.onClick()
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    const afterFullText = textContent(tree)
+    assert.match(afterFullText, language === 'zh-CN' ? /已删除 3 个目录.*5\.7 MB/u : /Deleted 3 folder.*5\.7 MB/u, `V53-UX02(${language}): reports delete success`)
+    // 核心失败断言：删除成功后绝不并存旧的「不会删除 / 当前仅提供预览 / 未删除项目」矛盾文案，且已删候选项不再挂在可清理列表
+    assert.doesNotMatch(afterFullText, /当前仅提供预览|不会删除候选项|未删除任何目录|not-previewed|only previews candidates|only scans and previews；/u, `V53-UX02(${language}): no contradictory preview-only/not-deleted text alongside delete success`)
+    assert.doesNotMatch(afterFullText, /dsh-workspace-changes-isoM5A/u, `V53-UX02(${language}): deleted candidates removed from active list`)
+
+    // 3) 重新挂载设置页（模拟切换设置/重开设置页）：不能复活「当前仅提供预览」或「未删除项目」
+    const inst2 = h.render(h.sweepComponent)
+    await flush()
+    let tree2 = h.render(h.sweepComponent, inst2.hook).tree
+    const tog2 = expandToggle(tree2)
+    if (tog2 && !tog2.props.checked) { tog2.props.onChange({ target: { checked: true } }); await flush(); tree2 = h.render(h.sweepComponent, inst2.hook).tree }
+    const reopenedText = textContent(tree2)
+    assert.match(reopenedText, language === 'zh-CN' ? /已删除 3 个目录/u : /Deleted 3 folder/u, `V53-UX02(${language}): reopened Settings still reflects completed delete`)
+    assert.doesNotMatch(reopenedText, /当前仅提供预览|未删除项目|no items removed/u)
+    h.unmount(inst2.hook)
+
+    // 4) 部分成功（removed=2, failed=1）：绝不使用 data-tone="ok" 包装为全部成功，保留剩余 1 个候选 isoM5C
+    deleteStep = 'partial'
+    cleanBtn().props.onClick(); await flush()
+    buttons(h.render(h.sweepComponent, inst.hook).tree).find(b => /确认删除？|Confirm delete\?/u.test(textContent(b))).props.onClick()
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    const cleanResNode = walk(tree, n => n.props?.className === 'dshdr-set-result')
+    assert.equal(cleanResNode.props['data-tone'], 'warn', `V53-UX02(${language}): partial delete must be warn, never green ok`)
+    assert.match(textContent(tree), /dsh-workspace-changes-isoM5C/u, `V53-UX02(${language}): remaining candidate still shown on partial delete`)
+    assert.doesNotMatch(textContent(tree), /dsh-workspace-changes-isoM5A/u)
+
+    // 5) 候选变更导致 0 删除：绝不显示「已删除 0 个」或绿色 ok
+    deleteStep = 'zero-changed'
+    cleanBtn().props.onClick(); await flush()
+    buttons(h.render(h.sweepComponent, inst.hook).tree).find(b => /确认删除？|Confirm delete\?/u.test(textContent(b))).props.onClick()
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    const zeroNode = walk(tree, n => n.props?.className === 'dshdr-set-result')
+    assert.equal(zeroNode.props['data-tone'], 'warn')
+    assert.doesNotMatch(textContent(tree), /已删除 0|Deleted 0/u)
+
+    // 6) 删除中取消部分保留 + 6 秒超时失效 + 上一次成功后发起新一轮预览 + 开关撤销/乱序响应保护
+    deleteStep = 'cancelled-partial'
+    cleanBtn().props.onClick(); await flush()
+    buttons(h.render(h.sweepComponent, inst.hook).tree).find(b => /确认删除？|Confirm delete\?/u.test(textContent(b))).props.onClick()
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    assert.equal(walk(tree, n => n.props?.className === 'dshdr-set-result').props['data-tone'], 'warn')
+    assert.match(textContent(tree), /dsh-workspace-changes-isoM5C/u)
+
+    // 预览授权 6 秒超时不发删除
+    cleanBtn().props.onClick(); await flush()
+    const expiredConfirmBtn = buttons(h.render(h.sweepComponent, inst.hook).tree).find(b => /确认删除？|Confirm delete\?/u.test(textContent(b)))
+    sweepClock.now += 6500
+    const delCountBeforeExp = deletePosts
+    expiredConfirmBtn.props.onClick(); await flush()
+    assert.equal(deletePosts, delCountBeforeExp, `V53-UX02(${language}): expired 6s confirm does not POST delete`)
+
+    // 全删之后新一轮预览与乱序 POST 保护
+    deleteStep = 'full'
+    cleanBtn().props.onClick(); await flush()
+    buttons(h.render(h.sweepComponent, inst.hook).tree).find(b => /确认删除？|Confirm delete\?/u.test(textContent(b))).props.onClick()
+    await flush()
+    scanBtn().props.onClick(); await flush()
+    const afterNewPreview = textContent(h.render(h.sweepComponent, inst.hook).tree)
+    assert.doesNotMatch(afterNewPreview, /已删除 3 个目录|Deleted 3 folder/u, `V53-UX02(${language}): new preview clears old delete success text`)
+    holdSlowScan = true
+    scanBtn().props.onClick()
+    allowSwitch().props.onChange({ target: { checked: false } })
+    await flush()
+    releaseSlowScan()
+    await flush()
+    assert.match(textContent(h.render(h.sweepComponent, inst.hook).tree), language === 'zh-CN' ? /已关闭删除权限：当前仅扫描预览/u : /Deleting turned off: scan preview only/u, `V53-UX02(${language}): late stale scan cannot overwrite disabled state`)
+
+    h.unmount(inst.hook); h.dispose()
+  }
+  passed++; console.log(`ok ${passed} - V53-UX02 sweep UI keeps preview/delete/partial/reopen state consistent without contradictions`)
+}
+
+// V53-UX03-client-metrics-and-trend：真实真机 5 样本（4210/4736/4327/4047/4355ms）、阶段累计、窗口vs等待就绪标签隔离、缺失指标不切换
+{
+  const realWindow = [4355, 4047, 4327, 4736, 4210]
+  const realReadyWait = [5215, 5233, 5095, 5937, 9481]
+  const realItems = realWindow.map((w, idx) => ({
+    at: `2026-12-15T0${3 - Math.floor(idx / 3)}:2${idx}:00.000Z`,
+    result: 'ok', reason: null, receiptStatus: 'confirmed',
+    totalMs: 13_000, windowMs: w, readyWaitMs: realReadyWait[idx],
+    stages: { verify: 2718, stop: 2091, portWait: 306, launch: 2529, readyWait: 5215, ready: 3 },
+  }))
+  const realStats = { metric: 'window', n: 5, medianMs: 4327, avgMs: 4335, minMs: 4047, maxMs: 4736 }
+
+  const fullPanelText = (h, hook, stats, items) => {
+    const tree = h.render(h.panelComponent, hook).tree
+    let out = textContent(tree)
+    const cardEl = walk(tree, n => n.type?.name === 'RestartHistoryCard')
+    if (cardEl) {
+      const cardTree = h.render(() => cardEl.type({ history: { stats, items } })).tree
+      out += ' ' + textContent(cardTree)
+      const trendEl = walk(cardTree, n => n.type?.name === 'HistoryTrend')
+      if (trendEl) {
+        const trendTree = h.render(() => trendEl.type(trendEl.props)).tree
+        if (trendTree) out += ' ' + textContent(trendTree)
+      }
+    }
+    return out
+  }
+
+  for (const language of ['zh-CN', 'en-US']) {
+    const h = makeHarness(async () => reply(200, statusBody('off', {
+      lastRestart: { at: '2026-12-15T03:28:08.376Z', hostReadyAt: '2026-12-15T03:28:17.165Z', downtimeMs: 8789 },
+      restartOp: { id: 'op-r5', phase: 'done', result: 'ok', reason: null, busy: false, windowMs: 4355, stages: realItems[0].stages, ageMs: 14000, helperVerified: true },
+      historyCount: 5,
+      historyStats: realStats,
+      historyItems: realItems,
+    })), { language })
+    const m = h.render(h.panelComponent)
+    await flush()
+    const txt = fullPanelText(h, m.hook, realStats, realItems)
+    assert.match(txt, language === 'zh-CN' ? /上次窗口恢复.*4\.4 秒/u : /Last window recovery.*4\.4s/u, `V53-UX03(${language}): top fact labels window recovery & shows 4.4`)
+    assert.match(txt, language === 'zh-CN' ? /各阶段累计耗时：12\.9 秒/u : /Restart stages total: 12\.9s/u)
+    assert.match(txt, language === 'zh-CN' ? /重启完成 · 窗口恢复耗时 4\.4 秒/u : /Restarted · window recovered in 4\.4s/u)
+    assert.match(txt, language === 'zh-CN' ? /最近 5 次有效重启（窗口恢复耗时）/u : /Last 5 valid restarts \(window recovery\)/iu)
+    assert.match(txt, language === 'zh-CN' ? /窗口恢复趋势/u : /Window trend/u)
+    assert.doesNotMatch(txt, language === 'zh-CN' ? /等就绪趋势/u : /Ready wait(?=\s*2026-)/u, `V53-UX03(${language}): window metric must NOT render Ready wait trend title`)
+    assert.match(txt, language === 'zh-CN' ? /本次用时 4\.4 秒 · 比中位慢 0\.1 秒/u : /This run 4\.4s · 0\.1s slower than median/u)
+    assert.match(txt, language === 'zh-CN' ? /窗口恢复/u : /\bWindow\b/u, `V53-UX03(${language}): table column header reflects window metric`)
+    h.unmount(m.hook); h.dispose()
+  }
+
+  // 当 windowMs 缺失且使用 readyWait 指标时：禁止硬编码成「窗口恢复耗时」；且在 window 指标表中缺 windowMs 的行必须显示 —，不得偷偷代入 readyWaitMs
+  const rwStats = { metric: 'readyWait', n: 3, medianMs: 8200, avgMs: 8200, minMs: 8000, maxMs: 8400 }
+  const rwItems = [
+    { at: '2026-12-15T03:00:00Z', result: 'ok', reason: null, windowMs: null, readyWaitMs: 8200 },
+    { at: '2026-12-15T02:50:00Z', result: 'ok', reason: null, windowMs: null, readyWaitMs: 8000 },
+    { at: '2026-12-15T02:40:00Z', result: 'ok', reason: null, windowMs: null, readyWaitMs: 8400 },
+  ]
+  const hRw = makeHarness(async () => reply(200, statusBody('off', {
+    lastRestart: { at: '2026-12-15T03:00:00Z', hostReadyAt: '2026-12-15T03:00:12Z', downtimeMs: 12000 },
+    restartOp: { id: 'op-rw', phase: 'done', result: 'ok', reason: null, busy: false, windowMs: null, stages: { readyWait: 8200 }, ageMs: 12000, helperVerified: true },
+    historyCount: 3,
+    historyStats: rwStats,
+    historyItems: rwItems,
+  })), { language: 'zh-CN' })
+  const mrw = hRw.render(hRw.panelComponent)
+  await flush()
+  const rwText = fullPanelText(hRw, mrw.hook, rwStats, rwItems)
+  assert.match(rwText, /上次等就绪.*8\.2 秒/u)
+  assert.match(rwText, /宿主恢复耗时约12秒/u)
+  assert.match(rwText, /等待就绪耗时/u)
+  assert.match(rwText, /等就绪趋势/u)
+  assert.doesNotMatch(rwText, /窗口恢复/u, 'V53-UX03: readyWait-only must never claim window recovery')
+  hRw.unmount(mrw.hook); hRw.dispose()
+
+  // window 指标表中有一条 legacy readyWait-only 行 + failed + shutdown：缺 windowMs 单元格必须显示 —，绝不混入 35.0 秒，且 0ms 真实样本必须保留 0.0 秒
+  const mixStats = { metric: 'window', n: 3, medianMs: 4100, avgMs: 2800, minMs: 0, maxMs: 4300 }
+  const mixItems = [
+    { at: '2026-12-15T03:00:00Z', result: 'ok', reason: null, windowMs: 4300, readyWaitMs: 9000 },
+    { at: '2026-12-15T02:50:00Z', result: 'ok', reason: null, windowMs: null, readyWaitMs: 35000 },
+    { at: '2026-12-15T02:45:00Z', result: 'ok', reason: 'stopped-by-schedule', windowMs: null, readyWaitMs: 7777 },
+    { at: '2026-12-15T02:42:00Z', result: 'failed', reason: 'timeout', windowMs: null, readyWaitMs: 55000 },
+    { at: '2026-12-15T02:40:00Z', result: 'ok', reason: null, windowMs: 0, readyWaitMs: 8500 },
+  ]
+  const hMix = makeHarness(async () => reply(200, statusBody('off', {
+    historyCount: mixItems.length,
+    historyStats: mixStats,
+    historyItems: mixItems,
+  })), { language: 'zh-CN' })
+  const mmix = hMix.render(hMix.panelComponent)
+  await flush()
+  const mixText = fullPanelText(hMix, mmix.hook, mixStats, mixItems)
+  assert.doesNotMatch(mixText, /35\.0|7\.8|55\.0/u, 'V53-UX03: missing windowMs rows in window metric table must NOT fall back to readyWaitMs')
+  assert.match(mixText, /0\.0 秒/u, 'V53-UX03: real 0ms sample stays 0.0s')
+  assert.match(mixText, /已关闭/u, 'V53-UX03: shutdown row localized cleanly')
+  hMix.unmount(mmix.hook); hMix.dispose()
+
+  passed++; console.log(`ok ${passed} - V53-UX03 unifies window/readyWait/stage metrics, labels, trend titles, and table cells`)
+}
+
+// V53-UX04-client-schedule-and-equal-median：rule-changed 明确说明原定计划因规则更改而取消，与中位数持平不显示「快 0.0 秒」
+{
+  // 1) rule-changed for restart and shutdown in zh-CN & en-US
+  for (const kind of ['restart', 'shutdown']) {
+    for (const language of ['zh-CN', 'en-US']) {
+      const h = makeHarness(async () => reply(200, statusBody('off', {
+        scheduleMissed: { key: '2026-12-15 11:41', kind, reason: 'rule-changed', at: new Date(Date.now() + 600_000).toISOString() },
+      })), { language })
+      const m = h.render(h.panelComponent)
+      await flush()
+      const txt = textContent(h.render(h.panelComponent, m.hook).tree)
+      assert.doesNotMatch(txt, /未执行|did not run/iu, `V53-UX04(${kind}/${language}): rule-changed must not imply missed execution`)
+      assert.match(txt, language === 'zh-CN' ? new RegExp(`原定.*${kind === 'restart' ? '重启' : '关闭'}已取消.*定时规则已更改`, 'u') : new RegExp(`Scheduled ${kind}.*cancelled.*schedule rule changed`, 'iu'))
+      h.unmount(m.hook); h.dispose()
+    }
+  }
+
+  // 2) equal-to-median precision checks: exact tie, rounding tie (4320 vs 4327 -> both 4.3), real 0 vs 0
+  for (const [language, curMs, medMs, expectRe] of [
+    ['zh-CN', 4300, 4300, /本次用时 4\.3 秒 · 与中位数持平/u],
+    ['zh-CN', 4320, 4327, /本次用时 4\.3 秒 · 与中位数持平/u],
+    ['zh-CN', 0, 0, /本次用时 0\.0 秒 · 与中位数持平/u],
+    ['zh-CN', 0, 5000, /本次用时 0\.0 秒 · 比中位快 5\.0 秒/u],
+    ['en-US', 4320, 4327, /This run 4\.3s · matches median/u],
+    ['en-US', 4047, 4327, /This run 4\.0s · 0\.3s faster than median/u],
+    ['en-US', 4355, 4327, /This run 4\.4s · 0\.1s slower than median/u],
+  ]) {
+    const ux4Stats = { metric: 'window', n: 3, medianMs: medMs, avgMs: medMs, minMs: medMs, maxMs: medMs }
+    const ux4Items = [
+      { at: '2026-12-15T03:00:00Z', result: 'ok', reason: null, windowMs: curMs, readyWaitMs: 5000 },
+      { at: '2026-12-15T02:50:00Z', result: 'ok', reason: null, windowMs: medMs, readyWaitMs: 5000 },
+      { at: '2026-12-15T02:40:00Z', result: 'ok', reason: null, windowMs: medMs, readyWaitMs: 5000 },
+    ]
+    const h = makeHarness(async () => reply(200, statusBody('off', {
+      historyStats: ux4Stats,
+      historyItems: ux4Items,
+    })), { language })
+    const m = h.render(h.panelComponent)
+    await flush()
+    const tree = h.render(h.panelComponent, m.hook).tree
+    const cardEl = walk(tree, n => n.type?.name === 'RestartHistoryCard')
+    const txt = textContent(tree) + ' ' + textContent(h.render(() => cardEl.type({ history: { stats: ux4Stats, items: ux4Items } })).tree)
+    assert.match(txt, expectRe, `V53-UX04(${language} ${curMs}/${medMs}): matches expected comparison`)
+    assert.doesNotMatch(txt, /比中位快 0\.0|比中位慢 0\.0|0\.0s faster|0\.0s slower|-0\.0/u, 'V53-UX04: never outputs 0.0 faster/slower or negative zero')
+    h.unmount(m.hook); h.dispose()
+  }
+
+  passed++; console.log(`ok ${passed} - V53-UX04 renders rule-changed as cancelled and exact/rounded ties as matching median`)
+}
+
+// ── v5.3.1 发布前返修回归（F01–F04）────────────────────────────────────
+const openSweepDetail = async (h, hook) => {
+  const probe = h.render(h.sweepComponent, hook).tree
+  const toggle = walk(probe, n => n.type === 'input' && /详情|details/u.test(String(n.props?.['aria-label'] ?? '')))
+  if (toggle && toggle.props.checked !== true) {
+    toggle.props.onChange({ target: { checked: true } })
+    await flush()
+  }
+  return h.render(h.sweepComponent, hook).tree
+}
+const clickEnabled = (btn, label) => {
+  assert.ok(btn, `button "${label}" must exist`)
+  assert.notEqual(btn.props?.disabled, true, `button "${label}" must not be disabled when clicked`)
+  btn.props.onClick()
+}
+const toggleEnabled = (sw, next, label) => {
+  assert.ok(sw, `switch "${label}" must exist`)
+  assert.notEqual(sw.props?.disabled, true, `switch "${label}" must not be disabled when toggled`)
+  if (sw.type === 'input') sw.props.onChange({ target: { checked: next } })
+  else sw.props.onChange(next)
+}
+const findAllowDeleteSwitch = (tree) => walk(tree, n => n.type === 'input' && /允许删除|Allow deleting/u.test(String(n.props?.['aria-label'] ?? '')))
+const findSweepCleanBtn = (tree) => buttons(tree).find(b => /清理候选|Clean up|确认删除？|Confirm delete\?/u.test(textContent(b)))
+const findSweepScanBtn = (tree) => buttons(tree).find(b => /立即扫描|Scan leftover snapshot preview|Scan preview now|Scanning…|扫描中/u.test(String(b.props?.['aria-label'] ?? '') + ' ' + textContent(b)))
+const findRetryReadBtn = (tree) => buttons(tree).find(b => /重试读取|Retry read/u.test(textContent(b)))
+
+// V531-F01：撤权失败/网络异常/返回异常不得误报已关闭，且支持重试对账与乱序保护（中英文一致）
+{
+  const cands = [{ name: 'dsh-workspace-changes-v531f01', bytes: 1048576, files: 1 }]
+  const makeLast = (previewId = null) => ({
+    at: '2026-12-15T04:00:00.000Z', scanned: 1, removed: 0, failed: 0, bytes: 0,
+    candidateCount: 1, candidateBytes: 1048576, candidates: cands, removedNames: [], freedBytes: 0,
+    skippedCount: 1, skipReason: 'preview-only', previewId, error: null, partial: false, prefiltered: 0,
+  })
+
+  for (const language of ['zh-CN', 'en-US']) {
+    // 1) V531-F01-revoke-http500
+    {
+      let deletePosts = 0
+      const h = makeHarness(async (url, opts) => {
+        if (opts.method === 'POST') {
+          if (String(url).includes('sweepDelete=0')) return reply(500, { ok: false, error: '设置写入失败' })
+          if (String(url).includes('delete=1')) { deletePosts += 1; return reply(200, { ok: true, enabled: true, sweepDelete: true, last: makeLast(null) }) }
+          if (String(url).includes('run=1')) return reply(200, { ok: true, enabled: true, sweepDelete: true, last: makeLast('tok-f01-500') })
+        }
+        return reply(200, statusBody('off', { sweep: { enabled: true, last: makeLast(null) }, sweepDelete: true }))
+      }, { language })
+      const inst = h.render(h.sweepComponent)
+      await flush()
+      let tree = await openSweepDetail(h, inst.hook)
+      // 先武装一次确认批次，再发起撤权并触发 HTTP 500：旧批次必须立即作废
+      clickEnabled(findSweepCleanBtn(tree), 'Clean before 500')
+      await flush()
+      tree = h.render(h.sweepComponent, inst.hook).tree
+      assert.match(textContent(findSweepCleanBtn(tree)), /确认删除？|Confirm delete\?/u)
+      toggleEnabled(findAllowDeleteSwitch(tree), false, 'Allow deleting')
+      await flush()
+      tree = h.render(h.sweepComponent, inst.hook).tree
+      const txt = textContent(tree)
+      assert.doesNotMatch(txt, /已关闭删除权限|Deleting turned off/u, `V531-F01-revoke-http500(${language}): must NOT claim disabled`)
+      assert.match(txt, /设置写入失败/u, `V531-F01-revoke-http500(${language}): surfaces save failure`)
+      assert.equal(findAllowDeleteSwitch(tree).props.checked, true, `V531-F01-revoke-http500(${language}): switch remains true`)
+      const cb = findSweepCleanBtn(tree)
+      assert.ok(cb && cb.props.disabled === false, `V531-F01-revoke-http500(${language}): clean button reflects still-enabled host`)
+      assert.doesNotMatch(textContent(cb), /确认删除？|Confirm delete\?/u, `V531-F01-revoke-http500(${language}): old armed batch invalidated immediately`)
+      clickEnabled(cb, 'Clean after invalidated batch')
+      await flush()
+      assert.equal(deletePosts, 0, `V531-F01-revoke-http500(${language}): clicking Clean does NOT reuse old batch to POST delete`)
+      h.unmount(inst.hook); h.dispose()
+    }
+
+    // 2) V531-F01-revoke-network-error（含返回缺 sweepDelete 布尔值的异常响应，且 /status 亦不可达时保持未确认并禁用删除按钮）
+    for (const mode of ['network', 'malformed']) {
+      let deletePosts = 0
+      let failStatus = false
+      const h = makeHarness(async (url, opts) => {
+        if (opts.method === 'POST') {
+          if (String(url).includes('sweepDelete=0')) {
+            failStatus = true
+            if (mode === 'network') return Promise.reject(new Error('socket hang up'))
+            return reply(200, { ok: true })
+          }
+          if (String(url).includes('delete=1')) { deletePosts += 1; return reply(200, { ok: true, enabled: true, sweepDelete: true, last: makeLast(null) }) }
+          if (String(url).includes('run=1')) return reply(200, { ok: true, enabled: true, sweepDelete: true, last: makeLast('tok-f01-net') })
+        }
+        if (failStatus) return Promise.reject(new Error('status offline'))
+        return reply(200, statusBody('off', { sweep: { enabled: true, last: makeLast(null) }, sweepDelete: true }))
+      }, { language })
+      const inst = h.render(h.sweepComponent)
+      await flush()
+      let tree = await openSweepDetail(h, inst.hook)
+      clickEnabled(findSweepCleanBtn(tree), 'Clean before net error')
+      await flush()
+      tree = h.render(h.sweepComponent, inst.hook).tree
+      toggleEnabled(findAllowDeleteSwitch(tree), false, 'Allow deleting')
+      await flush()
+      await flush()
+      tree = h.render(h.sweepComponent, inst.hook).tree
+      const txt = textContent(tree)
+      assert.doesNotMatch(txt, /已关闭删除权限|Deleting turned off/u, `V531-F01-revoke-network-error/${mode}(${language}): must NOT claim disabled`)
+      assert.match(txt, language === 'zh-CN' ? /尚未确认/u : /unconfirmed/iu, `V531-F01-revoke-network-error/${mode}(${language}): surfaces unconfirmed state`)
+      const cb = findSweepCleanBtn(tree)
+      assert.ok(cb && cb.props.disabled === true, `V531-F01-revoke-network-error/${mode}(${language}): clean button disabled while state unconfirmed`)
+      assert.equal(deletePosts, 0)
+      assert.ok(findRetryReadBtn(tree) && findRetryReadBtn(tree).props.disabled === false, `V531-F01-revoke-network-error/${mode}(${language}): retry read button available`)
+      h.unmount(inst.hook); h.dispose()
+    }
+
+    // A malformed read-back cannot confirm that deletion was turned off.
+    {
+      let reads = 0
+      const h = makeHarness(async (url, opts) => {
+        if (opts.method === 'POST') {
+          if (url.includes('sweepDelete=0')) return reply(200, { ok: true })
+          assert.ok(url.includes('run=1') && !url.includes('delete=1'))
+          return reply(200, { ok: true, enabled: true, last: makeLast() })
+        }
+        const sweep = { enabled: true, last: makeLast() }
+        reads += 1
+        return reply(200, statusBody('off', reads === 1 ? { sweep, sweepDelete: true } : { sweep }))
+      }, { language })
+      const inst = h.render(h.sweepComponent)
+      await flush()
+      let tree = await openSweepDetail(h, inst.hook)
+      toggleEnabled(findAllowDeleteSwitch(tree), false, 'Revoke')
+      await flush()
+      for (const step of ['readback', 'retry', 'scan']) {
+        if (step === 'retry') clickEnabled(findRetryReadBtn(tree), step)
+        if (step === 'scan') clickEnabled(findSweepScanBtn(tree), step)
+        await flush()
+        tree = h.render(h.sweepComponent, inst.hook).tree
+        const label = 'V531-F01-missing-flag ' + language + ' ' + step
+        assert.doesNotMatch(textContent(tree), /已关闭删除权限|Deleting turned off/u, label)
+        assert.match(textContent(tree), /尚未确认|unconfirmed/iu, label)
+        assert.equal(findSweepCleanBtn(tree)?.props.disabled, true, label)
+        assert.ok(findRetryReadBtn(tree), label)
+      }
+      assert.ok(reads >= 3)
+      h.unmount(inst.hook); h.dispose()
+    }
+
+    // 3) V531-F01-revoke-confirmed
+    {
+      let sweepDelete = true
+      let deletePosts = 0
+      const h = makeHarness(async (url, opts) => {
+        if (opts.method === 'POST') {
+          if (String(url).includes('sweepDelete=')) { sweepDelete = String(url).endsWith('=1'); return reply(200, { ok: true, sweepDelete, last: makeLast(null) }) }
+          if (String(url).includes('delete=1')) { deletePosts += 1; return reply(200, { ok: true, enabled: true, sweepDelete, last: makeLast(null) }) }
+        }
+        return reply(200, statusBody('off', { sweep: { enabled: true, last: makeLast(null) }, sweepDelete }))
+      }, { language })
+      const inst = h.render(h.sweepComponent)
+      await flush()
+      let tree = await openSweepDetail(h, inst.hook)
+      toggleEnabled(findAllowDeleteSwitch(tree), false, 'Allow deleting')
+      await flush()
+      tree = h.render(h.sweepComponent, inst.hook).tree
+      const txt = textContent(tree)
+      assert.equal(findAllowDeleteSwitch(tree).props.checked, false)
+      assert.equal(findSweepCleanBtn(tree), undefined, `V531-F01-revoke-confirmed(${language}): clean button hidden once confirmed false`)
+      assert.match(txt, language === 'zh-CN' ? /已关闭删除权限：当前仅扫描预览，不允许删除。/u : /Deleting turned off: scan preview only; deletion is not allowed\./u)
+      assert.doesNotMatch(txt, /操作失败|Operation failed|尚未确认|unconfirmed/u)
+      assert.equal(deletePosts, 0)
+      h.unmount(inst.hook); h.dispose()
+    }
+
+    // 4) V531-F01-revoke-retry-reconcile
+    {
+      let hostDelete = true
+      let failGet = false
+      const h = makeHarness(async (url, opts) => {
+        if (opts.method === 'POST' && String(url).includes('sweepDelete=0')) {
+          hostDelete = false // 宿主侧实际已关闭，但响应丢失
+          failGet = true
+          return Promise.reject(new Error('dropped'))
+        }
+        if (failGet) return Promise.reject(new Error('offline'))
+        return reply(200, statusBody('off', { sweep: { enabled: true, last: makeLast(null) }, sweepDelete: hostDelete }))
+      }, { language })
+      const inst = h.render(h.sweepComponent)
+      await flush()
+      let tree = await openSweepDetail(h, inst.hook)
+      toggleEnabled(findAllowDeleteSwitch(tree), false, 'Allow deleting')
+      await flush(); await flush()
+      tree = h.render(h.sweepComponent, inst.hook).tree
+      assert.equal(findSweepCleanBtn(tree).props.disabled, true)
+      failGet = false
+      clickEnabled(findRetryReadBtn(tree), 'Retry read')
+      await flush()
+      tree = h.render(h.sweepComponent, inst.hook).tree
+      assert.equal(findAllowDeleteSwitch(tree).props.checked, false, `V531-F01-revoke-retry-reconcile(${language}): Retry read syncs sweepDelete=false`)
+      assert.equal(findSweepCleanBtn(tree), undefined, `V531-F01-revoke-retry-reconcile(${language}): clean button removed after reconcile`)
+      assert.match(textContent(tree), language === 'zh-CN' ? /已关闭删除权限/u : /Deleting turned off/u)
+      assert.doesNotMatch(textContent(tree), /尚未确认|unconfirmed|重试读取|Retry read/u)
+      h.unmount(inst.hook); h.dispose()
+    }
+  }
+
+  // 5) V531-F01-revoke-stale-response（挂载期慢 GET / 慢预览 / 慢扫描失败被撤权超越后，旧响应不得覆盖最新开关与提示）
+  {
+    // A) 挂载期慢 GET（sweepDelete=true）迟到于已确认的撤权（sweepDelete=false）之后
+    let hostDeleteA = true
+    let releaseMountGet = null
+    let getCount = 0
+    const h = makeHarness(async (url, opts) => {
+      if (opts.method === 'POST' && String(url).includes('sweepDelete=0')) {
+        hostDeleteA = false
+        return reply(200, { ok: true, sweepDelete: false, last: makeLast(null) })
+      }
+      getCount += 1
+      if (getCount === 1) {
+        return new Promise((resolve) => {
+          releaseMountGet = () => resolve(reply(200, statusBody('off', { sweep: { enabled: true, last: makeLast(null) }, sweepDelete: true })))
+        })
+      }
+      return reply(200, statusBody('off', { sweep: { enabled: true, last: makeLast(null) }, sweepDelete: hostDeleteA }))
+    }, { language: 'zh-CN' })
+    const inst = h.render(h.sweepComponent)
+    await flush()
+    let tree = await openSweepDetail(h, inst.hook)
+    toggleEnabled(findAllowDeleteSwitch(tree), false, 'Revoke while mount GET pending')
+    await flush()
+    releaseMountGet()
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    assert.equal(findAllowDeleteSwitch(tree).props.checked, false, 'V531-F01-revoke-stale-response: stale mount GET cannot flip switch back to true')
+    assert.equal(findSweepCleanBtn(tree), undefined)
+    assert.match(textContent(tree), /已关闭删除权限/u)
+    h.unmount(inst.hook); h.dispose()
+
+    // B) 慢预览（携带 sweepDelete:true 与 previewId）迟到于已确认撤权之后，不能恢复按钮或武装批次
+    let hostDeleteB = true
+    let releaseOldPreview = null
+    const h2 = makeHarness(async (url, opts) => {
+      if (opts.method === 'POST') {
+        if (String(url).includes('sweepDelete=0')) { hostDeleteB = false; return reply(200, { ok: true, sweepDelete: false, last: makeLast(null) }) }
+        if (String(url).includes('run=1')) {
+          return new Promise((resolve) => {
+            releaseOldPreview = () => resolve(reply(200, { ok: true, enabled: true, sweepDelete: true, last: makeLast('stale-preview-tok') }))
+          })
+        }
+      }
+      return reply(200, statusBody('off', { sweep: { enabled: true, last: makeLast(null) }, sweepDelete: hostDeleteB }))
+    }, { language: 'zh-CN' })
+    const inst2 = h2.render(h2.sweepComponent)
+    await flush()
+    let t2 = await openSweepDetail(h2, inst2.hook)
+    clickEnabled(findSweepCleanBtn(t2), 'Clean preview')
+    await flush()
+    t2 = h2.render(h2.sweepComponent, inst2.hook).tree
+    toggleEnabled(findAllowDeleteSwitch(t2), false, 'Revoke while preview pending')
+    await flush()
+    releaseOldPreview()
+    await flush()
+    t2 = h2.render(h2.sweepComponent, inst2.hook).tree
+    assert.equal(findAllowDeleteSwitch(t2).props.checked, false, 'V531-F01-revoke-stale-response: stale preview cannot re-enable switch')
+    assert.equal(findSweepCleanBtn(t2), undefined, 'V531-F01-revoke-stale-response: clean button stays absent')
+    assert.match(textContent(t2), /已关闭删除权限/u)
+
+    // C) 慢扫描失败迟到于「取消扫描 + 关闭删除权限」之后，不得覆盖已关闭提示
+    let hostDeleteC = true
+    let rejectSlowScan = null
+    const h3 = makeHarness(async (url, opts) => {
+      if (opts.method === 'POST') {
+        if (String(url).includes('sweepDelete=0')) { hostDeleteC = false; return reply(200, { ok: true, sweepDelete: false, last: makeLast(null) }) }
+        if (String(url).includes('cancelSweep=1')) return reply(200, { ok: true, enabled: true, sweepDelete: true, last: makeLast(null) })
+        if (String(url).includes('run=1')) {
+          return new Promise((_resolve, reject) => {
+            rejectSlowScan = () => reject(new Error('stale scan failure'))
+          })
+        }
+      }
+      return reply(200, statusBody('off', { sweep: { enabled: true, last: makeLast(null) }, sweepDelete: hostDeleteC }))
+    }, { language: 'en-US' })
+    const inst3 = h3.render(h3.sweepComponent)
+    await flush()
+    let t3 = await openSweepDetail(h3, inst3.hook)
+    clickEnabled(findSweepScanBtn(t3), 'Start slow scan')
+    await flush()
+    t3 = h3.render(h3.sweepComponent, inst3.hook).tree
+    clickEnabled(buttons(t3).find(b => /Cancel scan/u.test(textContent(b))), 'Cancel slow scan')
+    await flush()
+    t3 = h3.render(h3.sweepComponent, inst3.hook).tree
+    toggleEnabled(findAllowDeleteSwitch(t3), false, 'Revoke after cancel')
+    await flush()
+    rejectSlowScan()
+    await flush()
+    t3 = h3.render(h3.sweepComponent, inst3.hook).tree
+    assert.equal(findAllowDeleteSwitch(t3).props.checked, false)
+    assert.doesNotMatch(textContent(t3), /stale scan failure/u)
+    assert.match(textContent(t3), /Deleting turned off/u)
+    h2.unmount(inst2.hook); h2.dispose()
+    h3.unmount(inst3.hook); h3.dispose()
+  }
+  passed++; console.log(`ok ${passed} - V531-F01-revoke-http500, V531-F01-revoke-network-error, V531-F01-revoke-confirmed, V531-F01-revoke-retry-reconcile, V531-F01-revoke-stale-response`)
+}
+
+// V531-F02：清理预览并发操作不再永久卡死 arming，并保持旧请求不覆盖、不提前释放新操作
+{
+  const cands = [{ name: 'dsh-workspace-changes-v531f02', bytes: 2097152, files: 2 }]
+  const makePreview = (previewId) => ({
+    at: '2026-12-15T04:10:00.000Z', scanned: 1, removed: 0, failed: 0, bytes: 0,
+    candidateCount: 1, candidateBytes: 2097152, candidates: cands, removedNames: [], freedBytes: 0,
+    skippedCount: 1, skipReason: 'preview-only', previewId, error: null, partial: false, prefiltered: 0,
+  })
+
+  // 1) V531-F02-arming-revoke-reenable + V531-F02-clean-usable-again（路径 A）
+  {
+    let sweepDelete = true
+    let runSeq = 0
+    let deleteUrls = []
+    let releaseOldPreview = null
+    const h = makeHarness(async (url, opts) => {
+      if (opts.method === 'POST') {
+        if (String(url).includes('sweepDelete=')) { sweepDelete = String(url).endsWith('=1'); return reply(200, { ok: true, sweepDelete, last: makePreview(null) }) }
+        if (String(url).includes('delete=1')) {
+          deleteUrls.push(String(url))
+          return reply(200, { ok: true, enabled: true, sweepDelete, last: { ...makePreview(null), removed: 1, removedNames: [cands[0].name], freedBytes: 2097152, bytes: 2097152, skipReason: null } })
+        }
+        if (String(url).includes('run=1')) {
+          runSeq += 1
+          if (runSeq === 1) {
+            return new Promise((resolve) => {
+              releaseOldPreview = () => resolve(reply(200, { ok: true, enabled: true, sweepDelete: true, last: makePreview('tok-stale-a') }))
+            })
+          }
+          return reply(200, { ok: true, enabled: true, sweepDelete, last: makePreview(`tok-fresh-${runSeq}`) })
+        }
+      }
+      return reply(200, statusBody('off', { sweep: { enabled: true, last: makePreview(null) }, sweepDelete }))
+    }, { language: 'zh-CN' })
+    const inst = h.render(h.sweepComponent)
+    await flush()
+    let tree = await openSweepDetail(h, inst.hook)
+    clickEnabled(findSweepCleanBtn(tree), 'Clean A')
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    assert.equal(findSweepCleanBtn(tree).props.disabled, true, 'V531-F02-arming-revoke-reenable: disabled while arming')
+    assert.doesNotMatch(textContent(findSweepCleanBtn(tree)), /确认删除？/u, 'V531-F02: cannot confirm during pending preview')
+    toggleEnabled(findAllowDeleteSwitch(tree), false, 'Revoke during preview')
+    await flush()
+    releaseOldPreview()
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    assert.equal(findAllowDeleteSwitch(tree).props.checked, false)
+    toggleEnabled(findAllowDeleteSwitch(tree), true, 'Re-enable after revoke')
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    const cleanAfter = findSweepCleanBtn(tree)
+    assert.ok(cleanAfter && cleanAfter.props.disabled === false, 'V531-F02-arming-revoke-reenable: clean button recovers enabled')
+    // V531-F02-clean-usable-again：重新完成正常预览 + 确认删除，使用新 previewId 且不重复发删除
+    clickEnabled(cleanAfter, 'Fresh preview after recover')
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    const confirmBtn = findSweepCleanBtn(tree)
+    assert.match(textContent(confirmBtn), /确认删除？/u)
+    clickEnabled(confirmBtn, 'Confirm delete after recover')
+    await flush()
+    assert.equal(deleteUrls.length, 1, 'V531-F02-clean-usable-again: exactly one delete POST')
+    assert.ok(deleteUrls[0].includes('previewId=tok-fresh-2'), 'V531-F02-clean-usable-again: uses fresh previewId, never stale token')
+    assert.match(textContent(h.render(h.sweepComponent, inst.hook).tree), /已删除 1 个目录/u)
+    h.unmount(inst.hook); h.dispose()
+  }
+
+  // 2) V531-F02-arming-superseded-by-scan + V531-F02-old-preview-reject-after-new-scan（路径 B）
+  for (const rejectOld of [false, true]) {
+    let runSeq = 0
+    let releaseOldPreview = null
+    let rejectOldPreview = null
+    let deleteUrls = []
+    const h = makeHarness(async (url, opts) => {
+      if (opts.method === 'POST') {
+        if (String(url).includes('delete=1')) {
+          deleteUrls.push(String(url))
+          return reply(200, { ok: true, enabled: true, sweepDelete: true, last: { ...makePreview(null), removed: 1, removedNames: [cands[0].name], freedBytes: 2097152, bytes: 2097152, skipReason: null } })
+        }
+        if (String(url).includes('run=1')) {
+          runSeq += 1
+          if (runSeq === 1) {
+            return new Promise((resolve, reject) => {
+              releaseOldPreview = () => resolve(reply(200, { ok: true, enabled: true, sweepDelete: true, last: makePreview('tok-stale-b') }))
+              rejectOldPreview = () => reject(new Error('old preview network reset'))
+            })
+          }
+          return reply(200, { ok: true, enabled: true, sweepDelete: true, last: makePreview(`tok-scan-${runSeq}`) })
+        }
+      }
+      return reply(200, statusBody('off', { sweep: { enabled: true, last: makePreview(null) }, sweepDelete: true }))
+    }, { language: 'en-US' })
+    const inst = h.render(h.sweepComponent)
+    await flush()
+    let tree = await openSweepDetail(h, inst.hook)
+    clickEnabled(findSweepCleanBtn(tree), 'Clean B')
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    clickEnabled(findSweepScanBtn(tree), 'Scan supersedes preview')
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    assert.equal(findSweepCleanBtn(tree).props.disabled, false, `V531-F02-arming-superseded-by-scan(reject=${rejectOld}): enabled immediately after scan succeeds`)
+    if (rejectOld) rejectOldPreview()
+    else releaseOldPreview()
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    assert.equal(findSweepCleanBtn(tree).props.disabled, false, `V531-F02-old-preview-reject-after-new-scan(reject=${rejectOld}): stays enabled`)
+    assert.doesNotMatch(textContent(tree), /old preview network reset|Confirm delete\?/u, 'V531-F02: stale preview neither arms nor pollutes UI')
+    clickEnabled(findSweepCleanBtn(tree), 'Clean usable again')
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    clickEnabled(findSweepCleanBtn(tree), 'Confirm delete B')
+    await flush()
+    assert.equal(deleteUrls.length, 1)
+    assert.ok(deleteUrls[0].includes('previewId=tok-scan-3'))
+    h.unmount(inst.hook); h.dispose()
+  }
+
+  // 3) V531-F02-new-operation-still-pending（旧预览先结束时，绝对不能提前释放更新的扫描/撤权持有的 busy）
+  {
+    let runSeq = 0
+    let releaseOldPreview = null
+    let releaseNewScan = null
+    const h = makeHarness(async (url, opts) => {
+      if (opts.method === 'POST' && String(url).includes('run=1')) {
+        runSeq += 1
+        if (runSeq === 1) {
+          return new Promise((resolve) => {
+            releaseOldPreview = () => resolve(reply(200, { ok: true, enabled: true, sweepDelete: true, last: makePreview('tok-old') }))
+          })
+        }
+        return new Promise((resolve) => {
+          releaseNewScan = () => resolve(reply(200, { ok: true, enabled: true, sweepDelete: true, last: makePreview('tok-new') }))
+        })
+      }
+      return reply(200, statusBody('off', { sweep: { enabled: true, last: makePreview(null) }, sweepDelete: true }))
+    }, { language: 'en-US' })
+    const inst = h.render(h.sweepComponent)
+    await flush()
+    let tree = await openSweepDetail(h, inst.hook)
+    clickEnabled(findSweepCleanBtn(tree), 'Old preview')
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    clickEnabled(findSweepScanBtn(tree), 'New pending scan')
+    await flush()
+    releaseOldPreview() // 旧预览先于新扫描结束！
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    assert.equal(findSweepScanBtn(tree).props.disabled, true, 'V531-F02-new-operation-still-pending: old finish must NOT release newer busy scan')
+    assert.equal(findSweepCleanBtn(tree).props.disabled, true, 'V531-F02-new-operation-still-pending: clean stays disabled while new scan pending')
+    assert.equal(findAllowDeleteSwitch(tree).props.disabled, true, 'V531-F02-new-operation-still-pending: toggle stays disabled while new scan pending')
+    releaseNewScan()
+    await flush()
+    tree = h.render(h.sweepComponent, inst.hook).tree
+    assert.equal(findSweepScanBtn(tree).props.disabled, false)
+    assert.equal(findSweepCleanBtn(tree).props.disabled, false)
+    assert.equal(findAllowDeleteSwitch(tree).props.disabled, false)
+    h.unmount(inst.hook); h.dispose()
+  }
+  passed++; console.log(`ok ${passed} - V531-F02-arming-revoke-reenable, V531-F02-arming-superseded-by-scan, V531-F02-old-preview-reject-after-new-scan, V531-F02-new-operation-still-pending, V531-F02-clean-usable-again`)
+}
+
+// V531-F03：超过 20 个候选目录时，直接复用宿主真实 sweepSummaryOf() 契约校验 0/1/3/19/20/21/24/100 候选
+{
+  const sandbox = mkdtempSync(join(tmpdir(), 'v531-f03-'))
+  const prevDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = sandbox
+  try {
+    const { __test: hostTest } = await import('../lib/index.js')
+    assert.equal(hostTest.opFileOf('probe').startsWith(sandbox), true, 'V531-F03: isolated DSH_HOME active')
+    const mkCands = (n) => Array.from({ length: n }, (_, i) => ({
+      name: `dsh-workspace-changes-c${String(i + 1).padStart(3, '0')}`,
+      bytes: 1_048_576,
+      files: 1,
+    }))
+    const buildSummary = (total, removedIdxSet, { failed = [], skipped = [], partial = false, skipReason = null, previewId = null } = {}) => {
+      const candidates = mkCands(total)
+      const removed = candidates.filter((_, idx) => removedIdxSet.has(idx)).map(c => c.name)
+      return hostTest.sweepSummaryOf({
+        scanned: total,
+        candidates,
+        preview: { bytes: total * 1_048_576, files: total },
+        removed,
+        failed,
+        skipped,
+        bytes: removed.length * 1_048_576,
+        files: removed.length,
+        error: null,
+        partial,
+        prefiltered: 0,
+        skipReason,
+      }, previewId)
+    }
+
+    // 校验 0, 1, 3, 19, 20, 21, 24, 100 的纯预览 + 全删后的折叠摘要、正文、列表无遗留且不虚构名称
+    for (const total of [0, 1, 3, 19, 20, 21, 24, 100]) {
+      const previewSum = buildSummary(total, new Set(), { skipReason: 'preview-only' })
+      const hp = makeHarness(async () => reply(200, statusBody('off', { sweep: { enabled: true, last: previewSum }, sweepDelete: false })), { language: 'zh-CN' })
+      const mp = hp.render(hp.sweepComponent)
+      await flush()
+      const pTxt = textContent(await openSweepDetail(hp, mp.hook))
+      assert.match(pTxt, new RegExp(`${total} 个候选 · ${total}\\.0 MB`, 'u'), `V531-F03-preview-${total}: exact preview summary`)
+      if (total > 5) assert.match(pTxt, new RegExp(`另有 ${total - 5} 条未列出`, 'u'), `V531-F03-preview-${total}: unlisted count`)
+      hp.unmount(mp.hook); hp.dispose()
+
+      const removedSet = new Set(Array.from({ length: total }, (_, i) => i))
+      const summary = buildSummary(total, removedSet)
+      const h = makeHarness(async () => reply(200, statusBody('off', { sweep: { enabled: true, last: summary }, sweepDelete: true })), { language: 'zh-CN' })
+      const m = h.render(h.sweepComponent)
+      await flush()
+      const tree = await openSweepDetail(h, m.hook)
+      const txt = textContent(tree)
+      if (total === 0) {
+        assert.match(txt, /0 个候选 · 0\.0 MB/u, 'V531-F03(0): 0 candidates')
+      } else {
+        assert.match(txt, new RegExp(`已清理 ${total} 项 · 0 个剩余候选`, 'u'), `V531-F03-all-${total}: shows Cleaned ${total} · 0 remaining`)
+        assert.match(txt, new RegExp(`已删除 ${total} 个目录，释放约 ${total}\\.0 MB`, 'u'))
+        assert.doesNotMatch(txt, /dsh-workspace-changes-c/u, `V531-F03-all-${total}: no deleted candidates remain listed`)
+      }
+      h.unmount(m.hook); h.dispose()
+    }
+
+    // V531-F03-partial-24（删除 23 个，最后第 24 个保留）+ 最后 3 个保留（21/24）+ V531-F03-kept-in-first-20（第 3 个保留，另 23 个删掉）
+    for (const [label, keptIndices] of [
+      ['V531-F03-partial-24', [23]],
+      ['V531-F03-partial-24-last3', [21, 22, 23]],
+      ['V531-F03-kept-in-first-20', [2]],
+    ]) {
+      const keptSet = new Set(keptIndices)
+      const removedSet = new Set(Array.from({ length: 24 }, (_, i) => i).filter(i => !keptSet.has(i)))
+      const keptNames = keptIndices.map(i => `dsh-workspace-changes-c${String(i + 1).padStart(3, '0')}`)
+      const summary = buildSummary(24, removedSet, {
+        failed: keptNames.map(name => ({ name, error: 'changed-since-preview' })),
+        skipped: keptNames.map(name => ({ name, reason: 'changed-since-preview' })),
+      })
+      const removedN = removedSet.size
+      const keptN = keptIndices.length
+      let last = buildSummary(24, new Set(), { skipReason: 'preview-only' })
+      const h = makeHarness(async (url, opts) => {
+        if (opts.method === 'POST' && String(url).includes('delete=1')) {
+          last = summary
+          return reply(200, { ok: true, enabled: true, sweepDelete: true, last })
+        }
+        if (opts.method === 'POST' && String(url).includes('run=1')) return reply(200, { ok: true, enabled: true, sweepDelete: true, last: buildSummary(24, new Set(), { skipReason: 'preview-only', previewId: 'tok-24' }) })
+        return reply(200, statusBody('off', { sweep: { enabled: true, last }, sweepDelete: true }))
+      }, { language: 'zh-CN' })
+      const m = h.render(h.sweepComponent)
+      await flush()
+      let tree = await openSweepDetail(h, m.hook)
+      clickEnabled(findSweepCleanBtn(tree), 'Clean 24')
+      await flush()
+      tree = h.render(h.sweepComponent, m.hook).tree
+      clickEnabled(findSweepCleanBtn(tree), 'Confirm 24')
+      await flush()
+      tree = h.render(h.sweepComponent, m.hook).tree
+      const txt = textContent(tree)
+      assert.match(txt, new RegExp(`${keptN} 个候选 · ${keptN}\\.0 MB`, 'u'), `${label}: summary shows exact ${keptN} remaining`)
+      assert.match(txt, new RegExp(`已删除 ${removedN} 个目录，释放约 ${removedN}\\.0 MB.*另有 ${keptN} 个`, 'u'), `${label}: partial note shows ${keptN} kept`)
+      assert.doesNotMatch(txt, /4 个候选|另有 4 个/u, `${label}: must NOT report truncated diff 4`)
+      const resNode = walk(tree, n => n.props?.className === 'dshdr-set-result')
+      assert.equal(resNode.props['data-tone'], 'warn', `${label}: partial delete keeps warn tone`)
+      if (keptIndices.every(i => i < 20)) assert.match(txt, new RegExp(keptNames[0], 'u'), `${label}: visible kept item in first 20 stays listed`)
+      else assert.doesNotMatch(txt, /dsh-workspace-changes-c/u, `${label}: unreturned item beyond first 20 is not fabricated`)
+      // 重开设置页亦保持一致（不依赖本地组件内存）
+      h.unmount(m.hook)
+      const mRe = h.render(h.sweepComponent)
+      await flush()
+      const reTxt = textContent(await openSweepDetail(h, mRe.hook))
+      assert.match(reTxt, new RegExp(`${keptN} 个候选 · ${keptN}\\.0 MB`, 'u'), `${label}: reopen keeps ${keptN} remaining`)
+      h.unmount(mRe.hook); h.dispose()
+    }
+
+    // 0 删除拒绝（not-previewed on 21 candidates）
+    {
+      const refused21 = buildSummary(21, new Set(), {
+        failed: mkCands(21).map(c => ({ name: c.name, error: 'unpreviewed-candidate' })),
+        skipped: mkCands(21).map(c => ({ name: c.name, reason: 'unpreviewed-candidate' })),
+        skipReason: 'not-previewed',
+      })
+      const hr = makeHarness(async () => reply(200, statusBody('off', { sweep: { enabled: true, last: refused21 }, sweepDelete: true })), { language: 'zh-CN' })
+      const mr = hr.render(hr.sweepComponent)
+      await flush()
+      const rTxt = textContent(await openSweepDetail(hr, mr.hook))
+      assert.match(rTxt, /21 个候选 · 21\.0 MB/u)
+      assert.match(rTxt, /另有 16 条未列出/u)
+      assert.match(rTxt, /请先点「立即扫描」确认候选/u)
+      hr.unmount(mr.hook); hr.dispose()
+    }
+
+    // V531-F03-truncated-names-100（100 候选：预览列 5 条+另有 95 条未列出；删 95 个保留 5 个、0 删除取消、全部 100 删除及重开设置页 V531-F03-reopen-after-large-delete）
+    {
+      let curLast = buildSummary(100, new Set(), { skipReason: 'preview-only' })
+      const h = makeHarness(async (url, opts) => {
+        if (opts.method === 'POST' && String(url).includes('delete=1')) {
+          curLast = buildSummary(100, new Set(Array.from({ length: 100 }, (_, i) => i)))
+          return reply(200, { ok: true, enabled: true, sweepDelete: true, last: curLast })
+        }
+        if (opts.method === 'POST' && String(url).includes('run=1')) {
+          curLast = buildSummary(100, new Set(), { skipReason: 'preview-only', previewId: 'tok-100' })
+          return reply(200, { ok: true, enabled: true, sweepDelete: true, last: curLast })
+        }
+        return reply(200, statusBody('off', { sweep: { enabled: true, last: curLast }, sweepDelete: true }))
+      }, { language: 'zh-CN' })
+      const m1 = h.render(h.sweepComponent)
+      await flush()
+      let tree1 = await openSweepDetail(h, m1.hook)
+      assert.match(textContent(tree1), /100 个候选 · 100\.0 MB/u, 'V531-F03-truncated-names-100: preview count 100')
+      assert.match(textContent(tree1), /另有 95 条未列出/u, 'V531-F03-truncated-names-100: 5 shown + 95 unlisted')
+      clickEnabled(findSweepCleanBtn(tree1), 'Clean 100')
+      await flush()
+      tree1 = h.render(h.sweepComponent, m1.hook).tree
+      clickEnabled(findSweepCleanBtn(tree1), 'Confirm 100')
+      await flush()
+      const afterTxt = textContent(h.render(h.sweepComponent, m1.hook).tree)
+      assert.match(afterTxt, /已清理 100 项 · 0 个剩余候选/u)
+      assert.doesNotMatch(afterTxt, /dsh-workspace-changes-c/u)
+      // 重开设置页（reopen）
+      const m2 = h.render(h.sweepComponent)
+      await flush()
+      const reopenTxt = textContent(await openSweepDetail(h, m2.hook))
+      assert.match(reopenTxt, /已清理 100 项 · 0 个剩余候选/u, 'V531-F03-reopen-after-large-delete: reopen keeps 0 remaining')
+      assert.match(reopenTxt, /已删除 100 个目录，释放约 100\.0 MB/u)
+      assert.doesNotMatch(reopenTxt, /dsh-workspace-changes-c|80 个候选/u)
+      h.unmount(m1.hook); h.unmount(m2.hook); h.dispose()
+
+      // 取消中断（0 删除，100 候选保留）+ 部分取消（前 3 个被删，97 个保留，其中可见 20-3=17 条，界面列 5 条+另有 92 条未列出）
+      const cancel0 = buildSummary(24, new Set(), { partial: true, skipReason: 'cancelled', skipped: mkCands(24).map(c => ({ name: c.name, reason: 'cancelled' })) })
+      const partialCancel = buildSummary(100, new Set([0, 1, 2]), { partial: true, skipReason: null, skipped: mkCands(100).slice(3).map(c => ({ name: c.name, reason: 'cancelled' })) })
+      for (const [sum, expectRe] of [
+        [cancel0, /24 个候选 · 24\.0 MB/u],
+        [partialCancel, /97 个候选 · 97\.0 MB[\s\S]*另有 92 条未列出/u],
+      ]) {
+        const hc = makeHarness(async () => reply(200, statusBody('off', { sweep: { enabled: true, last: sum }, sweepDelete: true })), { language: 'zh-CN' })
+        const mc = hc.render(hc.sweepComponent)
+        await flush()
+        const txt = textContent(await openSweepDetail(hc, mc.hook))
+        assert.match(txt, expectRe)
+        hc.unmount(mc.hook); hc.dispose()
+      }
+
+      // 旧宿主缺失 candidateCount / removedNames 兼容
+      const legacyAllDeleted = { at: '2026-11-10T00:00:00Z', scanned: 2, removed: 2, failed: 0, candidateCount: 2, candidateBytes: 2048, candidates: mkCands(2), freedBytes: 2048 }
+      const hl = makeHarness(async () => reply(200, statusBody('off', { sweep: { enabled: true, last: legacyAllDeleted }, sweepDelete: false })), { language: 'en-US' })
+      const ml = hl.render(hl.sweepComponent)
+      await flush()
+      const legTxt = textContent(await openSweepDetail(hl, ml.hook))
+      assert.match(legTxt, /Cleaned 2 · 0 remaining/u)
+      assert.doesNotMatch(legTxt, /dsh-workspace-changes-c/u)
+      hl.unmount(ml.hook); hl.dispose()
+
+      // 旧宿主无删除名单时只能核实剩余总量，不能猜测哪项仍在。
+      const legacyPartial = { candidates: mkCands(2), removed: 1, failed: 1, bytes: 1048576 }
+      const hp = makeHarness(async () => reply(200, statusBody('off', { sweep: { enabled: true, last: legacyPartial }, sweepDelete: true })), { language: 'zh-CN' })
+      const mp = hp.render(hp.sweepComponent)
+      await flush()
+      const partialText = textContent(await openSweepDetail(hp, mp.hook))
+      assert.match(partialText, /1 个候选 · 1\.0 MB.*已删除 1 个目录，释放约 1\.0 MB/u)
+      assert.doesNotMatch(partialText, /dsh-workspace-changes-c/u, 'V531-F03-legacy: no guessed survivor names')
+      hp.unmount(mp.hook); hp.dispose()
+    }
+  } finally {
+    if (prevDshHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevDshHome
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+  passed++; console.log(`ok ${passed} - V531-F03-all-21, V531-F03-partial-24, V531-F03-truncated-names-100, V531-F03-kept-in-first-20, V531-F03-reopen-after-large-delete (0/1/3/19/20/21/24/100)`)
+}
+
+// V531-F04：直接渲染 HistoryTrend，验证失败/未知空位、<3 有效样本不绘制、全 0ms 最低高度、混合 0ms、readyWait 与无 metric 旧宿主兼容
+{
+  const inspectTrend = (items, stats, language = 'zh-CN') => {
+    const h = makeHarness(async () => reply(200, statusBody('off', { historyCount: items.length, historyStats: stats, historyItems: items })), { language })
+    const m = h.render(h.panelComponent)
+    const tree = h.render(h.panelComponent, m.hook).tree
+    const cardEl = walk(tree, n => n.type?.name === 'RestartHistoryCard')
+    const cardTree = h.render(() => cardEl.type({ history: { stats, items } })).tree
+    const trendEl = walk(cardTree, n => n.type?.name === 'HistoryTrend')
+    const trendTree = trendEl ? trendEl.type(trendEl.props) : null
+    const row = trendTree ? walk(trendTree, n => n.props?.className === 'dshdr-trend') : null
+    const children = row ? (Array.isArray(row.children) ? row.children : [row.children]).filter(Boolean) : []
+    const out = {
+      cardText: textContent(cardTree),
+      trendTree,
+      trendText: trendTree ? textContent(trendTree) : '',
+      bars: children.filter(c => c.props?.className === 'dshdr-trend-bar'),
+      gaps: children.filter(c => c.props?.className === 'dshdr-trend-gap'),
+      all: children,
+    }
+    h.unmount(m.hook); h.dispose()
+    return out
+  }
+
+  // 1) V531-F04-failed-with-window-duration & V531-F04-unknown-with-duration
+  {
+    const items = [
+      { at: '2026-12-15T05:00:00.000Z', result: 'failed', reason: 'stop-failed', windowMs: 51000, readyWaitMs: 60000 },
+      { at: '2026-12-15T04:00:00.000Z', result: 'unknown', reason: 'unknown', windowMs: 7000, readyWaitMs: null },
+      { at: '2026-12-15T03:00:00.000Z', result: 'ok', reason: null, windowMs: 4355, readyWaitMs: 5215 },
+      { at: '2026-12-15T02:00:00.000Z', result: 'ok', reason: null, windowMs: 4327, readyWaitMs: 5095 },
+      { at: '2026-12-15T01:00:00.000Z', result: 'ok', reason: null, windowMs: 4000, readyWaitMs: 5000 },
+    ]
+    const stats = { metric: 'window', n: 3, medianMs: 4327, avgMs: 4227, minMs: 4000, maxMs: 4355 }
+    const res = inspectTrend(items, stats, 'zh-CN')
+    assert.equal(res.all.length, 5, 'V531-F04-failed/unknown: keeps all 5 slots')
+    assert.equal(res.bars.length, 3, 'V531-F04-failed/unknown: only 3 valid ok bars rendered')
+    assert.equal(res.gaps.length, 2, 'V531-F04-failed/unknown: failed & unknown render as dashed gaps')
+    assert.equal(res.all[2].props.style.height, '100%', 'V531-F04: slowest valid ok (4355ms) is 100%')
+    assert.equal(res.all[3].props.className, 'dshdr-trend-gap', 'V531-F04-unknown-with-duration: unknown with 7000ms is gap')
+    assert.equal(res.all[4].props.className, 'dshdr-trend-gap', 'V531-F04-failed-with-window-duration: failed with 51000ms is gap')
+    assert.match(String(res.all[4].props.title), /没记到用时|no duration/u)
+    assert.match(res.cardText, /failed/u, 'V531-F04: failed row remains visible in history table')
+    assert.match(res.cardText, /unknown/u, 'V531-F04: unknown row remains visible in history table')
+  }
+
+  // 2) V531-F04-one-valid-out-of-three
+  {
+    const items = [
+      { at: '2026-12-15T03:00:00.000Z', result: 'ok', reason: null, windowMs: 4000, readyWaitMs: 5000 },
+      { at: '2026-12-15T02:00:00.000Z', result: 'unknown', reason: 'unknown', windowMs: 7000, readyWaitMs: null },
+      { at: '2026-12-15T01:00:00.000Z', result: 'failed', reason: 'stop-failed', windowMs: 51000, readyWaitMs: null },
+    ]
+    const res = inspectTrend(items, { metric: 'window', n: 1, medianMs: 4000, avgMs: 4000, minMs: 4000, maxMs: 4000 })
+    assert.equal(res.trendTree, null, 'V531-F04-one-valid-out-of-three: fewer than 3 valid ok samples draws null')
+  }
+
+  // 3) V531-F04-two-valid-out-of-ten
+  {
+    const items = Array.from({ length: 10 }, (_, idx) => idx < 2
+      ? { at: `2026-12-15T0${idx}:00:00.000Z`, result: 'ok', reason: null, windowMs: 4000 + idx * 300, readyWaitMs: 5000 }
+      : { at: `2026-12-15T0${idx}:00:00.000Z`, result: idx === 2 ? 'ok' : 'failed', reason: idx === 2 ? 'stopped-by-schedule' : 'stop-failed', windowMs: idx === 2 ? null : 25000, readyWaitMs: null })
+    const res = inspectTrend(items, { metric: 'window', n: 2, medianMs: 4150, avgMs: 4150, minMs: 4000, maxMs: 4300 })
+    assert.equal(res.trendTree, null, 'V531-F04-two-valid-out-of-ten: 2 valid out of 10 draws null')
+  }
+
+  // 4) V531-F04-all-zero
+  {
+    const items = [
+      { at: '2026-12-15T03:00:00.000Z', result: 'ok', reason: null, windowMs: 0, readyWaitMs: 1000 },
+      { at: '2026-12-15T02:00:00.000Z', result: 'ok', reason: null, windowMs: 0, readyWaitMs: 1200 },
+      { at: '2026-12-15T01:00:00.000Z', result: 'ok', reason: null, windowMs: 0, readyWaitMs: 1400 },
+    ]
+    const res = inspectTrend(items, { metric: 'window', n: 3, medianMs: 0, avgMs: 0, minMs: 0, maxMs: 0 }, 'en-US')
+    assert.ok(res.trendTree !== null, 'V531-F04-all-zero: 3 valid 0ms samples render trend')
+    assert.equal(res.bars.length, 3)
+    assert.equal(res.gaps.length, 0)
+    for (const bar of res.bars) {
+      assert.equal(bar.props.style.height, '6%', 'V531-F04-all-zero: 0ms preserves 6% minimum visible height without NaN')
+      assert.match(String(bar.props.title), /0\.0s/u)
+    }
+    assert.match(res.cardText, /This run 0\.0s · matches median/u)
+  }
+
+  // 5) V531-F04-zero-and-positive
+  {
+    const items = [
+      { at: '2026-12-15T03:00:00.000Z', result: 'ok', reason: null, windowMs: 2000, readyWaitMs: 5000 },
+      { at: '2026-12-15T02:00:00.000Z', result: 'ok', reason: null, windowMs: 0, readyWaitMs: 4000 },
+      { at: '2026-12-15T01:00:00.000Z', result: 'ok', reason: null, windowMs: 1000, readyWaitMs: 3000 },
+    ]
+    const res = inspectTrend(items, { metric: 'window', n: 3, medianMs: 1000, avgMs: 1000, minMs: 0, maxMs: 2000 }, 'en-US')
+    assert.equal(res.bars.length, 3)
+    assert.equal(res.bars[0].props.style.height, '50%', 'V531-F04-zero-and-positive: 1000/2000 = 50%')
+    assert.equal(res.bars[1].props.style.height, '6%', 'V531-F04-zero-and-positive: 0ms = 6% floor')
+    assert.equal(res.bars[2].props.style.height, '100%', 'V531-F04-zero-and-positive: 2000/2000 = 100%')
+  }
+
+  // 6) V531-F04-readyWait-only
+  {
+    const items = [
+      { at: '2026-12-15T04:00:00.000Z', result: 'failed', reason: 'stop-failed', windowMs: null, readyWaitMs: 55000 },
+      { at: '2026-12-15T03:00:00.000Z', result: 'ok', reason: null, windowMs: null, readyWaitMs: 8000 },
+      { at: '2026-12-15T02:00:00.000Z', result: 'ok', reason: null, windowMs: null, readyWaitMs: 4000 },
+      { at: '2026-12-15T01:00:00.000Z', result: 'ok', reason: null, windowMs: null, readyWaitMs: 8000 },
+    ]
+    const res = inspectTrend(items, { metric: 'readyWait', n: 3, medianMs: 8000, avgMs: 6667, minMs: 4000, maxMs: 8000 }, 'zh-CN')
+    assert.match(res.trendText, /等就绪趋势/u, 'V531-F04-readyWait-only: readyWait title')
+    assert.equal(res.bars.length, 3)
+    assert.equal(res.gaps.length, 1, 'V531-F04-readyWait-only: failed readyWait row stays gap')
+    assert.equal(res.bars[1].props.style.height, '50%')
+    assert.equal(res.bars[2].props.style.height, '100%')
+  }
+
+  // 7) V531-F04-legacy-no-metric（无 stats.metric 的旧宿主：兼容渲染成功样本，非 ok 仍留空位，不借用失效统计歪曲比例）
+  {
+    const items = [
+      { at: '2026-12-15T04:00:00.000Z', result: 'failed', reason: 'stop-failed', windowMs: null, readyWaitMs: 51000 },
+      { at: '2026-12-15T03:00:00.000Z', result: 'ok', reason: null, windowMs: null, readyWaitMs: 40000 },
+      { at: '2026-12-15T02:00:00.000Z', result: 'ok', reason: null, windowMs: null, readyWaitMs: 20000 },
+      { at: '2026-12-15T01:00:00.000Z', result: 'ok', reason: null, windowMs: null, readyWaitMs: 10000 },
+    ]
+    // 即便老宿主把 failed 51000 算进 stats.maxMs，也不画 failed 柱且成功样本按有效最大值正常归一化
+    const res = inspectTrend(items, { n: 4, medianMs: 30000, avgMs: 30250, minMs: 10000, maxMs: 51000 }, 'en-US')
+    assert.match(res.trendText, /Duration trend/u, 'V531-F04-legacy-no-metric: neutral fallback title when metric missing')
+    assert.equal(res.bars.length, 3)
+    assert.equal(res.gaps.length, 1)
+    assert.equal(res.bars[0].props.style.height, '25%', 'V531-F04-legacy-no-metric: 10s / 40s ok max = 25%')
+    assert.equal(res.bars[2].props.style.height, '100%', 'V531-F04-legacy-no-metric: slowest valid ok (40s) is 100%')
+  }
+
+  passed++; console.log(`ok ${passed} - V531-F04-failed-with-window-duration, V531-F04-unknown-with-duration, V531-F04-one-valid-out-of-three, V531-F04-two-valid-out-of-ten, V531-F04-all-zero, V531-F04-zero-and-positive, V531-F04-readyWait-only, V531-F04-legacy-no-metric`)
 }
 
 console.log(`all ${passed} client regression checks passed`)

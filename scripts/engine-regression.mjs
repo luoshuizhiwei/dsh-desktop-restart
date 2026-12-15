@@ -17,7 +17,7 @@ function makeProcess(pid, parentPid, path, createdAt, commandLine = 'app.exe') {
   return { pid, parentPid, path, createdAt: new Date(createdAt).toISOString(), commandLine }
 }
 
-function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, hostOnlyReady = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, extraNewHostListeners = null, readyHostPort = undefined, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null, stopOnly = false, redactHandoff = false, onOpRead = null } = {}) {
+function runHelperScenario({ foreignPath = targetExe, foreignListener = true, startNewHost = false, hostOnlyReady = false, handoffPort = 18000, failOperationWrite = false, failLaunchWrite = false, failIdentityWrite = false, incompleteCim = false, legacyHandoff = false, notifications = false, authCookieFailure = false, acknowledgeRecovery = true, keepOldHost = false, disappearBeforeKill = false, opReadError = null, missingOp = false, finalWriteFailure = false, withLock = false, throwCore = false, badHandoff = false, privateExe = false, newHostListener = true, newHostListenerPid = 301, extraNewHostListeners = null, readyHostPort = undefined, listenerOrderReversed = false, delayedHostPortBackfill = undefined, portRelistenTimeoutMs = 3, incompleteNewHostRow = false, windowHandle = null, windowForeground = false, relaunchGoneAfterVerify = false, relaunchLogPath = '', relaunchSpawnThrows = false, relaunchAttempts = 1, captureChildOutput = false, taskkillFails = false, reuseMainAtKill = false, killReadIncomplete = false, killTableEmpty = false, receiptDuringProbe = false, probeClockAdvanceMs = 0, probeKillErrors = null, systemProxy = null, stopOnly = false, redactHandoff = false, onOpRead = null, onAckRead = null, onCimCall = null, onNetstat = null, useAckFile = false, ackProtocolOverride = undefined, seedOpRaw = undefined, windowProbeThrows = false } = {}) {
   let clock = Date.now()
   const main = makeProcess(100, 1, targetExe, clock - 20_000, '"C:\\DSH\\app.exe" --user-data-dir=C:\\profile-A')
   const host = makeProcess(101, 100, targetExe, clock - 15_000, '"C:\\DSH\\app.exe" --expose-internals')
@@ -37,9 +37,12 @@ const taskkillCalls = []
   let targetSpawnCalls = 0
   const killCalls300 = { count: 0 }
   let cimReads=0
+  let netstatCalls=0
   const operationFiles = new Map()
   const opPath = 'C:\\virtual\\desktop-restart\\op-restart-test-123.json'
+  const ackPath = 'C:\\virtual\\desktop-restart\\ack-restart-test-123.json'
   operationFiles.set(opPath, JSON.stringify({ id: 'restart-test-123', schema: 1, phase: 'scheduled', result: 'pending', pid: null, hostPid: 101, startedAt: new Date(clock).toISOString(), stages: {} }))
+  if (seedOpRaw !== undefined) operationFiles.set(opPath, seedOpRaw)
   const originalOp = operationFiles.get(opPath)
   if (missingOp) operationFiles.delete(opPath)
   if (opReadError === 'json') operationFiles.set(opPath, '{broken json')
@@ -47,8 +50,9 @@ const taskkillCalls = []
   if (withLock) operationFiles.set(lockPath,JSON.stringify({pid:101,token:'restart-test-123',at:new Date(clock).toISOString()}))
   const listeners = new Map()
   if (foreignListener) listeners.set(18000, 201)
-  if (Array.isArray(extraNewHostListeners)) for (const p of extraNewHostListeners) listeners.set(p, 301)
-  if (startNewHost) listeners.set(19001, 301)
+  if (!listenerOrderReversed && Array.isArray(extraNewHostListeners)) for (const p of extraNewHostListeners) listeners.set(p, 301)
+  if (startNewHost) listeners.set(19001, newHostListenerPid)
+  if (listenerOrderReversed && Array.isArray(extraNewHostListeners)) for (const p of extraNewHostListeners) listeners.set(p, 301)
   const fakeDate = class extends Date {
     constructor(value) { super(value === undefined ? clock : value) }
     static now() { return clock }
@@ -60,6 +64,10 @@ const taskkillCalls = []
       if (command === 'powershell.exe' || command === 'pwsh.exe') {
         const decoded = Buffer.from(String(args[args.indexOf('-EncodedCommand') + 1] ?? ''), 'base64').toString('utf16le')
         if (decoded.includes('MainWindowHandle') && decoded.includes('Stopwatch')) {
+          if (windowProbeThrows) {
+            callback(Object.assign(new Error('fixture window probe failure'), { code: 'EIO' }))
+            return { kill() {} }
+          }
           const handle = windowHandle === null ? 0 : windowHandle
           callback(null, JSON.stringify({ elapsedMs: windowHandle === null ? 20000 : 120, handle }))
           return { kill() {} }
@@ -79,6 +87,11 @@ const taskkillCalls = []
         throw new Error('fixture: unknown registry value')
       }
       if (command === 'netstat') {
+        netstatCalls += 1
+        if (onNetstat) {
+          const custom = onNetstat({ netstatCalls, listeners, clock, processes })
+          if (custom !== undefined) return custom
+        }
         const rows = [...listeners].map(([port, pid]) => ` TCP 127.0.0.1:${port} 0.0.0.0:0 LISTENING ${pid}`)
         return rows.length === 0 ? 'Active Connections' : rows.join('\n')
       }
@@ -152,6 +165,10 @@ const taskkillCalls = []
         if (reuseMainAtKill && cimReads >= 2) { const reused = result.find((entry) => entry.ProcessId === 100); if (reused) reused.CreatedAt = new Date(clock + 5000).toISOString() }
         if (killReadIncomplete && cimReads >= 2) { const row = result.find((entry) => entry.ProcessId === 100); if (row) delete row.CreatedAt }
         if (killTableEmpty && cimReads >= 2) return '[]'
+        if (onCimCall) {
+          const custom = onCimCall({ cimReads, result, processes, clock, command })
+          if (custom !== undefined) return custom
+        }
         return JSON.stringify(result)
       }
       throw new Error(`Unexpected process command in fake: ${command}`)
@@ -167,17 +184,16 @@ const taskkillCalls = []
         processes.set(300, makeProcess(300, 1, targetExe, launchedAt, '"C:\\DSH\\app.exe" --user-data-dir=C:\\profile-A'))
         if (startNewHost) {
           processes.set(301, makeProcess(301, 300, targetExe, launchedAt, '"C:\\DSH\\app.exe" --expose-internals'))
+          const writeTarget = useAckFile ? ackPath : opPath
+          const readBase = () => {
+            if (!useAckFile) return JSON.parse(operationFiles.get(opPath))
+            return operationFiles.has(ackPath) ? JSON.parse(operationFiles.get(ackPath)) : { schema: 1, id: 'restart-test-123', profileId: 'engine-fixture' }
+          }
           if(acknowledgeRecovery) {
-            const previous=JSON.parse(operationFiles.get(opPath))
-            operationFiles.set(opPath,JSON.stringify({...previous,profileId:'engine-fixture',readyHostPid:301,...(readyHostPort !== undefined ? {readyHostPort} : {}),hostReadyAt:new Date(launchedAt).toISOString(),clientReadyAt:new Date(launchedAt).toISOString()}))
-            // 2026-11-03 issue #4：回执齐全但 netstat 里查不到新宿主监听项
-            //（真机 06:38 那次：hostReadyPid 活着、clientReadyAt 有值、readyPort 空）。
+            operationFiles.set(writeTarget,JSON.stringify({...readBase(),profileId:'engine-fixture',readyHostPid:301,...(readyHostPort !== undefined ? {readyHostPort} : {}),hostReadyAt:new Date(launchedAt).toISOString(),clientReadyAt:new Date(launchedAt).toISOString()}))
             if (!newHostListener) listeners.delete(19001)
           } else if (hostOnlyReady) {
-            // 2026-12-08 真机形态：新宿主已写 hostReadyAt，页面还没挂载（大会话恢复时
-            // 会拖到 50 秒以上）→ 只有宿主回执、没有 clientReadyAt。
-            const previous=JSON.parse(operationFiles.get(opPath))
-            operationFiles.set(opPath,JSON.stringify({...previous,profileId:'engine-fixture',readyHostPid:301,hostReadyAt:new Date(launchedAt).toISOString()}))
+            operationFiles.set(writeTarget,JSON.stringify({...readBase(),profileId:'engine-fixture',readyHostPid:301,hostReadyAt:new Date(launchedAt).toISOString()}))
             if (!newHostListener) listeners.delete(19001)
           }
         }
@@ -235,6 +251,14 @@ const taskkillCalls = []
     if (specifier === 'node:fs') return {
       readFileSync(file) {
         if (onOpRead && String(file) === opPath) onOpRead({ operationFiles, opPath })
+        if (onAckRead && String(file) === ackPath) onAckRead({ operationFiles, ackPath, clock, netstatCalls, cimReads, listeners })
+        if (delayedHostPortBackfill !== undefined && String(file) === ackPath && operationFiles.has(ackPath)) {
+          delayedHostPortBackfill.reads = (delayedHostPortBackfill.reads ?? 0) + 1
+          if (delayedHostPortBackfill.reads >= delayedHostPortBackfill.onRead) {
+            const cur = JSON.parse(operationFiles.get(ackPath))
+            operationFiles.set(ackPath, JSON.stringify({ ...cur, readyHostPort: delayedHostPortBackfill.port }))
+          }
+        }
         if (String(file)===opPath && opReadError === 'EACCES') { const e=new Error('locked fixture');e.code='EACCES';throw e }
         if (!operationFiles.has(String(file))) { const error = new Error('ENOENT'); error.code = 'ENOENT'; throw error }
         return operationFiles.get(String(file))
@@ -291,12 +315,13 @@ const taskkillCalls = []
     restartId: 'restart-test-123',
     port: handoffPort,
     opPath,
+    ...(useAckFile ? { ackPath, ackProtocol: ackProtocolOverride ?? 2 } : {}),
     delayMs: 1,
     relaunchAttempts,
     relaunchVerifyMs: 1,
     mainExitTimeoutMs: 2,
     portFreeTimeoutMs: 2,
-    portRelistenTimeoutMs: 3,
+    portRelistenTimeoutMs,
     alertOnFailure: notifications,
     profileId: 'engine-fixture',
     // 2026-11-27：定时关闭只结束进程、不拉起。
@@ -329,7 +354,7 @@ if (captureChildOutput) handoff.captureChildOutput = true
   return helperApi.performRestart(handoff, (line) => notes.push(line)).catch(error=>{if(!throwCore)throw error;coreError=error.message}).then(async () => {
     // 窗口监视是 fire-and-forget，读 op 前先让它那几个 microtask 落地。
     for (let i = 0; i < 5; i += 1) await Promise.resolve()
-    return ({ coreError, noticesSent, noticeRecords:[...operationFiles.entries()].filter(([file])=>win32.basename(file).startsWith('notice-') && file.endsWith('.json')).map(([,value])=>JSON.parse(value)), originalOp, rawOp:operationFiles.get(opPath), lockPresent:operationFiles.has(lockPath), cookieHealth:authCookieFailure?JSON.parse(operationFiles.get('C:\\virtual\\health.json')):null, killed, taskkillCalls, notes, launchEnvs, launchCalls, openCalls, closeCalls, processes: [...processes.keys()], listeners: [...listeners], operation: legacyHandoff ? null : (opReadError === 'json' ? null : JSON.parse(operationFiles.get(opPath))), cimReads, cimReadResult: helperApi.queryApplicationProcesses('app.exe'), handoffFile: operationFiles.get(handoffPath) ?? null })
+    return ({ coreError, noticesSent, noticeRecords:[...operationFiles.entries()].filter(([file])=>win32.basename(file).startsWith('notice-') && file.endsWith('.json')).map(([,value])=>JSON.parse(value)), originalOp, rawOp:operationFiles.get(opPath), lockPresent:operationFiles.has(lockPath), cookieHealth:authCookieFailure?JSON.parse(operationFiles.get('C:\\virtual\\health.json')):null, killed, taskkillCalls, notes, launchEnvs, launchCalls, openCalls, closeCalls, processes: [...processes.keys()], listeners: [...listeners], operation: legacyHandoff ? null : (() => { try { return JSON.parse(operationFiles.get(opPath)) } catch { return null } })(), cimReads, netstatCalls, cimReadResult: helperApi.queryApplicationProcesses('app.exe'), helperApi, handoffFile: operationFiles.get(handoffPath) ?? null })
   })
 }
 
@@ -1172,3 +1197,663 @@ console.log('PASS B09a: helper explicit user-data-dir uses the same dual Cookie 
   assert.equal(inspectorOnly.operation.readyPort, null, 'B13: never fills readyPort with unrelated port 9230')
 }
 console.log('PASS B13: helper matches readyHostPort against host listeners instead of blindly picking 9230')
+
+// V5-R1-helper-final-rename & V5-R1-legacy-protocol：ackPath 单写者与兼容旧宿主内嵌回执，并发窗口/终态互不覆盖
+{
+  const splitOk = await runHelperScenario({
+    foreignListener: false, startNewHost: true, useAckFile: true, windowHandle: 4242, readyHostPort: 19001,
+  })
+  assert.equal(splitOk.operation.result, 'ok')
+  assert.equal(splitOk.operation.phase, 'done')
+  assert.equal(splitOk.operation.readyPort, 19001)
+  assert.ok(Number.isFinite(splitOk.operation.windowMs) && splitOk.operation.windowMs >= 0, 'V5-R1: split ack preserves windowMs on op')
+  assert.equal(splitOk.operation.clientReadyAt, undefined, 'V5-R1: helper never copies ack fields back into op-*.json')
+
+  const legacyEmbedded = await runHelperScenario({
+    foreignListener: false, startNewHost: true, useAckFile: false, windowHandle: 4242, readyHostPort: 19001,
+  })
+  assert.equal(legacyEmbedded.operation.result, 'ok', 'V5-R1-legacy-protocol: new helper accepts legacy embedded op receipt when ackPath absent')
+  assert.ok(Number.isFinite(legacyEmbedded.operation.windowMs))
+}
+console.log('PASS V5-R1-helper-final-rename & V5-R1-legacy-protocol')
+
+// V5-R1-async-window-error：watchWindowShown 异步失败不得触发未处理 rejection 或破坏终态
+{
+  const r = await runHelperScenario({
+    foreignListener: false, startNewHost: true, useAckFile: true, windowProbeThrows: true,
+  })
+  assert.equal(r.operation.result, 'ok', 'V5-R1-async-window-error: async window probe failure leaves ok result intact')
+  assert.equal(r.operation.windowMs, null)
+  assert.equal(r.operation.windowProbe, 'timeout')
+}
+console.log('PASS V5-R1-async-window-error')
+
+// V5-R1-terminal-error：start() catch 必须遵守终态保护，不能把已写入的 ok 覆盖成 unknown/helper-error，也不能覆写坏 JSON
+{
+  const runStartCatch = (initialOpRaw) => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-v5-start-catch-'))
+    const handoffPath = join(dir, 'handoff.json')
+    const opPath = join(dir, 'op-err-1.json')
+    const logPath = join(dir, 'restart.log')
+    writeFileSync(opPath, initialOpRaw, 'utf8')
+    writeFileSync(handoffPath, JSON.stringify({ restartId: 'err-1' }), 'utf8')
+    try {
+      const files = new Map([[handoffPath, readFileSync(handoffPath, 'utf8')], [opPath, initialOpRaw], [logPath, '']])
+      const fakeRequire = (spec) => {
+        if (spec === 'node:child_process') return { execFile() {}, execFileSync() {}, spawn() {} }
+        if (spec === 'node:net') return { connect() {} }
+        if (spec === 'node:path') return win32
+        if (spec === 'node:fs') return {
+          readFileSync(f) {
+            if (String(f) === opPath || String(f) === handoffPath) return files.get(String(f))
+            const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e
+          },
+          writeFileSync(f, c) { files.set(String(f), String(c)) },
+          renameSync(a, b) { files.set(String(b), files.get(String(a))); files.delete(String(a)) },
+          unlinkSync(f) { files.delete(String(f)) },
+          readdirSync() { return [] },
+          existsSync: f => files.has(String(f)),
+          mkdirSync() {},
+          appendFileSync(f, c) { files.set(String(f), (files.get(String(f)) ?? '') + String(c)) },
+        }
+        return {}
+      }
+      const mod = { exports: {} }
+      fakeRequire.main = mod
+      const fakeProc = {
+        argv: ['node', 'helper.cjs', handoffPath], pid: 777, ppid: 1, platform: 'win32', env: {},
+        exitCode: 0, exit() { throw new Error('exit') }, kill() {},
+      }
+      const poison = {
+        mainPid: 100, hostPid: 101, exe: 'C:\\DSH\\app.exe', restartId: 'err-1', profileId: 'p1', opPath, logPath,
+        get restartLock() { throw new Error('boom-after-terminal') },
+      }
+      vm.runInNewContext(helperSource, {
+        require: fakeRequire, __filename: helperPath, module: mod, exports: mod.exports,
+        process: fakeProc, Buffer, Date, Promise, setTimeout, clearTimeout, queueMicrotask,
+        JSON: { parse: (s) => (s === files.get(handoffPath) ? poison : JSON.parse(s)), stringify: JSON.stringify },
+      })
+      return new Promise((resolve) => setTimeout(() => resolve({ opRaw: files.get(opPath), exitCode: fakeProc.exitCode }), 30))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  const okSeed = JSON.stringify({ schema: 1, id: 'err-1', profileId: 'p1', phase: 'done', result: 'ok', windowMs: 4200, stages: { readyWait: 1000 } })
+  const resOk = await runStartCatch(okSeed)
+  assert.equal(resOk.exitCode, 1)
+  assert.equal(JSON.parse(resOk.opRaw).result, 'ok', 'V5-R1-terminal-error: start catch must never downgrade terminal ok to unknown')
+  assert.equal(JSON.parse(resOk.opRaw).windowMs, 4200)
+  const arrRes = await runStartCatch('[]')
+  assert.equal(arrRes.opRaw, '[]', 'V5-R3: start catch preserves corrupt array JSON bytes without overwriting')
+}
+console.log('PASS V5-R1-terminal-error')
+
+// V5-R3-invalid-record & V5-R3-legacy-record：异常操作记录全部在杀进程与拉起之前拒收并保留原字节；旧无 profileId 记录合法兼容
+{
+  const invalidPayloads = [
+    ['syntax-error', '{not valid json'],
+    ['array', '[]'],
+    ['null', 'null'],
+    ['string', '"hello"'],
+    ['number', '42'],
+    ['wrong-restartId', JSON.stringify({ schema: 1, id: 'other-id', profileId: 'engine-fixture', phase: 'scheduled', result: 'pending', stages: {} })],
+    ['wrong-profileId', JSON.stringify({ schema: 1, id: 'restart-test-123', profileId: 'other-profile', phase: 'scheduled', result: 'pending', stages: {} })],
+    ['bad-stages-type', JSON.stringify({ schema: 1, id: 'restart-test-123', profileId: 'engine-fixture', phase: 'scheduled', result: 'pending', stages: [] })],
+    ['bad-id-type', JSON.stringify({ schema: 1, id: 999, profileId: 'engine-fixture', phase: 'scheduled', result: 'pending', stages: {} })],
+  ]
+  for (const [label, payload] of invalidPayloads) {
+    const r = await runHelperScenario({ seedOpRaw: payload, withLock: true, foreignListener: false, startNewHost: true })
+    assert.deepEqual(r.killed, [], `V5-R3(${label}): must not stop any process`)
+    assert.equal(r.launchEnvs.length, 0, `V5-R3(${label}): must not launch any replacement`)
+    assert.equal(r.rawOp, payload, `V5-R3(${label}): must preserve exact original bytes`)
+    assert.equal(r.lockPresent, false, `V5-R3(${label}): lock must be released on abort`)
+  }
+  const legacyNoProfile = JSON.stringify({ schema: 1, id: 'restart-test-123', phase: 'scheduled', result: 'pending', stages: {} })
+  const rLegacy = await runHelperScenario({ seedOpRaw: legacyNoProfile, foreignListener: false, startNewHost: true })
+  assert.equal(rLegacy.operation.result, 'ok', 'V5-R3-legacy-record: valid record without profileId completes normally')
+}
+console.log('PASS V5-R3-invalid-record & V5-R3-legacy-record')
+
+// V5-R2-directory-replacement & V5-R2-final-cancel：同名同大小同时间替换目录识别（dev/ino），及最终检查期间取消
+{
+  const root = mkdtempSync(join(tmpdir(), 'dsh-v5-r2-sweep-'))
+  try {
+    const startedAtMs = Date.now() + 10_000
+    const now = startedAtMs + 60_000
+    const snap = join(root, 'dsh-workspace-changes-swap')
+    mkdirSync(snap)
+    const filePath = join(snap, 'payload.txt')
+    writeFileSync(filePath, 'abcd', 'utf8')
+    const fixedTime = new Date(startedAtMs - 120_000)
+    utimesSync(filePath, fixedTime, fixedTime)
+    utimesSync(snap, fixedTime, fixedTime)
+
+    const preview = await sweepOrphanSnapshots({ tempRoot: root, startedAtMs, minAgeMs: 0, now })
+    assert.equal(preview.candidates.length, 1)
+
+    rmSync(snap, { recursive: true, force: true })
+    mkdirSync(snap)
+    const swappedFile = join(snap, 'payload.txt')
+    writeFileSync(swappedFile, 'wxyz', 'utf8')
+    utimesSync(swappedFile, fixedTime, fixedTime)
+    utimesSync(snap, fixedTime, fixedTime)
+
+    const liveAfterSwap = lstatSync(snap)
+    if (preview.candidates[0].identity?.ino && String(liveAfterSwap.ino) !== preview.candidates[0].identity.ino) {
+      const attempt = await sweepOrphanSnapshots({
+        tempRoot: root, startedAtMs, minAgeMs: 0, now, deleteCandidates: true, expectedCandidates: preview.candidates,
+      })
+      assert.deepEqual(attempt.removed, [], 'V5-R2-directory-replacement: swapped dir with new ino must not be deleted')
+      assert.equal(attempt.skipReason, 'changed-since-preview')
+      assert.equal(existsSync(snap), true)
+    }
+
+    const snapA = join(root, 'dsh-workspace-changes-cancel-a')
+    const snapB = join(root, 'dsh-workspace-changes-cancel-b')
+    mkdirSync(snapA); writeFileSync(join(snapA, 'f.txt'), 'aa', 'utf8')
+    mkdirSync(snapB); writeFileSync(join(snapB, 'f.txt'), 'bb', 'utf8')
+    const p2 = await sweepOrphanSnapshots({
+      tempRoot: root, startedAtMs, minAgeMs: 0, now, statOf: async () => ({ isDirectory: () => true, birthtimeMs: 1, mtimeMs: 1 }),
+    })
+    let calls = 0
+    const cancelDuringFinalTree = await sweepOrphanSnapshots({
+      tempRoot: root, startedAtMs, minAgeMs: 0, now,
+      statOf: async () => ({ isDirectory: () => true, birthtimeMs: 1, mtimeMs: 1 }),
+      deleteCandidates: true, expectedCandidates: p2.candidates,
+      shouldStop: () => { calls += 1; return calls > 25 },
+    })
+    assert.equal(cancelDuringFinalTree.partial, true, 'V5-R2-final-cancel: partial flag set on cancel')
+    assert.ok(cancelDuringFinalTree.skipped.every(s => s.reason !== 'remove-failed'), 'V5-R2-final-cancel: skipped unattempted dirs are cancelled, not remove-failed')
+    if (cancelDuringFinalTree.removed.length === 0) {
+      assert.equal(cancelDuringFinalTree.skipReason, 'cancelled')
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+console.log('PASS V5-R2-directory-replacement & V5-R2-final-cancel')
+
+// V51-F03-new-protocol-port-matching：新协议缺/空 readyHostPort 绝不回退 candidates[0] 误选 9230；迟到 clientReady 可补写端口；旧协议兼容保留
+{
+  const okRealPort = await runHelperScenario({
+    foreignListener: false, startNewHost: true, useAckFile: true, extraNewHostListeners: [9230], readyHostPort: 19001,
+  })
+  assert.equal(okRealPort.operation.result, 'ok')
+  assert.equal(okRealPort.operation.readyPort, 19001)
+
+  const okReversed = await runHelperScenario({
+    foreignListener: false, startNewHost: true, useAckFile: true, extraNewHostListeners: [9230], listenerOrderReversed: true, readyHostPort: 19001,
+  })
+  assert.equal(okReversed.operation.readyPort, 19001, 'V51-F03: reversed listener order matches 19001')
+
+  for (const [label, unsetPort] of [['null', null], ['undefined', undefined]]) {
+    const res = await runHelperScenario({
+      foreignListener: false, startNewHost: true, useAckFile: true, extraNewHostListeners: [9230], readyHostPort: unsetPort,
+    })
+    assert.equal(res.operation.result, 'ok', `V51-F03(${label}): missing web port still succeeds`)
+    assert.equal(res.operation.reason, 'ready-without-port', `V51-F03(${label}): uses ready-without-port`)
+    assert.equal(res.operation.readyPort, null, `V51-F03(${label}): must never select 9230 inspector from candidates[0]`)
+  }
+
+  const inspectorOnlyAck = await runHelperScenario({
+    foreignListener: false, startNewHost: true, useAckFile: true, newHostListener: false, extraNewHostListeners: [9230], readyHostPort: 19001,
+  })
+  assert.equal(inspectorOnlyAck.operation.result, 'ok')
+  assert.equal(inspectorOnlyAck.operation.reason, 'ready-without-port')
+  assert.equal(inspectorOnlyAck.operation.readyPort, null, 'V51-F03: inspector-only never selected under ack protocol')
+
+  // Delayed port backfill when startup readyHostPort was null and clientReady backfills 19001
+  const delayed = await runHelperScenario({
+    foreignListener: false, startNewHost: true, useAckFile: true, extraNewHostListeners: [9230], readyHostPort: null,
+    portRelistenTimeoutMs: 1200,
+    delayedHostPortBackfill: { onRead: 3, port: 19001 },
+  })
+  assert.equal(delayed.operation.result, 'ok')
+  assert.equal(delayed.operation.readyPort, 19001, 'V51-F03: clientReady backfilled port is matched on next poll without picking 9230')
+
+  // Legacy host compatibility (no ackPath, no ackProtocol, no readyHostPort key) preserves fallback
+  const legacyNoPortField = await runHelperScenario({
+    foreignListener: false, startNewHost: true, useAckFile: false, readyHostPort: undefined,
+  })
+  assert.equal(legacyNoPortField.operation.result, 'ok')
+  assert.equal(legacyNoPortField.operation.readyPort, 19001, 'V51-F03: legacy host without port field preserves compatibility')
+}
+console.log('PASS V51-F03-new-protocol-port-matching')
+
+// V51-F04-helper-ack-validation：helper.cjs 纯函数严格区分子回执读取与完整升级证据，并保住 explicit null readyHostPort
+{
+  const hMod = createRequire(import.meta.url)(helperPath)
+  const baseMs = Date.now()
+  const startIso = new Date(baseMs - 10_000).toISOString()
+  const opBase = {
+    schema: 1, id: 'p4-op', profileId: 'prof-1', hostPid: 100, pid: 102, ackProtocol: 2,
+    phase: 'unknown', result: 'unknown', reason: 'ready-unconfirmed', helperVerified: true, relaunchAlive: true,
+    startedAt: startIso, updatedAt: new Date(baseMs - 5_000).toISOString(), stages: {},
+  }
+
+  // Partial boot ack with readyHostPort: null stays readable AND retains explicit null without dropping to undefined
+  const builtNull = hMod.buildHostAckRecord(null, {
+    id: 'p4-op', profileId: 'prof-1', readyHostPid: 301, hostReadyAt: new Date(baseMs - 4_000).toISOString(), readyHostPort: null,
+  })
+  assert.equal(builtNull.conflict, false)
+  assert.equal(builtNull.next.ackProtocol, 2)
+  assert.equal(builtNull.next.readyHostPort, null)
+  const partialCheck = hMod.validateAckRecord(builtNull.next, { expectedId: 'p4-op', expectedProfileId: 'prof-1' })
+  assert.equal(partialCheck.ok, true, 'V51-F04: partial host boot ack with readyHostPid is readable')
+  const projPartial = hMod.projectOpWithAck(opBase, builtNull.next)
+  assert.equal(projPartial.result, 'unknown', 'V51-F04: partial boot ack without clientReadyAt stays unknown')
+  assert.equal(projPartial.readyHostPort, null, 'V51-F04: projectOpWithAck preserves explicit null readyHostPort')
+
+  // Reject ack with clientReadyAt lacking readyHostPid & reject backdated hostReadyAt
+  const noPidCheck = hMod.validateAckRecord({
+    schema: 1, id: 'p4-op', profileId: 'prof-1',
+    hostReadyAt: new Date(baseMs - 4_000).toISOString(),
+    clientReadyAt: new Date(baseMs - 3_000).toISOString(),
+  }, { expectedId: 'p4-op', expectedProfileId: 'prof-1' })
+  assert.equal(noPidCheck.ok, false)
+  assert.equal(noPidCheck.reason, 'missing-host-pid')
+  assert.equal(hMod.projectOpWithAck(opBase, {
+    schema: 1, id: 'p4-op', profileId: 'prof-1',
+    hostReadyAt: new Date(baseMs - 4_000).toISOString(), clientReadyAt: new Date(baseMs - 3_000).toISOString(),
+  }).result, 'unknown')
+  assert.equal(hMod.projectOpWithAck(opBase, {
+    schema: 1, id: 'p4-op', profileId: 'prof-1', readyHostPid: 301,
+    hostReadyAt: new Date(baseMs - 3_600_000).toISOString(), clientReadyAt: new Date(baseMs - 3_599_000).toISOString(),
+  }).result, 'unknown')
+}
+console.log('PASS V51-F04-helper-ack-validation')
+
+// V52-P101：关停前目标身份局部复核（18 类场景：无关行缺字段不连坐、单次瞬态 unknown 重试、different 绝不重试绕过、其余调用方仍严格整表）
+{
+  const neverKilledForeign = (r) => {
+    assert.ok(!r.killed.includes(200) && !r.killed.includes(201), 'P1-01: foreign profile PIDs must never be killed')
+    assert.ok(!r.taskkillCalls.includes(200) && !r.taskkillCalls.includes(201), 'P1-01: foreign profile PIDs must never reach taskkill')
+  }
+
+  // 1) 完整进程表正常重启 + 正常路径查询次数与预算无退化
+  const normal = await runHelperScenario({ foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true, readyHostPort: 19001 })
+  assert.equal(normal.operation.result, 'ok')
+  assert.ok(normal.killed.includes(100))
+  assert.ok(normal.cimReads <= 3, `V52-P101: normal path does zero extra CIM retries (got ${normal.cimReads})`)
+  neverKilledForeign(normal)
+
+  // 2) 双实例（同 exe 同路径）+ 无关进程 201 缺 ExecutablePath
+  const foreignNoPath = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true, readyHostPort: 19001,
+    onCimCall: ({ cimReads, result }) => {
+      if (cimReads === 2) result.find((e) => e.ProcessId === 201).ExecutablePath = null
+    },
+  })
+  assert.equal(foreignNoPath.operation.result, 'ok', 'V52-P101: unrelated null ExecutablePath must not abort verified shutdown')
+  assert.ok(foreignNoPath.killed.includes(100))
+  assert.equal(foreignNoPath.cimReads, 3, 'V52-P101: unrelated incomplete row triggers zero extra kill retries')
+  assert.ok(foreignNoPath.notes.some((n) => n.includes('ignored 1 incomplete unrelated row(s); missing=path')))
+  neverKilledForeign(foreignNoPath)
+
+  // 3) 双实例（同 exe 同路径）+ 无关进程 201 缺 CreatedAt + 无关同名同路径进程绝不被操作
+  const foreignNoCreated = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true, readyHostPort: 19001,
+    onCimCall: ({ cimReads, result }) => {
+      if (cimReads === 2) delete result.find((e) => e.ProcessId === 201).CreatedAt
+    },
+  })
+  assert.equal(foreignNoCreated.operation.result, 'ok', 'V52-P101: unrelated missing CreatedAt must not abort verified shutdown')
+  assert.ok(foreignNoCreated.killed.includes(100))
+  assert.ok(foreignNoCreated.notes.some((n) => n.includes('missing=createdAt')))
+  neverKilledForeign(foreignNoCreated)
+
+  // 4-6) 目标身份变更：CreatedAt / ParentProcessId / ExecutablePath 变化 → 立即拒绝且绝不重试绕过
+  for (const [label, mutate] of [
+    ['createdAt', (row, clock) => { row.CreatedAt = new Date(clock + 9000).toISOString() }],
+    ['parentPid', (row) => { row.ParentProcessId = 999 }],
+    ['path', (row) => { row.ExecutablePath = 'D:\\Hijack\\app.exe' }],
+  ]) {
+    const res = await runHelperScenario({
+      foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true,
+      onCimCall: ({ cimReads, result, clock }) => {
+        // Attempt 2 (=cimReads 2) mutates target to different; Attempt 3 would restore match -> MUST NOT retry!
+        if (cimReads === 2) mutate(result.find((e) => e.ProcessId === 100), clock)
+      },
+    })
+    assert.equal(res.operation.result, 'failed', `V52-P101(${label}): target identity change refuses shutdown`)
+    assert.equal(res.operation.reason, 'identity-changed')
+    assert.deepEqual(res.killed, [], `V52-P101(${label}): never kills mismatched process`)
+    assert.deepEqual(res.taskkillCalls, [])
+    assert.equal(res.cimReads, 2, `V52-P101(${label}): explicit different never retries to bypass refusal`)
+    assert.ok(res.notes.some((n) => n.includes('refusing: main process identity is different (identity-mismatch)')))
+    neverKilledForeign(res)
+  }
+
+  // 7) 目标自身身份字段缺失（连续缺少路径/创建时间）→ 拒绝、无路径/PID泄露
+  const targetMissing = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true,
+    onCimCall: ({ cimReads, result }) => {
+      if (cimReads >= 2) result.find((e) => e.ProcessId === 100).ExecutablePath = null
+    },
+  })
+  assert.equal(targetMissing.operation.result, 'failed')
+  assert.equal(targetMissing.operation.reason, 'identity-changed')
+  assert.deepEqual(targetMissing.killed, [])
+  assert.equal(targetMissing.cimReads, 3, 'V52-P101: persistent unknown tries at most 1 bounded retry (verify + 2 kill attempts)')
+  assert.ok(targetMissing.notes.some((n) => n.includes('target-incomplete') && n.includes('missing=path')))
+  neverKilledForeign(targetMissing)
+
+  // 8) 目标行缺失于非空表（只有 200/201 在表）但 PID 100 仍存活 → row-missing-but-pid-alive 拒绝
+  const targetMissingPidAlive = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true,
+    onCimCall: ({ cimReads, result }) => {
+      if (cimReads >= 2) return JSON.stringify(result.filter((e) => e.ProcessId !== 100))
+    },
+  })
+  assert.equal(targetMissingPidAlive.operation.result, 'failed')
+  assert.equal(targetMissingPidAlive.operation.reason, 'identity-changed')
+  assert.deepEqual(targetMissingPidAlive.killed, [])
+  assert.ok(targetMissingPidAlive.notes.some((n) => n.includes('row-missing-but-pid-alive')))
+  neverKilledForeign(targetMissingPidAlive)
+
+  // 9-10) 空表 + ESRCH vs 空表 + EPERM
+  const esrchEmptyCase = await runHelperScenario({ foreignPath: targetExe, foreignListener: false, startNewHost: true, disappearBeforeKill: true, killTableEmpty: true })
+  assert.equal(esrchEmptyCase.operation.result, 'ok')
+  assert.deepEqual(esrchEmptyCase.taskkillCalls, [])
+  const epermEmptyCase = await runHelperScenario({ foreignPath: targetExe, foreignListener: false, startNewHost: true, disappearBeforeKill: true, killTableEmpty: true, probeKillErrors: { 100: 'EPERM' } })
+  assert.equal(epermEmptyCase.operation.result, 'failed')
+  assert.equal(epermEmptyCase.operation.reason, 'identity-changed')
+  assert.ok(epermEmptyCase.notes.some((n) => n.includes('pid-unverifiable')))
+
+  // 11) 查询异常、超时、无效 JSON 分别精确落入对应脱敏分类并拒绝
+  for (const [label, expectedCat, action] of [
+    ['exec-failed', 'query-failed', () => { throw Object.assign(new Error('pwsh blocked by av'), { code: 'EACCES' }) }],
+    ['timeout', 'query-timeout', () => { throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT', killed: true }) }],
+    ['invalid-json', 'parse-failed', () => '{broken json'],
+  ]) {
+    const errRes = await runHelperScenario({
+      foreignPath: targetExe, foreignListener: false, startNewHost: true,
+      onCimCall: ({ cimReads }) => { if (cimReads >= 2) return action() },
+    })
+    assert.equal(errRes.operation.result, 'failed', `V52-P101(${label}) refuses cleanly`)
+    assert.equal(errRes.operation.reason, 'identity-changed')
+    assert.deepEqual(errRes.killed, [])
+    assert.ok(errRes.notes.some((n) => n.includes(expectedCat)), `V52-P101(${label}) emits sanitized category ${expectedCat}`)
+  }
+
+  // 12) 首次瞬态 unknown（例如首个查询报错/目标缺字段）随后一次重查恢复 → 正常通过且不误杀异构进程
+  const transientRecover = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true, readyHostPort: 19001,
+    onCimCall: ({ cimReads, result }) => {
+      if (cimReads === 2) delete result.find((e) => e.ProcessId === 100).CreatedAt
+    },
+  })
+  assert.equal(transientRecover.operation.result, 'ok', 'V52-P101: single transient unknown recovers on bounded retry')
+  assert.ok(transientRecover.killed.includes(100))
+  assert.ok(transientRecover.notes.some((n) => n.includes('recovered on retry (first=target-incomplete)')))
+  neverKilledForeign(transientRecover)
+
+  // 13) 全局严格契约与其余调用方未被削弱：
+  // 13a) queryApplicationProcesses 本身遇任意行缺字段仍返回 null（verify / newTree / Cookie 检查延续严格整表）
+  const verifyStrict = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true,
+    onCimCall: ({ cimReads, result }) => {
+      if (cimReads === 1) delete result.find((e) => e.ProcessId === 201).CreatedAt
+    },
+  })
+  assert.equal(verifyStrict.operation.result, 'failed')
+  assert.equal(verifyStrict.operation.reason, 'identity-unproven', 'V52-P101: initial verify/hostTreeOf STILL rejects incomplete foreign row')
+  assert.deepEqual(verifyStrict.killed, [])
+
+  // 13b) Cookie 检查在旧进程后代退出核对阶段遇无关/残留行缺字段仍严格 blocked=true，不碰 Cookie DB
+  const cookieStrict = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true, readyHostPort: 19001,
+    authCookieFailure: 'delete',
+    onCimCall: ({ cimReads, result }) => {
+      if (cimReads === 3) {
+        result.push({ ProcessId: 888, ParentProcessId: 101, ExecutablePath: targetExe, CommandLine: 'app.exe', CreatedAt: null })
+      }
+    },
+  })
+  assert.equal(cookieStrict.cookieHealth?.reason, 'old-instance-running', 'V52-P101: authCookie check stays strict when remaining table has incomplete row')
+
+  // 13c) 直调 queryApplicationProcesses 在存在残缺无关行时仍严格返回 null；verifyTargetProcessForShutdown 遇重复 PID 判 ambiguous-pid 拒绝
+  const strictProbeRes = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true,
+    onCimCall: ({ cimReads, result }) => {
+      if (cimReads >= 2) delete result.find((e) => e.ProcessId === 201)?.CreatedAt
+    },
+  })
+  assert.equal(strictProbeRes.cimReadResult, null, 'V52-P101: queryApplicationProcesses remains strict whole-table contract')
+  const hModDirect = createRequire(import.meta.url)(helperPath)
+  const expectedTarget = { pid: 100, parentPid: 1, path: targetExe, createdAt: new Date(Date.now() - 10_000).toISOString() }
+  const ambiguous = hModDirect.verifyTargetProcessForShutdown('app.exe', expectedTarget, {
+    queryFn: () => ({ ok: true, rows: [expectedTarget, { ...expectedTarget }], category: 'ok', incompleteRows: 0, missingFields: [] }),
+  })
+  assert.equal(ambiguous.state, 'unknown')
+  assert.equal(ambiguous.category, 'ambiguous-pid', 'V52-P101: duplicate target PID is rejected cleanly')
+}
+console.log('PASS V52-P101-helper-identity-recheck')
+
+// V52-P102 & V52-P201：无客户端回执时减少冗余 netstat 派生并精确日志；F03 补充端口归属错误与仅宿主回执共现 9230 断言
+{
+  const hostOnly9230 = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, hostOnlyReady: true, acknowledgeRecovery: false, useAckFile: true,
+    extraNewHostListeners: [9230], newHostListener: true, readyHostPort: 19001, windowHandle: 4177, windowForeground: true, portRelistenTimeoutMs: 40,
+  })
+  assert.equal(hostOnly9230.operation.result, 'ok')
+  assert.equal(hostOnly9230.operation.reason, 'ready-host-only', 'V52-P201: host-only with 9230 stays ready-host-only')
+  assert.ok(hostOnly9230.operation.readyPort == null, 'V52-P201: ready-host-only must never select 9230 or set readyPort')
+  assert.equal(hostOnly9230.cimReads, 2, 'V52-P102: zero CIM polling while clientReceipt is absent')
+  assert.equal(hostOnly9230.netstatCalls, 1, 'V52-P102: probes netstat at most once per unacked loop once tableReadable=true')
+  assert.ok(hostOnly9230.notes.some((l) => l.includes('grace)')), 'V52-P102: timeout log notes both relisten and grace windows')
+
+  const foreignOwnedReportedPort = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true,
+    extraNewHostListeners: [9230], newHostListener: true, newHostListenerPid: 999, readyHostPort: 19001, portRelistenTimeoutMs: 40,
+  })
+  assert.equal(foreignOwnedReportedPort.operation.result, 'ok')
+  assert.equal(foreignOwnedReportedPort.operation.reason, 'ready-without-port', 'V52-P201: wrong-owner reported port stays conservative ready-without-port')
+  assert.equal(foreignOwnedReportedPort.operation.readyPort, null, 'V52-P201: wrong port owner rejects both 19001 and serving 9230')
+}
+console.log('PASS V52-P102-helper & V52-P201-f03-audit')
+
+// V521-F01：明确身份冲突与字段缺失同时出现时，优先拒绝（identity-mismatch），不得因缺字段触发重试掩盖冲突
+{
+  const neverKilledForeign = (r) => {
+    assert.ok(!r.killed.includes(200) && !r.killed.includes(201), 'V521-F01: foreign profile PIDs must never be killed')
+    assert.ok(!r.taskkillCalls.includes(200) && !r.taskkillCalls.includes(201), 'V521-F01: foreign profile PIDs must never reach taskkill')
+  }
+  const hModDirect = createRequire(import.meta.url)(helperPath)
+  const expectedTarget = { pid: 100, parentPid: 1, path: targetExe, createdAt: new Date(Date.now() - 10_000).toISOString() }
+
+  // 1-4) 单行目标同时出现「明确字段冲突 + 另一字段缺失」，第 3 次 CIM 恢复正常以验证绝不会触发重试绕过
+  const f01Combos = [
+    ['createdAt-changed+path-null', (row, clock) => { row.CreatedAt = new Date(clock + 9000).toISOString(); row.ExecutablePath = null }, 'createdAt'],
+    ['createdAt-changed+parentPid-null', (row, clock) => { row.CreatedAt = new Date(clock + 9000).toISOString(); row.ParentProcessId = null }, 'createdAt'],
+    ['path-changed+createdAt-null', (row) => { row.ExecutablePath = 'D:\\Hijack\\app.exe'; row.CreatedAt = null }, 'path'],
+    ['parentPid-changed+createdAt-null', (row) => { row.ParentProcessId = 999; row.CreatedAt = null }, 'parentPid'],
+  ]
+  for (const [label, mutate, conflictField] of f01Combos) {
+    const res = await runHelperScenario({
+      foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true, readyHostPort: 19001,
+      onCimCall: ({ cimReads, result, clock }) => {
+        if (cimReads === 2) mutate(result.find((e) => e.ProcessId === 100), clock)
+      },
+    })
+    assert.equal(res.operation.result, 'failed', `V521-F01(${label}): conflict+missing must refuse shutdown`)
+    assert.equal(res.operation.reason, 'identity-changed', `V521-F01(${label}): reason must be identity-changed`)
+    assert.deepEqual(res.taskkillCalls, [], `V521-F01(${label}): taskkillCalls must remain empty`)
+    assert.deepEqual(res.killed, [], `V521-F01(${label}): must never kill`)
+    assert.equal(res.cimReads, 2, `V521-F01(${label}): must reject immediately without retrying CIM`)
+    assert.ok(res.notes.some((n) => n.includes('refusing: main process identity is different (identity-mismatch)') && n.includes(`conflicted=${conflictField}`)), `V521-F01(${label}): emits identity-mismatch + conflicted=${conflictField}`)
+    neverKilledForeign(res)
+  }
+
+  // 5) 重复目标 PID 且至少一条与预期冲突 → 直接拒绝，绝不重试绕过
+  const dupConflict = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true, readyHostPort: 19001,
+    onCimCall: ({ cimReads, result, clock }) => {
+      if (cimReads === 2) {
+        const clean = result.find((e) => e.ProcessId === 100)
+        result.push({ ...clean, ParentProcessId: 999, CreatedAt: new Date(clock + 9000).toISOString() })
+      }
+    },
+  })
+  assert.equal(dupConflict.operation.result, 'failed', 'V521-F01(dup-pid-conflict): must refuse shutdown')
+  assert.equal(dupConflict.operation.reason, 'identity-changed')
+  assert.deepEqual(dupConflict.taskkillCalls, [], 'V521-F01(dup-pid-conflict): taskkillCalls must be empty')
+  assert.deepEqual(dupConflict.killed, [])
+  assert.equal(dupConflict.cimReads, 2, 'V521-F01(dup-pid-conflict): must reject immediately without retrying')
+  assert.ok(dupConflict.notes.some((n) => n.includes('refusing: main process identity is different (identity-mismatch)')))
+  neverKilledForeign(dupConflict)
+
+  // 直接单元测试：conflict+missing 与无冲突重复 PID 区分
+  let unitQueries = 0
+  const conflictAndMissingDirect = hModDirect.verifyTargetProcessForShutdown('app.exe', expectedTarget, {
+    queryFn: () => {
+      unitQueries += 1
+      return {
+        ok: true,
+        rows: [{ pid: 100, parentPid: 1, path: null, createdAt: new Date(Date.now() + 9000).toISOString() }],
+        category: 'incomplete-rows-ignored',
+        incompleteRows: 1,
+        missingFields: ['path'],
+      }
+    },
+  })
+  assert.equal(conflictAndMissingDirect.state, 'different')
+  assert.equal(conflictAndMissingDirect.category, 'identity-mismatch')
+  assert.equal(conflictAndMissingDirect.retries, 0)
+  assert.equal(unitQueries, 1, 'V521-F01(direct): conflict+missing never calls second query')
+
+  // 正向对照：单纯缺字段（无冲突）仍可经单次有界重试恢复；无关行缺字段仍放行；无冲突重复 PID 仍判 ambiguous-pid
+  const pureMissingRecover = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true, readyHostPort: 19001,
+    onCimCall: ({ cimReads, result }) => {
+      if (cimReads === 2) result.find((e) => e.ProcessId === 100).ExecutablePath = null
+    },
+  })
+  assert.equal(pureMissingRecover.operation.result, 'ok', 'V521-F01(control-pure-missing): single missing field recovers on bounded retry')
+  assert.ok(pureMissingRecover.killed.includes(100))
+  neverKilledForeign(pureMissingRecover)
+
+  const unrelatedStillOk = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true, readyHostPort: 19001,
+    onCimCall: ({ cimReads, result }) => {
+      if (cimReads === 2) result.find((e) => e.ProcessId === 201).ExecutablePath = null
+    },
+  })
+  assert.equal(unrelatedStillOk.operation.result, 'ok', 'V521-F01(control-unrelated-missing): unrelated incomplete row does not block shutdown')
+  neverKilledForeign(unrelatedStillOk)
+
+  const dupNoConflict = hModDirect.verifyTargetProcessForShutdown('app.exe', expectedTarget, {
+    queryFn: () => ({ ok: true, rows: [expectedTarget, { ...expectedTarget }], category: 'ok', incompleteRows: 0, missingFields: [] }),
+  })
+  assert.equal(dupNoConflict.state, 'unknown')
+  assert.equal(dupNoConflict.category, 'ambiguous-pid', 'V521-F01(control-dup-no-conflict): preserves ambiguous-pid when duplicate rows match')
+}
+console.log('PASS V521-F01-conflict-precedence')
+
+// V521-F02：无客户端回执且 netstat 持续失败时的有界退避探测与实时重查保障
+{
+  // 1) 无回执且 netstat 正常（完整 35000ms 窗口）：仅 1 次 netstat
+  const unackedNormal = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, hostOnlyReady: true, acknowledgeRecovery: false, useAckFile: true,
+    readyHostPort: 19001, windowHandle: 4177, windowForeground: true, portRelistenTimeoutMs: 35000,
+  })
+  assert.equal(unackedNormal.operation.result, 'ok')
+  assert.equal(unackedNormal.operation.reason, 'ready-host-only')
+  assert.equal(unackedNormal.netstatCalls, 1, 'V521-F02(normal): healthy netstat runs once while unacked')
+  assert.equal(unackedNormal.cimReads, 2)
+
+  // 2a) 无回执且 netstat 持续失败（35000ms 主等待）：有界退避 ≤ 4 次（不再 175 次），window+hostOnly 仍成功
+  const unackedContFailHostOnly = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, hostOnlyReady: true, acknowledgeRecovery: false, useAckFile: true,
+    readyHostPort: 19001, windowHandle: 4177, windowForeground: true, portRelistenTimeoutMs: 35000,
+    onNetstat: () => { throw Object.assign(new Error('netstat disabled'), { code: 'EPERM' }) },
+  })
+  assert.equal(unackedContFailHostOnly.operation.result, 'ok')
+  assert.equal(unackedContFailHostOnly.operation.reason, 'ready-host-only')
+  assert.ok(unackedContFailHostOnly.netstatCalls >= 1 && unackedContFailHostOnly.netstatCalls <= 4, `V521-F02(cont-fail-hostOnly): expected <=4 netstat calls, got ${unackedContFailHostOnly.netstatCalls}`)
+  assert.equal(unackedContFailHostOnly.cimReads, 2)
+
+  // 2b) 无回执无窗且 netstat 持续失败（35000ms）：有界 ≤ 4 次，保留 ready-unverifiable
+  const unackedContFailUnverifiable = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, hostOnlyReady: false, acknowledgeRecovery: false, useAckFile: true,
+    windowHandle: 0, portRelistenTimeoutMs: 35000,
+    onNetstat: () => { throw Object.assign(new Error('netstat disabled'), { code: 'EPERM' }) },
+  })
+  assert.equal(unackedContFailUnverifiable.operation.result, 'unknown')
+  assert.equal(unackedContFailUnverifiable.operation.reason, 'ready-unverifiable', 'V521-F02: preserves ready-unverifiable when netstat stays unreadable')
+  assert.ok(unackedContFailUnverifiable.netstatCalls >= 1 && unackedContFailUnverifiable.netstatCalls <= 4, `V521-F02(cont-fail-unverifiable): expected <=4 netstat calls, got ${unackedContFailUnverifiable.netstatCalls}`)
+  assert.equal(unackedContFailUnverifiable.cimReads, 2)
+
+  // 3) 首次 netstat 失败，随后退避重试恢复 → 转 ready-unconfirmed 且停在 2 次
+  const firstFailRecover = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, hostOnlyReady: false, acknowledgeRecovery: false, useAckFile: true,
+    windowHandle: 0, portRelistenTimeoutMs: 2500,
+    onNetstat: ({ netstatCalls }) => {
+      if (netstatCalls === 1) throw Object.assign(new Error('transient netstat error'), { code: 'EIO' })
+    },
+  })
+  assert.equal(firstFailRecover.operation.result, 'unknown')
+  assert.equal(firstFailRecover.operation.reason, 'ready-unconfirmed', 'V521-F02(first-fail-recover): transitions from unverifiable to ready-unconfirmed once netstat recovers')
+  assert.equal(firstFailRecover.netstatCalls, 2, 'V521-F02(first-fail-recover): stops unacked probes once tableReadable flips true')
+
+  // 4a) 初始 netstat 失败后，客户端完整回执到达且监听表已可读 → 实时重查选中真实 Web 端口（跳过 9230）
+  let injectedAfterFail = false
+  const failThenReceipt = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, hostOnlyReady: true, acknowledgeRecovery: false, useAckFile: true,
+    extraNewHostListeners: [9230], newHostListener: true, portRelistenTimeoutMs: 1200,
+    onNetstat: ({ netstatCalls }) => {
+      if (netstatCalls === 1) throw Object.assign(new Error('transient netstat error'), { code: 'EIO' })
+    },
+    onAckRead: ({ operationFiles, ackPath, clock, netstatCalls }) => {
+      if (!injectedAfterFail && netstatCalls >= 1) {
+        injectedAfterFail = true
+        const cur = JSON.parse(operationFiles.get(ackPath))
+        operationFiles.set(ackPath, JSON.stringify({ ...cur, readyHostPort: 19001, clientReadyAt: new Date(clock).toISOString() }))
+      }
+    },
+  })
+  assert.equal(failThenReceipt.operation.result, 'ok')
+  assert.equal(failThenReceipt.operation.reason, null)
+  assert.equal(failThenReceipt.operation.readyPort, 19001, 'V521-F02(fail-then-receipt): live netstat re-probe ignores 9230 and picks 19001')
+  assert.ok(failThenReceipt.netstatCalls >= 2)
+
+  // 4b) 初始无回执时 netstat 曾可读但尚无 Web 端口；随后回执与端口同时就绪 → 绝不复用早期空快照，必须实时重查命中 19001
+  let emptyProbeDone = false
+  const staleSnapshotGuard = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, hostOnlyReady: true, acknowledgeRecovery: false, useAckFile: true,
+    newHostListener: false, portRelistenTimeoutMs: 1200,
+    onAckRead: ({ operationFiles, ackPath, clock, netstatCalls, listeners }) => {
+      if (netstatCalls >= 1 && !emptyProbeDone) {
+        emptyProbeDone = true
+        listeners.set(9230, 301)
+        listeners.set(19001, 301)
+        const cur = JSON.parse(operationFiles.get(ackPath))
+        operationFiles.set(ackPath, JSON.stringify({ ...cur, readyHostPort: 19001, clientReadyAt: new Date(clock).toISOString() }))
+      }
+    },
+  })
+  assert.equal(staleSnapshotGuard.operation.result, 'ok')
+  assert.equal(staleSnapshotGuard.operation.reason, null)
+  assert.equal(staleSnapshotGuard.operation.readyPort, 19001, 'V521-F02(no-stale-snapshot): never relies on earlier tableReadable probe')
+  assert.ok(staleSnapshotGuard.netstatCalls >= 2)
+
+  // 5) 已取得完整回执但监听表持续不可读 → 保守判 ok/ready-without-port（绝不误判失败或伪造端口）
+  const ackedUnreadable = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, acknowledgeRecovery: true, useAckFile: true,
+    readyHostPort: 19001, windowHandle: null, portRelistenTimeoutMs: 100,
+    onNetstat: () => { throw Object.assign(new Error('netstat permanently blocked'), { code: 'EACCES' }) },
+  })
+  assert.equal(ackedUnreadable.operation.result, 'ok', 'V521-F02(acked-unreadable): completes as ok via client receipt even when netstat stays unreadable')
+  assert.equal(ackedUnreadable.operation.reason, 'ready-without-port')
+  assert.equal(ackedUnreadable.operation.readyPort, null)
+
+  // 6) 9230 在真实端口之前出现 + 完整回执 → readyPort 精准选中 19001
+  const coexisting9230Before = await runHelperScenario({
+    foreignPath: targetExe, foreignListener: false, startNewHost: true, acknowledgeRecovery: true, useAckFile: true,
+    extraNewHostListeners: [9230], listenerOrderReversed: false, newHostListener: true, readyHostPort: 19001, portRelistenTimeoutMs: 40,
+  })
+  assert.equal(coexisting9230Before.operation.result, 'ok')
+  assert.equal(coexisting9230Before.operation.reason, null)
+  assert.equal(coexisting9230Before.operation.readyPort, 19001, 'V521-F02(9230-before-19001): selects real Web port 19001 over 9230')
+}
+console.log('PASS V521-F02-netstat-backoff')

@@ -9,7 +9,18 @@ import { tmpdir } from 'node:os'
 import * as vm from 'node:vm'
 import * as path from 'node:path'
 import * as url from 'node:url'
-import { processIdentityState, createNoticeStore } from '../lib/helper.cjs'
+import {
+  processIdentityState,
+  createNoticeStore,
+  TERMINAL_OP_RESULTS,
+  validateOpRecord,
+  parseOpRecordRaw,
+  validateAckRecord,
+  parseAckRecord,
+  mergeOpUpdate,
+  buildHostAckRecord,
+  projectOpWithAck,
+} from '../lib/helper.cjs'
 import { assertV4MessageSource } from './fixtures/session-v4-source.mjs'
 
 const sourcePath = new URL('../lib/index.js', import.meta.url)
@@ -42,7 +53,7 @@ const makeMarker = (restartId = 'restart-once', sessions = ['session-private-id'
   requestedAt: new Date(Date.now() - 1000).toISOString(), sessions,
 })
 
-async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, webPort = 19387, entryConfig = {}, env = {}, onRead = null } = {}) {
+async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, connectionAdmit = null, connectionLifecycle = null, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], jobsList = () => [], knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, killProbe = null, webPort = 19387, entryConfig = {}, env = {}, onRead = null } = {}) {
   let processQueryCalls = 0
   let settingsReads = 0
   let spawned = 0
@@ -72,7 +83,7 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
       // 2026-12-04 issue #5：unprobeablePid 模拟 Windows 的 EPERM —— 进程存在但
       // 打不开（系统进程 / 管理员进程 / 别的账户）。抛出的错误故意不带 code，
       // 让 probeProcess 只能给出 unknown，而不是 ESRCH。
-      kill(_pid, signal) { if (_pid === deadLockPid) { const e=new Error('gone');e.code='ESRCH';throw e }; if (_pid === unprobeablePid) { const e = new Error('fixture: process exists but access denied'); e.code = 'EPERM'; throw e }; if (!fakeHelper || signal !== 0) throw new Error('fixture permits only fake liveness queries') },
+      kill(_pid, signal) { if (typeof killProbe === 'function') return killProbe(_pid, signal); if (_pid === deadLockPid) { const e=new Error('gone');e.code='ESRCH';throw e }; if (_pid === unprobeablePid) { const e = new Error('fixture: process exists but access denied'); e.code = 'EPERM'; throw e }; if (!fakeHelper || signal !== 0) throw new Error('fixture permits only fake liveness queries') },
     },
     setTimeout(fn, ms) { const timer = { fn, ms, at: clock.now() + ms, cancelled: false, unref() {} }; timers.push(timer); if (fakeHelper && spawned > 0 && ms === 300) queueMicrotask(() => { timer.cancelled = true; fn() }); return timer },
     clearTimeout(timer) { timer.cancelled = true },
@@ -146,6 +157,14 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
       queryApplicationProcesses: () => { processQueryCalls += 1; return processQueryFails ? null : processList },
       processIdentityState,
       createNoticeStore: options => noticeFactory({...options, ...noticeOptions, send: () => ({status:'failed',code:'notifications-disabled'})}),
+      TERMINAL_OP_RESULTS,
+      validateOpRecord,
+      parseOpRecordRaw,
+      validateAckRecord,
+      parseAckRecord,
+      mergeOpUpdate,
+      buildHostAckRecord,
+      projectOpWithAck,
     },
   }
   const module = new vm.SourceTextModule(hostCode, {
@@ -168,12 +187,18 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
   const ctx = {
     get(name) {
       if (name === 'agents' && knownTasks) return { get: () => agent, list: agentsList }
-      if (name === 'jobs' && knownTasks) return { list: () => [] }
+      if (name === 'jobs' && knownTasks) return { list: jobsList }
+      if (name === 'connection' && connectionLifecycle) return connectionLifecycle.get()
       if (name === 'connection' && authThrows) throw new Error('simulated connection failure')
+      if (name === 'connection' && connectionAdmit !== null) return { admit: (req) => connectionAdmit(req) }
       return undefined
     },
     effect(effect) { const dispose = effect(); if (typeof dispose === 'function') disposers.push(dispose) },
     inject(services, callback) {
+      if (connectionLifecycle && services.includes('connection.authentication')) return connectionLifecycle.inject(services, callback)
+      if (connectionAdmit !== null && services.includes('connection.authentication')) {
+        callback({ ...ctx, get: (name) => (name === 'connection' ? { admit: (req) => connectionAdmit(req) } : ctx.get(name)) })
+      }
       if (commandsEnabled && services.includes('commands')) callback({
         ...ctx,
         commands: { register(spec) { commands.set(spec.name, spec); return () => commands.delete(spec.name) } },
@@ -182,7 +207,7 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
     logger: () => ({ info() {}, warn() {}, error() {} }),
     webServer,
   }
-  module.namespace.apply(ctx, { sweep: false, command: commandsEnabled, platformAuth: authThrows, ...entryConfig })
+  module.namespace.apply(ctx, { sweep: false, command: commandsEnabled, platformAuth: authThrows || connectionAdmit !== null, ...entryConfig })
   const request = async (route, method, urlPath) => {
     let body
     const req = {
@@ -329,7 +354,8 @@ results.push({ case: 'scan-delete-refused-when-switch-off', passed: true })
 
 const deleteOn = await boot({ restartId: 'scan-delete-on' })
 await deleteOn.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?sweepDelete=1')
-const deleteOnResponse = await deleteOn.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1&delete=1')
+const deletePreview = await deleteOn.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+const deleteOnResponse = await deleteOn.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?run=1&delete=1&previewId=${encodeURIComponent(String(deletePreview.body.last?.previewId ?? ''))}`)
 assert.equal(deleteOnResponse.status, 200)
 assert.equal(deleteOnResponse.body.sweepDelete, true, 'status reflects the switch')
 results.push({ case: 'scan-delete-allowed-after-opt-in', passed: true })
@@ -1888,21 +1914,22 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
 {
   const id='deep-client-recovery'
   files.set(markerPath,JSON.stringify(makeMarker(id)))
-  files.set(`${stateDir}\\op-${id}.json`,JSON.stringify({schema:1,id,profileId,hostPid:123,pid:901,result:'pending',startedAt:new Date().toISOString(),stages:{}}))
+  const rawSeed = JSON.stringify({schema:1,id,profileId,hostPid:123,pid:901,result:'pending',startedAt:new Date().toISOString(),stages:{}})
+  files.set(`${stateDir}\\op-${id}.json`, rawSeed)
   const host=await boot({restartId:id})
-  const ready=JSON.parse(files.get(`${stateDir}\\op-${id}.json`))
-  assert.equal(ready.readyHostPid,200);assert.ok(Number.isFinite(Date.parse(ready.hostReadyAt)))
+  const ackReady=JSON.parse(files.get(`${stateDir}\\ack-${id}.json`))
+  assert.equal(ackReady.readyHostPid,200);assert.ok(Number.isFinite(Date.parse(ackReady.hostReadyAt)))
   const response=await host.request('/dsh-desktop-restart/api/prefs','POST','/dsh-desktop-restart/api/prefs?clientReady='+id)
   assert.equal(response.status,200)
-  assert.ok(Number.isFinite(Date.parse(JSON.parse(files.get(`${stateDir}\\op-${id}.json`)).clientReadyAt)))
+  assert.ok(Number.isFinite(Date.parse(JSON.parse(files.get(`${stateDir}\\ack-${id}.json`)).clientReadyAt)))
+  assert.equal(files.get(`${stateDir}\\op-${id}.json`), rawSeed, 'v5 A1: host receipt writes only ack-*.json and leaves op-*.json untouched')
   for(const dispose of host.disposers)dispose()
   results.push({case:'deep-review: matching nonce records host and authenticated client recovery',passed:true})
 }
 
 {
-  // 2026-12-04 真机：回执比 helper 的 35s 窗口 + 20s 宽限晚 5 秒到，结论已经写成
-  // unknown/ready-unconfirmed —— 迟到的回执必须能把结论补正成 ok，否则「明明重启
-  // 成功」会永远显示成「结果未知」，还得人工点「我已核对」才清得掉。
+  // 2026-12-04 真机 + v5 单写者投影：op 留在 unknown/ready-unconfirmed，新宿主仅写 ack-*.json，
+  // 读侧投影及 /status 自动补正成 ok/late-receipt；失败记录仍绝不洗成成功。
   const id='late-receipt-upgrade'
   const hostReadyAt=new Date(Date.now()-6000).toISOString()
   files.set(markerPath,JSON.stringify(makeMarker(id)))
@@ -1914,13 +1941,13 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   const host=await boot({restartId:id})
   const upgraded=await host.request('/dsh-desktop-restart/api/prefs','POST','/dsh-desktop-restart/api/prefs?clientReady='+id)
   assert.equal(upgraded.status,200)
-  const op=JSON.parse(files.get(`${stateDir}\\op-${id}.json`))
-  assert.equal(op.result,'ok','迟到的回执必须把 unknown 补正成 ok')
-  assert.equal(op.reason,'late-receipt')
-  assert.equal(op.phase,'done')
-  assert.equal(op.needsManualCheck,false)
-  assert.equal(op.summaryOverride,null,'补正后不得再挂着「结果未知」的说明')
-  assert.ok(Number.isFinite(Date.parse(op.clientReadyAt)))
+  const effective = host.module.namespace.__test.readEffectiveOp(id, profileId)
+  assert.equal(effective.result,'ok','迟到的回执必须将有效状态投影为 ok')
+  assert.equal(effective.reason,'late-receipt')
+  assert.equal(effective.phase,'done')
+  assert.equal(effective.needsManualCheck,false)
+  assert.equal(effective.summaryOverride,undefined,'补正后不得再挂着「结果未知」的说明')
+  assert.ok(Number.isFinite(Date.parse(effective.clientReadyAt)))
 
   // 反向：真失败不能被回执洗成成功。
   const failId='late-receipt-failed'
@@ -1933,7 +1960,7 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   const failHost=await boot({restartId:failId})
   const failed=await failHost.request('/dsh-desktop-restart/api/prefs','POST','/dsh-desktop-restart/api/prefs?clientReady='+failId)
   assert.equal(failed.status,200)
-  const failedOp=JSON.parse(files.get(`${stateDir}\\op-${failId}.json`))
+  const failedOp=failHost.module.namespace.__test.readEffectiveOp(failId, profileId)
   assert.equal(failedOp.result,'failed','失败的记录不得被回执洗成成功')
   assert.equal(failedOp.reason,'helper-died')
   for(const dispose of [...host.disposers,...failHost.disposers])dispose()
@@ -1941,9 +1968,7 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
 }
 
 {
-  // 2026-12-08：提前按「宿主就绪 + 窗口出现」结案（ready-host-only）后，界面回执仍
-  // 迟到落盘时，必须补记 clientReadyAt、把原因改成「宿主+客户端都确认」，并清掉
-  // 「界面回执未到」那句说明 —— 否则面板会一直挂着过时的提示。
+  // 2026-12-08 + v5：ready-host-only 后客户端回执写入 ack，投影结果变成 ready-without-port 且清掉 summaryOverride。
   const id='host-only-late-receipt'
   const hostReadyAt=new Date(Date.now()-20000).toISOString()
   files.set(markerPath,JSON.stringify(makeMarker(id)))
@@ -1955,11 +1980,11 @@ if (!process.env.DSHDR4C_CASE || process.env.DSHDR4C_CASE === 'C') {
   const host=await boot({restartId:id})
   const late=await host.request('/dsh-desktop-restart/api/prefs','POST','/dsh-desktop-restart/api/prefs?clientReady='+id)
   assert.equal(late.status,200)
-  const op=JSON.parse(files.get(`${stateDir}\\op-${id}.json`))
-  assert.ok(Number.isFinite(Date.parse(op.clientReadyAt)),'提前结案后迟到的回执仍要补记 clientReadyAt')
-  assert.equal(op.result,'ok')
-  assert.equal(op.reason,'ready-without-port','回执到了，原因要改成「宿主与客户端都确认」')
-  assert.equal(op.summaryOverride,null,'「界面回执未到」那句要清掉')
+  const effective=host.module.namespace.__test.readEffectiveOp(id, profileId)
+  assert.ok(Number.isFinite(Date.parse(effective.clientReadyAt)),'提前结案后迟到的回执仍要补记 clientReadyAt')
+  assert.equal(effective.result,'ok')
+  assert.equal(effective.reason,'ready-without-port','回执到了，原因要改成「宿主与客户端都确认」')
+  assert.equal(effective.summaryOverride,undefined,'「界面回执未到」那句要清掉')
   for(const dispose of host.disposers)dispose()
   results.push({case:'2026-12-08: a late receipt completes a ready-host-only conclusion and clears its hint',passed:true})
 }
@@ -3256,6 +3281,8 @@ console.log('PASS S2-HOST: patchOp re-merges concurrent helper writes, preserves
 {
   const id = 'b11-late-id'
   const opFile = `${stateDir}\\op-${id}.json`
+  const ackFile = `${stateDir}\\ack-${id}.json`
+  files.delete(ackFile)
   const marker = { schema: 1, status: 'pending', profileId, instanceId, restartId: id, requestedAt: new Date(Date.now() - 60_000).toISOString() }
   files.set(markerPath, JSON.stringify(marker))
   files.set(opFile, JSON.stringify({
@@ -3274,11 +3301,14 @@ console.log('PASS S2-HOST: patchOp re-merges concurrent helper writes, preserves
   assert.equal(full.recoveryId, id, 'B11: full status returns recoveryId for eligible ready-unconfirmed op')
   const ack = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(id)}`)
   assert.equal(ack.status, 200)
-  assert.equal(JSON.parse(files.get(opFile)).result, 'ok')
-  assert.equal(JSON.parse(files.get(opFile)).reason, 'late-receipt')
+  const effectiveAfterAck = h.module.namespace.__test.readEffectiveOp(id, profileId)
+  assert.equal(effectiveAfterAck.result, 'ok')
+  assert.equal(effectiveAfterAck.reason, 'late-receipt')
+  assert.equal(JSON.parse(files.get(opFile)).result, 'unknown', 'v5 A1: opFile keeps helper state while ack projects ok')
   const liteAfter = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status?recoveryOnly=1')).body
   assert.equal(liteAfter.recoveryId, null, 'B11: recoveryId stops once clientReadyAt is recorded')
 
+  files.delete(ackFile)
   files.set(opFile, JSON.stringify({
     schema: 1, id, profileId, hostPid: 199, readyHostPid: 200, pid: 901,
     phase: 'done', result: 'ok', reason: 'ready-host-only',
@@ -3290,6 +3320,7 @@ console.log('PASS S2-HOST: patchOp re-merges concurrent helper writes, preserves
   const hostOnlyLite = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status?recoveryOnly=1')).body
   assert.equal(hostOnlyLite.recoveryId, id, 'B11: ready-host-only also exposes recoveryId until client receipt lands')
 
+  files.delete(ackFile)
   files.set(opFile, JSON.stringify({
     schema: 1, id, profileId, hostPid: 199, readyHostPid: 200, pid: 901,
     phase: 'unknown', result: 'unknown', reason: 'ready-unconfirmed',
@@ -3303,9 +3334,10 @@ console.log('PASS S2-HOST: patchOp re-merges concurrent helper writes, preserves
   assert.equal(unknownAliveLite.recoveryId, id, 'B11: unknown liveness (EPERM) still exposes recoveryId so late receipt proves liveness')
   const unknownAck = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(id)}`)
   assert.equal(unknownAck.status, 200)
-  assert.equal(JSON.parse(files.get(opFile)).result, 'ok')
-  assert.equal(JSON.parse(files.get(opFile)).reason, 'late-receipt')
+  assert.equal(h.module.namespace.__test.readEffectiveOp(id, profileId).result, 'ok')
+  assert.equal(h.module.namespace.__test.readEffectiveOp(id, profileId).reason, 'late-receipt')
 
+  files.delete(ackFile)
   files.set(opFile, JSON.stringify({
     schema: 1, id, profileId, hostPid: 199, readyHostPid: 200, pid: 901,
     phase: 'unknown', result: 'unknown', reason: 'ready-unconfirmed',
@@ -3318,6 +3350,7 @@ console.log('PASS S2-HOST: patchOp re-merges concurrent helper writes, preserves
   const deadLite = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status?recoveryOnly=1')).body
   assert.equal(deadLite.recoveryId, null, 'B11: confirmed dead child (relaunchAlive=false) never exposes recoveryId')
 
+  files.delete(ackFile)
   files.set(opFile, JSON.stringify({
     schema: 1, id, profileId, hostPid: 199, readyHostPid: 200, pid: 901,
     phase: 'failed', result: 'failed', reason: 'relaunch-failed',
@@ -3334,7 +3367,7 @@ console.log('PASS B11: late client recoveryId covers eligible ready-unconfirmed 
 
 // historyCount：全部记录均失败时 historyStats 为 null，但 /status 必须带出 historyCount
 {
-  for (const [k] of [...files]) if (k.includes('\\op-')) files.delete(k)
+  for (const [k] of [...files]) if (k.includes('\\op-') || k.includes('\\ack-')) files.delete(k)
   const h = await boot({ restartId: null })
   const base = Date.now() - 10_000
   for (let i = 0; i < 2; i += 1) {
@@ -3350,61 +3383,67 @@ console.log('PASS B11: late client recoveryId covers eligible ready-unconfirmed 
 }
 console.log('PASS HISTORY-COUNT: status exposes historyCount when all recent runs lack valid timing samples')
 
-// B15：诊断摘要即使碰到含路径（含空格、正斜杠 Windows、/private/var）、可执行文件名与 PID 的日志/错误文本，也必须脱敏，同时保留 URL 与 readyHostPid
+// B15 / R5：公开诊断摘要严格使用白名单结构化字段，绝不直接拼接原始日志尾行、路径、可执行文件名或任何 PID（含 readyHostPid）
 {
   const host = await boot({ restartId: null, authThrows: true })
-  files.set(`${stateDir}\\client-timing.log`, '2026-12-14T10:00:00.000Z err=C:\\Users\\alice\\AppData\\app.exe fwd=C:/Users/bob/Desktop/dsh readyHostPid=301 pid=43210 url=http://127.0.0.1:19387/dsh-desktop-restart/api/status\n')
-  files.set(`${stateDir}\\panel-probe.log`, '2026-12-14T10:00:01.000Z mac=/Users/alice/Library/Application Support/dsh priv=/private/var/folders/ab/c d/T/x\n')
+  files.set(`${stateDir}\\client-timing.log`, '2026-12-14T10:00:00.000Z restart=secret-rid-1 matched=1 pageMs=120 domMs=80 loadMs=150 ackMs=220 err=C:\\Users\\alice\\AppData\\app.exe unc=\\\\corp\\Team Share\\sub\\dsh.exe fwd=C:/Users/bob/Desktop/dsh readyHostPid=301 pid=43210 url=http://127.0.0.1:19387/dsh-desktop-restart/api/status?token=secret99\n')
+  files.set(`${stateDir}\\panel-probe.log`, '2026-12-14T10:00:01.000Z opened path=/Users/alice/Library/Application Support/dsh priv=/private/var/folders/ab/c d/T/x\n')
   const res = await host.request('/dsh-desktop-restart/api/diagnostics', 'GET', '/dsh-desktop-restart/api/diagnostics')
   assert.equal(res.status, 200)
   const text = String(res.body.text ?? '')
-  assert.doesNotMatch(text, /(?<![A-Za-z])[A-Za-z]:[\\/]/u, 'B15: diagnostics must scrub both backslash and forward-slash Windows paths')
-  assert.doesNotMatch(text, /\/Users\/alice|Application Support\/dsh/u, 'B15: diagnostics must scrub full POSIX paths including spaces')
-  assert.doesNotMatch(text, /\/private\/var\/folders/u, 'B15: diagnostics must scrub /private/var paths')
-  assert.doesNotMatch(text, /\.exe\b/iu, 'B15: diagnostics must scrub executable names')
-  assert.doesNotMatch(text, /\bpid=43210\b/u, 'B15: diagnostics must scrub standalone PIDs')
-  assert.match(text, /readyHostPid=301/u, 'B15: diagnostics keeps structured readyHostPid intact')
-  assert.match(text, /http:\/\/127\.0\.0\.1:19387\/dsh-desktop-restart\/api\/status/u, 'B15: diagnostics preserves localhost URLs')
-  assert.match(text, /<path>/u)
-  assert.match(text, /pid=<pid>/u)
+  assert.doesNotMatch(text, /(?<![A-Za-z])[A-Za-z]:[\\/]/u, 'R5/B15: diagnostics must contain zero Windows paths')
+  assert.doesNotMatch(text, /\\\\corp|Team Share/iu, 'R5/B15: diagnostics must not leak UNC paths')
+  assert.doesNotMatch(text, /\/Users\/alice|Application Support|\/private\/var\/folders/u, 'R5/B15: diagnostics must not leak POSIX paths')
+  assert.doesNotMatch(text, /\.exe\b/iu, 'R5/B15: diagnostics must not contain executable names')
+  assert.doesNotMatch(text, /readyHostPid|pid=|301|43210/u, 'R5/B15: diagnostics must not expose any PID including readyHostPid')
+  assert.doesNotMatch(text, /secret-rid-1|token=secret99|alice|bob/u, 'R5/B15: diagnostics must not expose raw IDs, query secrets, or usernames')
+  assert.match(text, /client-timing\.log: 1 行；最近样本 2026-12-14T10:00:00\.000Z matched=是 pageMs=120 domMs=80 loadMs=150 ackMs=220/u, 'R5/B15: allowlisted timing metrics are preserved')
+  assert.match(text, /panel-probe\.log: 1 行；最近分支 2026-12-14T10:00:01\.000Z status=/u)
+  assert.match(text, /auth-unavailable|auth-check-error|service-not-ready/u)
   for (const dispose of host.disposers) dispose()
 }
-console.log('PASS B15-DIAG: diagnostics summary scrubs paths, executables, and PIDs from tail logs')
+console.log('PASS B15-DIAG: diagnostics summary emits strictly allowlisted fields and excludes raw logs/paths/PIDs')
 
-// B13：新宿主启动回执上报 readyHostPort（并在启动晚于监听时由 ?clientReady= 补写）
+// B13 + v5 A1：新宿主启动回执上报 readyHostPort 至 ack-*.json（并在启动晚于监听时由 ?clientReady= 补写）
 {
   const id = 'b13-host-port'
   const opFile = `${stateDir}\\op-${id}.json`
+  const ackFile = `${stateDir}\\ack-${id}.json`
+  files.delete(ackFile)
   files.set(markerPath, JSON.stringify(makeMarker(id)))
   files.set(opFile, JSON.stringify({
     schema: 1, id, profileId, hostPid: 199, pid: 901, phase: 'ready', result: 'pending',
     startedAt: new Date(Date.now() - 5000).toISOString(), updatedAt: new Date(Date.now() - 1000).toISOString(), stages: {},
   }))
   const h = await boot({ restartId: id })
-  const savedOp = JSON.parse(files.get(opFile))
-  assert.equal(savedOp.readyHostPort, 19387, 'B13: new host records ctx.webServer.port on op receipt')
+  const savedAck = JSON.parse(files.get(ackFile))
+  assert.equal(savedAck.readyHostPort, 19387, 'B13: new host records ctx.webServer.port on ack receipt')
+  assert.equal(JSON.parse(files.get(opFile)).readyHostPort, undefined, 'v5 A1: host does not write readyHostPort into op-*.json')
   for (const dispose of h.disposers) dispose()
 
   const lateId = 'b13-late-port'
   const lateOpFile = `${stateDir}\\op-${lateId}.json`
+  const lateAckFile = `${stateDir}\\ack-${lateId}.json`
+  files.delete(lateAckFile)
   files.set(markerPath, JSON.stringify(makeMarker(lateId)))
   files.set(lateOpFile, JSON.stringify({
     schema: 1, id: lateId, profileId, hostPid: 199, pid: 901, phase: 'ready', result: 'pending',
     startedAt: new Date(Date.now() - 5000).toISOString(), updatedAt: new Date(Date.now() - 1000).toISOString(), stages: {},
   }))
   const hDelayed = await boot({ restartId: lateId, webPort: null })
-  assert.equal(JSON.parse(files.get(lateOpFile)).readyHostPort, null, 'B13: starts null if webServer.port not ready at apply')
+  assert.equal(JSON.parse(files.get(lateAckFile)).readyHostPort, null, 'B13: preserves explicit null when webServer.port not ready at apply')
   hDelayed.setWebPort(19402)
   const lateAck = await hDelayed.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(lateId)}`)
   assert.equal(lateAck.status, 200)
-  assert.equal(JSON.parse(files.get(lateOpFile)).readyHostPort, 19402, 'B13: clientReady backfills readyHostPort once server is listening')
+  assert.equal(JSON.parse(files.get(lateAckFile)).readyHostPort, 19402, 'B13: clientReady backfills readyHostPort once server is listening')
   for (const dispose of hDelayed.disposers) dispose()
 }
-console.log('PASS B13-HOST: new host reports ctx.webServer.port as readyHostPort')
+console.log('PASS B13-HOST: new host reports ctx.webServer.port on ack receipt')
 
-// B08：宿主侧删除必须绑定上一次预览批次（未先预览时传入空期望集合，不得删任何未预览目录）
+// B08：宿主侧删除必须绑定带一次性 previewId 的手动预览批次（未先预览或无匹配令牌时拒绝删除且不触发删除调用）
 {
   let lastSeenOptions = null
+  let deleteCalls = 0
   const h = await boot({
     restartId: null,
     sweepImpl: async (options) => {
@@ -3413,6 +3452,7 @@ console.log('PASS B13-HOST: new host reports ctx.webServer.port as readyHostPort
       if (!options.deleteCandidates) {
         return { scanned: 1, candidates: preview, preview: { bytes: 32, files: 1 }, skipped: [], skipReason: 'preview-only', removed: [], failed: [], bytes: 0, files: 0, error: null, partial: false, prefiltered: 0 }
       }
+      deleteCalls += 1
       const expected = Array.isArray(options.expectedCandidates) ? options.expectedCandidates : []
       return {
         scanned: 1,
@@ -3432,14 +3472,878 @@ console.log('PASS B13-HOST: new host reports ctx.webServer.port as readyHostPort
   })
   await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?sweepDelete=1')
   const delWithoutPreview = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1&delete=1')
-  assert.equal(Array.isArray(lastSeenOptions.expectedCandidates), true, 'B08: delete without preview binds expectedCandidates array')
-  assert.deepEqual(Array.from(lastSeenOptions.expectedCandidates), [], 'B08: delete without preview binds empty expectedCandidates')
+  assert.equal(deleteCalls, 0, 'B08: delete without previewId refuses before invoking deletion')
   assert.equal(delWithoutPreview.body.last.skipReason, 'not-previewed', 'B08: delete without preview explains not-previewed')
   assert.equal(delWithoutPreview.body.last.removed, 0, 'B08: nothing deleted without prior preview')
-  await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
-  const delAfterPreview = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1&delete=1')
+  const previewRes = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+  const previewId = previewRes.body.last?.previewId
+  assert.ok(typeof previewId === 'string' && previewId.length > 0, 'B08: manual preview issues single-use previewId')
+  const delAfterPreview = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?run=1&delete=1&previewId=${encodeURIComponent(previewId)}`)
+  assert.equal(deleteCalls, 1)
   assert.equal(lastSeenOptions.expectedCandidates.length, 1, 'B08: delete after preview binds the previewed batch')
   assert.equal(delAfterPreview.body.last.removed, 1)
   for (const dispose of h.disposers) dispose()
 }
 console.log('PASS B08-HOST: sweep deletion binds the prior preview batch and refuses unpreviewed deletes')
+
+// V5-R1-host-final-rename & V5-R1-mixed-version：宿主仅写 ack-*.json，绝不覆写 helper 的 op-*.json，且正确投影跨版本状态
+{
+  const id = 'v5-r1-concurrent-ack'
+  const opFile = `${stateDir}\\op-${id}.json`
+  const ackFile = `${stateDir}\\ack-${id}.json`
+  files.delete(ackFile)
+  files.set(markerPath, JSON.stringify(makeMarker(id)))
+  const helperTerminalOp = JSON.stringify({
+    schema: 1, id, profileId, hostPid: 199, pid: 901,
+    phase: 'done', result: 'ok', reason: null, readyPort: 19387, windowMs: 17000, ackProtocol: 2,
+    startedAt: new Date(Date.now() - 8000).toISOString(),
+    updatedAt: new Date(Date.now() - 500).toISOString(),
+    stages: { verify: 200, stop: 300, portWait: 100, launch: 400, readyWait: 1200, ready: 50 },
+  })
+  files.set(opFile, helperTerminalOp)
+  const h = await boot({ restartId: id })
+  const opBefore = files.get(opFile)
+  const ackRes = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(id)}`)
+  assert.equal(ackRes.status, 200)
+  assert.equal(files.get(opFile), opBefore, 'V5-R1-host-final-rename: clientReady never touches op-*.json')
+  const ackData = JSON.parse(files.get(ackFile))
+  assert.ok(Number.isFinite(Date.parse(ackData.clientReadyAt)))
+  const effective = h.module.namespace.__test.readEffectiveOp(id, profileId)
+  assert.equal(effective.result, 'ok')
+  assert.equal(effective.windowMs, 17000)
+  assert.equal(effective.stages.readyWait, 1200)
+  for (const dispose of h.disposers) dispose()
+
+  // V5-R1-mixed-version：老 helper 写 unknown/ready-unconfirmed（无 ackProtocol），新宿主只写 ack-*.json，状态读取自动投影为 ok/late-receipt
+  const mixId = 'v5-r1-mixed-old-helper'
+  const mixOpFile = `${stateDir}\\op-${mixId}.json`
+  const mixAckFile = `${stateDir}\\ack-${mixId}.json`
+  files.delete(mixAckFile)
+  files.set(markerPath, JSON.stringify(makeMarker(mixId)))
+  files.set(mixOpFile, JSON.stringify({
+    schema: 1, id: mixId, profileId, hostPid: 199, pid: 901,
+    phase: 'unknown', result: 'unknown', reason: 'ready-unconfirmed',
+    helperVerified: true, relaunchAlive: true,
+    startedAt: new Date(Date.now() - 30_000).toISOString(),
+    updatedAt: new Date(Date.now() - 5_000).toISOString(),
+    stages: { readyWait: 5000 },
+  }))
+  const hMix = await boot({ restartId: mixId })
+  const mixRawBefore = files.get(mixOpFile)
+  const mixClientRes = await hMix.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(mixId)}`)
+  assert.equal(mixClientRes.status, 200)
+  assert.equal(files.get(mixOpFile), mixRawBefore, 'V5-R1-mixed-version: no dual write to legacy op file')
+  const mixStatus = (await hMix.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(mixStatus.historyItems.find(i => i.reason === 'late-receipt')?.result, 'ok', 'V5-R1-mixed-version: projected ok/late-receipt reaches history & /status')
+  for (const dispose of hMix.disposers) dispose()
+}
+console.log('PASS V5-R1-host-final-rename & V5-R1-mixed-version')
+
+// V5-R1-ack-retirement：pruneState 同步回收配对 ack-*.json、保留活跃/未读诊断关联 ack，并清理超龄孤儿 ack
+{
+  for (const [k] of [...files]) if (k.includes('\\op-') || k.includes('\\ack-') || k.includes('\\notice-')) files.delete(k)
+  const h = await boot({ restartId: null })
+  const api = h.module.namespace.__test
+  const baseMs = Date.now() - 20 * 86400000
+  for (let i = 0; i < 23; i += 1) {
+    const id = `retire-${String(i).padStart(2, '0')}`
+    const at = new Date(baseMs + i * 60_000).toISOString()
+    files.set(`${stateDir}\\op-${id}.json`, JSON.stringify({
+      schema: 1, id, profileId, hostPid: 200, pid: 900 + i, phase: 'done', result: 'ok',
+      startedAt: at, updatedAt: at, stages: {},
+    }))
+    files.set(`${stateDir}\\ack-${id}.json`, JSON.stringify({
+      schema: 1, id, profileId, readyHostPid: 200, hostReadyAt: at, clientReadyAt: at, updatedAt: at,
+    }))
+  }
+  const orphanOldId = 'orphan-old-ack'
+  const orphanFreshId = 'orphan-fresh-ack'
+  const oldIso = new Date(Date.now() - 9 * 86400000).toISOString()
+  const freshIso = new Date(Date.now() - 60_000).toISOString()
+  files.set(`${stateDir}\\ack-${orphanOldId}.json`, JSON.stringify({ schema: 1, id: orphanOldId, profileId, updatedAt: oldIso }))
+  files.set(`${stateDir}\\ack-${orphanFreshId}.json`, JSON.stringify({ schema: 1, id: orphanFreshId, profileId, updatedAt: freshIso }))
+  // pending op + ack must survive regardless of age
+  files.set(`${stateDir}\\op-active-pending.json`, JSON.stringify({ schema: 1, id: 'active-pending', profileId, phase: 'ready', result: 'pending', startedAt: oldIso, updatedAt: oldIso, stages: {} }))
+  files.set(`${stateDir}\\ack-active-pending.json`, JSON.stringify({ schema: 1, id: 'active-pending', profileId, readyHostPid: 200, hostReadyAt: oldIso, updatedAt: oldIso }))
+
+  api.pruneState(stateDir)
+  assert.equal(files.has(`${stateDir}\\op-retire-00.json`), false, 'V5-R1-ack-retirement: expired completed op removed')
+  assert.equal(files.has(`${stateDir}\\ack-retire-00.json`), false, 'V5-R1-ack-retirement: paired ack removed alongside expired op')
+  assert.equal(files.has(`${stateDir}\\op-retire-22.json`), true)
+  assert.equal(files.has(`${stateDir}\\ack-retire-22.json`), true)
+  assert.equal(files.has(`${stateDir}\\ack-${orphanOldId}.json`), false, 'V5-R1-ack-retirement: aged orphan ack cleaned')
+  assert.equal(files.has(`${stateDir}\\ack-${orphanFreshId}.json`), true, 'V5-R1-ack-retirement: fresh orphan ack kept')
+  assert.equal(files.has(`${stateDir}\\ack-active-pending.json`), true, 'V5-R1-ack-retirement: active pending ack protected')
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS V5-R1-ack-retirement')
+
+// V5-R2-cross-window-previewId, V5-R2-expired-and-replayed, V5-R2-disable-and-reenable, V5-R2-preview-delete-concurrent
+{
+  let deleteCount = 0
+  let releasePendingScan = null
+  let gateScan = false
+  const candA = [{ name: 'dsh-workspace-changes-winA', bytes: 64, files: 1, createdAtMs: 1, latestModifiedAtMs: 1 }]
+  const candB = [{ name: 'dsh-workspace-changes-winB', bytes: 128, files: 2, createdAtMs: 1, latestModifiedAtMs: 1 }]
+  let scanPhase = 0
+  const h = await boot({
+    restartId: null,
+    sweepImpl: async (options) => {
+      if (gateScan && !options.deleteCandidates) {
+        gateScan = false
+        await new Promise((resolve) => { releasePendingScan = resolve })
+      }
+      if (!options.deleteCandidates) {
+        scanPhase += 1
+        const cands = scanPhase === 1 ? candA : candB
+        return { scanned: 1, candidates: cands, preview: { bytes: cands[0].bytes, files: cands[0].files }, skipped: [], skipReason: 'preview-only', removed: [], failed: [], bytes: 0, files: 0, error: null, partial: false, prefiltered: 0 }
+      }
+      deleteCount += 1
+      const expected = options.expectedCandidates ?? []
+      return {
+        scanned: 1,
+        candidates: expected,
+        preview: { bytes: expected[0]?.bytes ?? 0, files: expected[0]?.files ?? 0 },
+        skipped: [],
+        skipReason: null,
+        removed: expected.map(c => c.name),
+        failed: [],
+        bytes: expected.reduce((s, c) => s + c.bytes, 0),
+        files: expected.reduce((s, c) => s + c.files, 0),
+        error: null,
+        partial: false,
+        prefiltered: 0,
+      }
+    },
+  })
+  await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?sweepDelete=1')
+  const prevA = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+  const tokenA = prevA.body.last.previewId
+  const prevB = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+  const tokenB = prevB.body.last.previewId
+  assert.notEqual(tokenA, tokenB)
+
+  // Window A tries deleting with old tokenA after Window B refreshed preview -> must refuse AND MUST NOT consume tokenB!
+  const staleA = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?run=1&delete=1&previewId=${encodeURIComponent(tokenA)}`)
+  assert.equal(staleA.body.last.removed, 0)
+  assert.equal(staleA.body.last.skipReason, 'preview-expired', 'V5-R2-cross-window-previewId: superseded batch A rejected')
+  assert.equal(deleteCount, 0)
+
+  // Window B deletes with tokenB -> succeeds using candB, and tokenB replay is refused!
+  const validB = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?run=1&delete=1&previewId=${encodeURIComponent(tokenB)}`)
+  assert.deepEqual(validB.body.last.removedNames, ['dsh-workspace-changes-winB'])
+  assert.equal(deleteCount, 1)
+  const replayB = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?run=1&delete=1&previewId=${encodeURIComponent(tokenB)}`)
+  assert.equal(replayB.body.last.removed, 0, 'V5-R2-expired-and-replayed: consumed previewId replay rejected')
+  assert.equal(replayB.body.last.skipReason, 'not-previewed')
+  assert.equal(deleteCount, 1)
+
+  // Disabling & re-enabling sweepDelete invalidates previous active previewId
+  const prevC = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+  const tokenC = prevC.body.last.previewId
+  await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?sweepDelete=0')
+  await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?sweepDelete=1')
+  const afterToggle = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?run=1&delete=1&previewId=${encodeURIComponent(tokenC)}`)
+  assert.equal(afterToggle.body.last.removed, 0, 'V5-R2-disable-and-reenable: disabling delete revokes preview token')
+  assert.equal(afterToggle.body.last.skipReason, 'not-previewed')
+
+  // Concurrent delete while preview scan is in flight must return 409 (never share preview Promise)
+  gateScan = true
+  const inFlightPreview = h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+  await Promise.resolve()
+  const concurrentDel = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1&delete=1&previewId=any')
+  assert.equal(concurrentDel.status, 409, 'V5-R2-preview-delete-concurrent: delete during active scan returns 409')
+  assert.equal(concurrentDel.body.reason, 'scan-in-progress')
+  releasePendingScan()
+  await inFlightPreview
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS V5-R2 host: cross-window previewId, replay, revoke on toggle, and 409 concurrency isolation')
+
+// V5-R3-corrupt-ack & V5-R3-wrong-profile：损坏/跨身份/倒退时间的 ack 与错 profile 的 op 全部 fail-closed 保留原字节
+{
+  const h = await boot({ restartId: null })
+  const api = h.module.namespace.__test
+  const validT = new Date().toISOString()
+  const earlierT = new Date(Date.now() - 5000).toISOString()
+  const ackSamples = [
+    ['syntax', '{broken'],
+    ['array', '[]'],
+    ['wrong-id', JSON.stringify({ schema: 1, id: 'other-id', profileId, hostReadyAt: validT })],
+    ['wrong-profile', JSON.stringify({ schema: 1, id: 'r3-ack', profileId: 'other-prof', hostReadyAt: validT })],
+    ['regressive-client-time', JSON.stringify({ schema: 1, id: 'r3-ack', profileId, hostReadyAt: validT, clientReadyAt: earlierT })],
+    ['bad-pid-type', JSON.stringify({ schema: 1, id: 'r3-ack', profileId, readyHostPid: '200', hostReadyAt: validT })],
+  ]
+  for (const [label, payload] of ackSamples) {
+    files.set(`${stateDir}\\ack-r3-ack.json`, payload)
+    assert.equal(api.readAck('r3-ack', profileId), null, `V5-R3-corrupt-ack(${label}): readAck rejects invalid ack`)
+    assert.equal(api.writeAckAtomic('r3-ack', { id: 'r3-ack', profileId, hostReadyAt: validT }), null, `V5-R3-corrupt-ack(${label}): writeAckAtomic preserves corrupt bytes`)
+    assert.equal(files.get(`${stateDir}\\ack-r3-ack.json`), payload)
+  }
+  files.set(`${stateDir}\\op-r3-wrong-prof.json`, JSON.stringify({ schema: 1, id: 'r3-wrong-prof', profileId: 'other-profile', phase: 'done', result: 'ok', stages: {} }))
+  assert.equal(api.readEffectiveOp('r3-wrong-prof', profileId), null, 'V5-R3-wrong-profile: host ignores op belonging to different profileId')
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS V5-R3-corrupt-ack & V5-R3-wrong-profile')
+
+// V5-R4-late-receipt-refresh, V5-R4-history-and-notices, V5-R4-duplicate-receipt：ready-host-only 后 clientReady 必须同步 lastOp/history/notices；重复回执保持首个时间戳
+{
+  const id = 'v5-r4-sync'
+  const opFile = `${stateDir}\\op-${id}.json`
+  const ackFile = `${stateDir}\\ack-${id}.json`
+  files.delete(ackFile)
+  const startIso = new Date(Date.now() - 40_000).toISOString()
+  const hostIso = new Date(Date.now() - 20_000).toISOString()
+  files.set(markerPath, JSON.stringify(makeMarker(id)))
+  // Seed op initially as pending so currentOp monitors it, then settle as ready-host-only
+  files.set(opFile, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 199, pid: 901,
+    phase: 'done', result: 'ok', reason: 'ready-host-only',
+    summaryOverride: '新实例在运行，窗口已出现；界面回执尚未到达',
+    startedAt: startIso, updatedAt: hostIso, hostReadyAt: hostIso, readyHostPid: 200, stages: { readyWait: 1000 },
+  }))
+  const h = await boot({ restartId: id })
+  const status1 = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(status1.restartOp.reason, 'ready-host-only', 'V5-R4: initial status populates lastOp as ready-host-only')
+  assert.equal(status1.recoveryId, id)
+
+  const ack1 = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(id)}&queryMs=42`)
+  assert.equal(ack1.status, 200)
+  const firstClientReadyAt = JSON.parse(files.get(ackFile)).clientReadyAt
+  // Immediately next /status (within cache window!) must reflect ready-without-port in BOTH restartOp and historyItems
+  const status2 = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(status2.restartOp.reason, 'ready-without-port', 'V5-R4-late-receipt-refresh: lastOp refreshes immediately without stale ready-host-only')
+  assert.equal(status2.recoveryId, null)
+  assert.equal(status2.historyItems[0].reason, 'ready-without-port', 'V5-R4-history-and-notices: historyEpoch bumped for historyItems')
+
+  // Duplicate receipt preserves earliest clientReadyAt and wrong instance returns 409
+  await new Promise(r => setTimeout(r, 15))
+  const dupAck = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(id)}&queryMs=999`)
+  assert.equal(dupAck.status, 200)
+  assert.equal(JSON.parse(files.get(ackFile)).clientReadyAt, firstClientReadyAt, 'V5-R4-duplicate-receipt: earliest clientReadyAt never moves forward')
+  assert.equal(JSON.parse(files.get(ackFile)).clientReadyQueryMs, 42)
+  const foreignAck = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?clientReady=wrong-instance-id')
+  assert.equal(foreignAck.status, 409)
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS V5-R4: ready-host-only refresh, historyEpoch/notices sync, and duplicate receipt idempotence')
+
+// V5-R5-public-summary, V5-R5-sensitive-text, V5-R5-raw-log-excluded：中文带空格/UNC/URL参数/raw error/readyHostPid 全部被白名单阻断
+{
+  const h = await boot({ restartId: null, authThrows: true })
+  files.set(`${stateDir}\\client-timing.log`, '2026-12-14T12:00:00.000Z restart=rid-secret-99 matched=1 pageMs=50 domMs=30 loadMs=90 ackMs=120 readyHostPid=8888 url=https://internal.local/cb?cookie=abcd unc=\\\\fileserver\\我的 目录\\App Folder\\dsh.exe\n')
+  files.set(`${stateDir}\\panel-probe.log`, '2026-12-14T12:00:01.000Z selectPanel-threw:C:\\用户\\测试 用户\\Desktop App\\DeepSeek Harness.exe\n')
+  const res = await h.request('/dsh-desktop-restart/api/diagnostics', 'GET', '/dsh-desktop-restart/api/diagnostics')
+  assert.equal(res.status, 200)
+  const txt = res.body.text
+  assert.doesNotMatch(txt, /fileserver|我的 目录|测试 用户|App Folder|Desktop App|\.exe|8888|cookie=abcd|rid-secret-99|C:\\|\\\\/u, 'V5-R5: allowlist diagnostics blocks Chinese spaced paths, UNC, query params, PIDs, and IDs')
+  assert.match(txt, /panel-probe\.log: 1 行；最近分支 2026-12-14T12:00:01\.000Z status=recorded/u, 'V5-R5-raw-log-excluded: unknown panel probe errors map to safe fixed token')
+  assert.match(txt, /restart-\*\.log/u)
+  assert.doesNotMatch(code, /captureChildOutput:\s*true/u, 'V5-R5: captureChildOutput remains opt-in off by default')
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS V5-R5: public diagnostics allowlist blocks UNC/Chinese/spaced paths and raw tail leakage')
+
+// V5-R7-profile-and-metric + 性能缓存计数：按当前 profileId 统计（兼容无 profileId 旧记录，排除其它 profile 与定时关闭，保留真实 0）
+{
+  for (const [k] of [...files]) if (k.includes('\\op-') || k.includes('\\ack-')) files.delete(k)
+  const base = Date.now() - 100_000
+  const seedOp = (id, overrides) => {
+    const at = new Date(base + (overrides.offset ?? 0)).toISOString()
+    files.set(`${stateDir}\\op-${id}.json`, JSON.stringify({
+      schema: 1, id, hostPid: 200, pid: 901, phase: 'done', result: 'ok', reason: null,
+      startedAt: at, updatedAt: at, stages: { readyWait: 1000 }, ...overrides,
+    }))
+  }
+  seedOp('r7-cur-20', { offset: 1000, profileId, windowMs: 20000 })
+  seedOp('r7-other-80', { offset: 2000, profileId: 'another-profile-hash', windowMs: 80000 })
+  seedOp('r7-legacy-40', { offset: 3000, windowMs: 40000 }) // valid legacy op lacking profileId
+  seedOp('r7-shutdown', { offset: 4000, profileId, reason: 'stopped-by-schedule', stages: {} })
+  seedOp('r7-failed', { offset: 5000, profileId, phase: 'failed', result: 'failed', reason: 'stop-failed', stages: { readyWait: 9000 } })
+  seedOp('r7-zero', { offset: 6000, profileId, windowMs: 0 })
+
+  const h = await boot({ restartId: null })
+  const status = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  const histRoute = (await h.request('/dsh-desktop-restart/api/history', 'GET', '/dsh-desktop-restart/api/history?n=10')).body
+  // Current profile + legacy: windowMs samples are [0, 20000, 40000] (80000 excluded; shutdown/failed excluded!)
+  assert.equal(status.historyCount, 5, 'V5-R7: other profile excluded from count, legacy included')
+  assert.equal(status.historyStats.n, 3, 'V5-R7: only ok restarts (incl. windowMs=0) enter stats; shutdown & failed & foreign excluded')
+  assert.equal(status.historyStats.metric, 'window')
+  assert.equal(status.historyStats.minMs, 0, 'V5-R7: true 0ms sample preserved')
+  assert.equal(status.historyStats.medianMs, 20000, 'V5-R7: foreign 80s run does not skew current profile median')
+  assert.equal(histRoute.stats.medianMs, 20000, 'V5-R7: /api/history uses the exact same profile scope and stats')
+
+  // Cache hygiene: limit=3 vs limit=10 & second /status reuse cache without extra readdir calls
+  const api = h.module.namespace.__test
+  const h3 = api.restartHistoryCached(stateDir, 3, profileId)
+  const h10 = api.restartHistoryCached(stateDir, 10, profileId)
+  assert.equal(h3.items.length, 3)
+  assert.equal(h10.items.length, 5, 'V5-R7: history cache keys preserve limit & profileId cleanly')
+  for (const dispose of h.disposers) dispose()
+}
+console.log('PASS V5-R7-profile-and-metric & historyCache isolation')
+
+// V51-F01-helper-liveness-tristate：helper 探活采用 present/absent/unknown 三态；EPERM/EACCES 绝不释放锁、不抢写 op、不触发双启动
+{
+  const driveHelperProbes = async (h, reqPromise) => {
+    for (let step = 0; step < 8; step += 1) {
+      await new Promise((r) => setTimeout(r, 8))
+      const pending = h.timers.filter((t) => !t.cancelled && (t.ms === 300 || t.ms === 700))
+      for (const t of pending) { t.cancelled = true; t.fn() }
+    }
+    return await reqPromise
+  }
+  const cleanOpState = () => {
+    for (const [k] of [...files]) {
+      if (k.includes('\\op-') || k.includes('\\ack-') || k.endsWith('\\restart.lock')) files.delete(k)
+    }
+  }
+
+  // 1) Normal alive (present)
+  cleanOpState()
+  fakeSpawnCalls = 0
+  const hPresent = await boot({ restartId: null, fakeHelper: true })
+  const resPresent = await driveHelperProbes(hPresent, hPresent.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1'))
+  assert.equal(resPresent.status, 202)
+  assert.equal(files.has(`${stateDir}\\restart.lock`), true)
+  for (const d of hPresent.disposers) d()
+
+  // 2) Two EPERM probes -> 202 (liveness unknown), lock preserved, op stays pending, retry refuses with 409 & fakeSpawnCalls stays 1
+  for (const errCode of ['EPERM', 'EACCES']) {
+    cleanOpState()
+    fakeSpawnCalls = 0
+    const hErr = await boot({
+      restartId: null,
+      fakeHelper: true,
+      killProbe: (pid) => {
+        if (pid === 901) { const e = new Error('denied'); e.code = errCode; throw e }
+        throw Object.assign(new Error('unexpected pid'), { code: 'ESRCH' })
+      },
+    })
+    const first = await driveHelperProbes(hErr, hErr.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1'))
+    assert.equal(first.status, 202, `V51-F01(${errCode}): first response must not falsely claim restart never started`)
+    assert.equal(first.body.liveness, 'unknown')
+    assert.equal(files.has(`${stateDir}\\restart.lock`), true, `V51-F01(${errCode}): restart.lock must stay locked`)
+    assert.equal(fakeSpawnCalls, 1)
+    const opName = [...files.keys()].find((k) => k.startsWith(`${stateDir}\\op-`))
+    assert.ok(opName)
+    assert.equal(JSON.parse(files.get(opName)).result, 'pending', `V51-F01(${errCode}): host must not overwrite op with failed/helper-died`)
+    const second = await hErr.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1')
+    assert.equal(second.status, 409, `V51-F01(${errCode}): repeat submit during unprobeable period must return 409`)
+    assert.equal(fakeSpawnCalls, 1, `V51-F01(${errCode}): must never spawn a second helper`)
+    for (const d of hErr.disposers) d()
+  }
+
+  // 3) First EPERM, second recovers (present) -> 202, lock preserved, no failed op
+  cleanOpState()
+  fakeSpawnCalls = 0
+  let roundCalls = 0
+  const hRecover = await boot({
+    restartId: null,
+    fakeHelper: true,
+    killProbe: (pid) => {
+      if (pid === 901) {
+        roundCalls += 1
+        if (roundCalls === 1) throw Object.assign(new Error('transient'), { code: 'EPERM' })
+        return
+      }
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' })
+    },
+  })
+  const resRecover = await driveHelperProbes(hRecover, hRecover.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1'))
+  assert.equal(resRecover.status, 202)
+  assert.equal(files.has(`${stateDir}\\restart.lock`), true)
+  const opRecover = [...files.keys()].find((k) => k.startsWith(`${stateDir}\\op-`))
+  assert.equal(JSON.parse(files.get(opRecover)).result, 'pending')
+  for (const d of hRecover.disposers) d()
+
+  // 4) Two EPERM + helper already wrote terminal ok (windowMs: 17000, stages) -> 202 & preserves terminal fields
+  cleanOpState()
+  fakeSpawnCalls = 0
+  let settledWritten = false
+  const hSettledOk = await boot({
+    restartId: null,
+    fakeHelper: true,
+    killProbe: () => {
+      const opK = [...files.keys()].find((k) => k.startsWith(`${stateDir}\\op-`))
+      if (opK && !settledWritten) {
+        settledWritten = true
+        const cur = JSON.parse(files.get(opK))
+        files.set(opK, JSON.stringify({ ...cur, phase: 'done', result: 'ok', reason: null, windowMs: 17000, stages: { readyWait: 1200 }, updatedAt: new Date().toISOString() }))
+      }
+      throw Object.assign(new Error('eperm'), { code: 'EPERM' })
+    },
+  })
+  const resSettled = await driveHelperProbes(hSettledOk, hSettledOk.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1'))
+  assert.equal(resSettled.status, 202)
+  const stAfterOk = (await hSettledOk.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(stAfterOk.restartOp.result, 'ok')
+  assert.equal(stAfterOk.restartOp.windowMs, 17000, 'V51-F01: terminal ok windowMs preserved when helper unprobeable')
+  assert.equal(stAfterOk.restartOp.stages.readyWait, 1200)
+  for (const d of hSettledOk.disposers) d()
+
+  // 5) Two ESRCH probes -> 500, failed/helper-died, lock released, safe retry succeeds
+  cleanOpState()
+  fakeSpawnCalls = 0
+  let esrchDead = true
+  const hDead = await boot({
+    restartId: null,
+    fakeHelper: true,
+    killProbe: () => {
+      if (esrchDead) throw Object.assign(new Error('gone'), { code: 'ESRCH' })
+    },
+  })
+  const resDead = await driveHelperProbes(hDead, hDead.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1'))
+  assert.equal(resDead.status, 500)
+  assert.equal(files.has(`${stateDir}\\restart.lock`), false, 'V51-F01(ESRCH): genuine exit still releases restart.lock')
+  esrchDead = false
+  const retryAlive = await driveHelperProbes(hDead, hDead.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1'))
+  assert.equal(retryAlive.status, 202)
+  assert.equal(fakeSpawnCalls, 2)
+  for (const d of hDead.disposers) d()
+
+  // 6) Prolonged unprobeable timeout/reclaim avoids permanent deadlock after RECLAIM_AFTER_MS
+  cleanOpState()
+  fakeSpawnCalls = 0
+  let v51Now = Date.now()
+  class ReclaimClock extends Date {
+    constructor(v) { super(v === undefined ? v51Now : v) }
+    static now() { return v51Now }
+  }
+  const hReclaim = await boot({
+    restartId: null,
+    fakeHelper: true,
+    clock: ReclaimClock,
+    killProbe: () => { throw Object.assign(new Error('eperm'), { code: 'EPERM' }) },
+  })
+  const rUnk = await driveHelperProbes(hReclaim, hReclaim.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1'))
+  assert.equal(rUnk.status, 202)
+  assert.equal((await hReclaim.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body.restartBusy, true)
+  v51Now += 11 * 60 * 1000
+  const afterTimeout = (await hReclaim.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(afterTimeout.restartBusy, false, 'V51-F01: existing reclaim threshold still breaks stale EPERM deadlock')
+  for (const d of hReclaim.disposers) d()
+}
+console.log('PASS V51-F01-helper-liveness-tristate')
+
+// V51-F02-preview-revoke-reenable, V51-F02-disabled-preview-no-token, V51-F02-expired-token, V51-F02-dispose-and-cancel
+{
+  let f02Now = Date.now()
+  class SweepClock extends Date {
+    constructor(v) { super(v === undefined ? f02Now : v) }
+    static now() { return f02Now }
+  }
+  let deleteCalls = 0
+  let releasePendingScan = null
+  let gateNextPreview = false
+  let releaseDeleteStep = null
+  let gateDeleteCheck = false
+  const cand = [{ name: 'dsh-workspace-changes-f02', bytes: 128, files: 1, createdAtMs: 1, latestModifiedAtMs: 1 }]
+  const h = await boot({
+    restartId: null,
+    clock: SweepClock,
+    sweepImpl: async (options) => {
+      if (!options.deleteCandidates && gateNextPreview) {
+        gateNextPreview = false
+        await new Promise((r) => { releasePendingScan = r })
+      }
+      if (!options.deleteCandidates) {
+        return { scanned: 1, candidates: cand, preview: { bytes: 128, files: 1 }, skipped: [], skipReason: 'preview-only', removed: [], failed: [], bytes: 0, files: 0, error: null, partial: false, prefiltered: 0 }
+      }
+      if (gateDeleteCheck) {
+        gateDeleteCheck = false
+        await new Promise((r) => { releaseDeleteStep = r })
+      }
+      if (options.shouldStop?.()) {
+        return { scanned: 1, candidates: cand, preview: { bytes: 128, files: 1 }, skipped: [{ name: cand[0].name, reason: 'cancelled' }], skipReason: 'cancelled', removed: [], failed: [], bytes: 0, files: 0, error: null, partial: true, prefiltered: 0 }
+      }
+      deleteCalls += 1
+      return { scanned: 1, candidates: options.expectedCandidates ?? [], preview: { bytes: 128, files: 1 }, skipped: [], skipReason: null, removed: (options.expectedCandidates ?? []).map((x) => x.name), failed: [], bytes: 128, files: 1, error: null, partial: false, prefiltered: 0 }
+    },
+  })
+
+  // V51-F02-disabled-preview-no-token: preview while sweepDelete=0 must not mint a token
+  await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?sweepDelete=0')
+  const disabledPreview = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+  assert.equal(disabledPreview.body.last.previewId, null, 'V51-F02-disabled-preview-no-token: no previewId issued while delete disabled')
+  await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?sweepDelete=1')
+  const delAfterDisabled = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1&delete=1')
+  assert.equal(delAfterDisabled.body.last.skipReason, 'not-previewed')
+  assert.equal(deleteCalls, 0)
+
+  // V51-F02-preview-revoke-reenable: preview starts under sweepDelete=1, revoked during scan via sweepDelete=0, re-enabled -> zero delete calls!
+  gateNextPreview = true
+  const inFlightPreview = h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+  await new Promise((r) => setTimeout(r, 8))
+  await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?sweepDelete=0')
+  releasePendingScan()
+  const finishedAfterRevoke = await inFlightPreview
+  assert.equal(finishedAfterRevoke.body.last.previewId, null, 'V51-F02-preview-revoke-reenable: in-flight scan resolved after revoke gets no token')
+  await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?sweepDelete=1')
+  const delRevoked = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1&delete=1')
+  assert.equal(delRevoked.body.last.skipReason, 'not-previewed')
+  assert.equal(deleteCalls, 0)
+
+  // V51-F02-expired-token: expires within tight server TTL (15s) and on wall-clock rollback
+  const validPrev = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+  const freshTok = validPrev.body.last.previewId
+  assert.ok(typeof freshTok === 'string' && freshTok.length > 0)
+  f02Now += 16_000
+  const expiredRes = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?run=1&delete=1&previewId=${encodeURIComponent(freshTok)}`)
+  assert.equal(expiredRes.body.last.removed, 0)
+  assert.equal(expiredRes.body.last.skipReason, 'preview-expired', 'V51-F02-expired-token: batch expires promptly after user confirm semantics')
+  assert.equal(deleteCalls, 0)
+
+  const validPrev2 = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+  const tokRollback = validPrev2.body.last.previewId
+  f02Now -= 5000
+  const rollbackRes = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?run=1&delete=1&previewId=${encodeURIComponent(tokRollback)}`)
+  assert.equal(rollbackRes.body.last.skipReason, 'preview-expired', 'V51-F02: wall clock rollback expires token')
+  assert.equal(deleteCalls, 0)
+
+  // V51-F02-dispose-and-cancel: revoking sweepDelete=0 during in-flight deletion cancels sweepControl before irreversible rm
+  const validPrev3 = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?run=1')
+  const tokMidRevoke = validPrev3.body.last.previewId
+  gateDeleteCheck = true
+  const inFlightDelete = h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?run=1&delete=1&previewId=${encodeURIComponent(tokMidRevoke)}`)
+  await new Promise((r) => setTimeout(r, 8))
+  await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?sweepDelete=0')
+  releaseDeleteStep()
+  const abortedDel = await inFlightDelete
+  assert.equal(abortedDel.body.last.partial, true, 'V51-F02-dispose-and-cancel: disabling sweepDelete mid-flight signals shouldStop & partial')
+  assert.equal(abortedDel.body.last.removed, 0)
+  assert.equal(deleteCalls, 0)
+
+  for (const d of h.disposers) d()
+}
+console.log('PASS V51-F02-host-auth-revocation-and-ttl')
+
+// V51-F04-ack-projection-validation：缺失 readyHostPid 或时间早于 op.startedAt 的异常 ack 不得将 unknown/ready-host-only 升级成 ok；历史与当前进程区分核验
+{
+  for (const [k] of [...files]) if (k.includes('\\op-') || k.includes('\\ack-')) files.delete(k)
+  const h = await boot({ restartId: null })
+  const api = h.module.namespace.__test
+  const baseMs = Date.now()
+  const startIso = new Date(baseMs - 20_000).toISOString()
+
+  // 1) Missing readyHostPid cannot upgrade unknown/ready-unconfirmed or ok/ready-host-only
+  const idNoPid = 'f04-no-pid'
+  files.set(`${stateDir}\\op-${idNoPid}.json`, JSON.stringify({
+    schema: 1, id: idNoPid, profileId, hostPid: 199, pid: 901, ackProtocol: 2,
+    phase: 'unknown', result: 'unknown', reason: 'ready-unconfirmed', helperVerified: true,
+    startedAt: startIso, updatedAt: new Date(baseMs - 10_000).toISOString(), stages: { readyWait: 1000 },
+  }))
+  files.set(`${stateDir}\\ack-${idNoPid}.json`, JSON.stringify({
+    schema: 1, id: idNoPid, profileId,
+    hostReadyAt: new Date(baseMs - 5_000).toISOString(),
+    clientReadyAt: new Date(baseMs - 4_000).toISOString(),
+  }))
+  assert.equal(api.readEffectiveOp(idNoPid, profileId).result, 'unknown', 'V51-F04: ack lacking readyHostPid must not upgrade unknown')
+
+  const idHostOnlyNoPid = 'f04-hostonly-no-pid'
+  files.set(`${stateDir}\\op-${idHostOnlyNoPid}.json`, JSON.stringify({
+    schema: 1, id: idHostOnlyNoPid, profileId, hostPid: 199, readyHostPid: 198, pid: 901, ackProtocol: 2,
+    phase: 'done', result: 'ok', reason: 'ready-host-only', hostReadyAt: new Date(baseMs - 8_000).toISOString(),
+    startedAt: startIso, updatedAt: new Date(baseMs - 7_000).toISOString(), stages: {},
+  }))
+  files.set(`${stateDir}\\ack-${idHostOnlyNoPid}.json`, JSON.stringify({
+    schema: 1, id: idHostOnlyNoPid, profileId,
+    hostReadyAt: new Date(baseMs - 8_000).toISOString(),
+    clientReadyAt: new Date(baseMs - 3_000).toISOString(),
+  }))
+  assert.equal(api.readEffectiveOp(idHostOnlyNoPid, profileId).reason, 'ready-host-only', 'V51-F04: ready-host-only must not upgrade without readyHostPid in ack')
+
+  // 2) ack.hostReadyAt earlier than op.startedAt (by 1h) must not upgrade in readEffectiveOp or history
+  const idEarly = 'f04-early-ack'
+  files.set(`${stateDir}\\op-${idEarly}.json`, JSON.stringify({
+    schema: 1, id: idEarly, profileId, hostPid: 199, pid: 901, ackProtocol: 2,
+    phase: 'unknown', result: 'unknown', reason: 'ready-unconfirmed', helperVerified: true,
+    startedAt: startIso, updatedAt: new Date(baseMs - 10_000).toISOString(), stages: { readyWait: 1000 },
+  }))
+  files.set(`${stateDir}\\ack-${idEarly}.json`, JSON.stringify({
+    schema: 1, id: idEarly, profileId, readyHostPid: 200,
+    hostReadyAt: new Date(baseMs - 3_600_000).toISOString(),
+    clientReadyAt: new Date(baseMs - 3_599_000).toISOString(),
+  }))
+  assert.equal(api.readEffectiveOp(idEarly, profileId).result, 'unknown', 'V51-F04: backdated ack hostReadyAt must not upgrade unknown')
+
+  // 3) Historical valid ack from older PID (123 != current 200) STILL upgrades cleanly in history
+  const idHist = 'f04-hist-valid'
+  files.set(`${stateDir}\\op-${idHist}.json`, JSON.stringify({
+    schema: 1, id: idHist, profileId, hostPid: 111, pid: 901, ackProtocol: 2,
+    phase: 'unknown', result: 'unknown', reason: 'ready-unconfirmed', helperVerified: true,
+    startedAt: startIso, updatedAt: new Date(baseMs - 10_000).toISOString(), stages: { readyWait: 900 },
+  }))
+  files.set(`${stateDir}\\ack-${idHist}.json`, JSON.stringify({
+    schema: 1, id: idHist, profileId, readyHostPid: 123,
+    hostReadyAt: new Date(baseMs - 5_000).toISOString(),
+    clientReadyAt: new Date(baseMs - 4_000).toISOString(),
+  }))
+  const hist = (await h.request('/dsh-desktop-restart/api/history', 'GET', '/dsh-desktop-restart/api/history')).body
+  assert.equal(hist.items.find((x) => x.reason === 'late-receipt')?.result, 'ok', 'V51-F04: valid historical PID ack upgrades in history')
+  assert.equal(hist.items.filter((x) => x.result === 'ok').length, 2, 'V51-F04: neither no-pid nor early-ack enters history as ok')
+  for (const d of h.disposers) d()
+}
+console.log('PASS V51-F04-ack-projection-validation')
+
+// V51-F05-diagnostics-true-allowlist：reason 与 missed 使用真实枚举白名单；stopped-by-schedule 与无回执 ok 不误报「已确认」
+{
+  for (const [k] of [...files]) if (k.includes('\\op-') || k.includes('\\ack-')) files.delete(k)
+  const baseMs = Date.now()
+  const seed = (id, obj) => files.set(`${stateDir}\\op-${id}.json`, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 200, pid: 901, stages: {}, ...obj,
+  }))
+  seed('f05-2', {
+    phase: 'done', result: 'ok', reason: 'stopped-by-schedule',
+    startedAt: new Date(baseMs - 30_000).toISOString(), updatedAt: new Date(baseMs - 29_000).toISOString(),
+  })
+  seed('f05-1', {
+    phase: 'unknown', result: 'unknown', reason: 'PrivateToken_demoXYZ123',
+    startedAt: new Date(baseMs - 20_000).toISOString(), updatedAt: new Date(baseMs - 19_000).toISOString(),
+  })
+  seed('f05-4', {
+    phase: 'done', result: 'ok', reason: 'ready-without-port', readyHostPid: 200,
+    startedAt: new Date(baseMs - 10_000).toISOString(), updatedAt: new Date(baseMs - 8_000).toISOString(),
+    hostReadyAt: new Date(baseMs - 9_000).toISOString(), clientReadyAt: new Date(baseMs - 8_000).toISOString(),
+  })
+  const h = await boot({ restartId: null })
+  const diag = (await h.request('/dsh-desktop-restart/api/diagnostics', 'GET', '/dsh-desktop-restart/api/diagnostics')).body.text
+  assert.doesNotMatch(diag, /PrivateToken_demoXYZ123/u, 'V51-F05: arbitrary alphanumeric slug must not pass reason allowlist')
+  assert.match(diag, /unknown 原因=other 回执=未确认/u, 'V51-F05: unknown arbitrary slug collapses to other')
+  assert.match(diag, /ok 原因=stopped-by-schedule 回执=不适用/u, 'V51-F05: scheduled shutdown reports 回执=不适用')
+  assert.doesNotMatch(diag, /stopped-by-schedule 回执=已确认/u)
+  assert.match(diag, /ok 原因=ready-without-port 回执=已确认/u, 'V51-F05: verified receipt reports 回执=已确认')
+  assert.equal((diag.match(/回执=已确认/gu) ?? []).length, 1, 'V51-F05: only genuinely confirmed receipt reports 回执=已确认')
+  for (const d of h.disposers) d()
+
+  // Round 2: ok without receipt reports unconfirmed; legitimate error reason passes allowlist; synthetic missed tokens collapse to safe defaults
+  for (const [k] of [...files]) if (k.includes('\\op-') || k.includes('\\ack-')) files.delete(k)
+  seed('f05-3', {
+    phase: 'done', result: 'ok', reason: null,
+    startedAt: new Date(baseMs - 10_000).toISOString(), updatedAt: new Date(baseMs - 9_000).toISOString(),
+  })
+  seed('f05-5', {
+    phase: 'failed', result: 'failed', reason: 'stop-failed',
+    startedAt: new Date(baseMs - 5_000).toISOString(), updatedAt: new Date(baseMs - 4_000).toISOString(),
+  })
+  files.set(`${stateDir}\\schedule-state-${profileId}.json`, JSON.stringify({
+    schema: 1,
+    missed: [{ key: 'SecretMissedKey_99', kind: 'restart', plannedAt: baseMs - 60_000, reason: 'SecretMissedReason_42' }],
+  }))
+  const h2 = await boot({ restartId: null })
+  const diag2 = (await h2.request('/dsh-desktop-restart/api/diagnostics', 'GET', '/dsh-desktop-restart/api/diagnostics')).body.text
+  assert.match(diag2, /failed 原因=stop-failed 回执=未确认/u, 'V51-F05: legitimate error reasons stay observable')
+  assert.match(diag2, /ok 回执=未确认/u, 'V51-F05: result=ok without client receipt never falsely claims confirmed')
+  assert.doesNotMatch(diag2, /SecretMissedKey_99|SecretMissedReason_42/u)
+  assert.match(diag2, /最近错过: schedule（other）/u)
+  for (const d of h2.disposers) d()
+}
+console.log('PASS V51-F05-diagnostics-true-allowlist')
+
+// V52-P102-host-recovery-flow：无浏览器会话(401)仅留宿主回执且 windowMs/stages 不丢，认证恢复后再交 clientReady 立即升级且保留原 windowMs/stages
+{
+  for (const [k] of [...files]) if (k.includes('\\op-') || k.includes('\\ack-')) files.delete(k)
+  const id = 'v52-p102-host'
+  const startMs = Date.now() - 60_000
+  const markerPath = `${stateDir}\\last-restart-${profileId}.json`
+  files.set(markerPath, JSON.stringify({
+    schema: 1, status: 'pending', profileId, instanceId, restartId: id,
+    requestedAt: new Date(startMs).toISOString(), sessions: [],
+  }))
+  files.set(`${stateDir}\\op-${id}.json`, JSON.stringify({
+    schema: 1, id, profileId, hostPid: 199, pid: 55452, ackProtocol: 2,
+    phase: 'done', result: 'ok', reason: 'ready-host-only',
+    summaryOverride: '新实例在运行，窗口已出现；界面回执尚未到达',
+    startedAt: new Date(startMs).toISOString(),
+    updatedAt: new Date(startMs + 58_000).toISOString(),
+    stages: { verify: 2883, stop: 2237, portWait: 7, launch: 2538, readyWait: 55651, ready: 867 },
+    windowMs: 5013,
+    windowAt: new Date(startMs + 10_275).toISOString(),
+  }))
+  let authed = false
+  const h = await boot({
+    restartId: id,
+    webPort: 63120,
+    connectionAdmit: () => (authed ? { peer: { user: 'iso-test' } } : { rejection: 401 }),
+  })
+
+  // 1) Even when web session is unauthenticated, host ack IS written and recoveryOnly/status expose recoveryId
+  const bootAck = JSON.parse(files.get(`${stateDir}\\ack-${id}.json`))
+  assert.equal(bootAck.readyHostPort, 63120)
+  assert.equal(bootAck.clientReadyAt, undefined)
+  const lite = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status?recoveryOnly=1')).body
+  assert.equal(lite.recoveryId, id, 'V52-P102: new host exposes recoveryId on recoveryOnly=1')
+
+  // 2) Unauthenticated ?clientReady= is rejected (401); clientReadyAt stays absent, ready-host-only preserved
+  const unauthPost = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(id)}`)
+  assert.equal(unauthPost.status, 401, 'V52-P102: unauthenticated clientReady POST stays blocked by platformFence')
+  assert.equal(JSON.parse(files.get(`${stateDir}\\ack-${id}.json`)).clientReadyAt, undefined)
+
+  // 3) Once authenticated page posts ?clientReady=, op upgrades ready-without-port AND preserves windowMs/stages
+  authed = true
+  const authPost = await h.request('/dsh-desktop-restart/api/prefs', 'POST', `/dsh-desktop-restart/api/prefs?clientReady=${encodeURIComponent(id)}&queryMs=15`)
+  assert.equal(authPost.status, 200)
+  const st = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(st.restartOp.reason, 'ready-without-port')
+  assert.equal(st.restartOp.windowMs, 5013, 'V52-P102: late client receipt never drops windowMs')
+  assert.deepEqual(st.restartOp.stages, { verify: 2883, stop: 2237, portWait: 7, launch: 2538, readyWait: 55651, ready: 867 }, 'V52-P102: late client receipt never drops original stages')
+  assert.equal(st.historyItems[0].windowMs, 5013)
+  assert.equal(st.historyItems[0].receiptStatus, 'confirmed')
+  for (const d of h.disposers) d()
+}
+console.log('PASS V52-P102-host-recovery-flow')
+
+// V53-UX01-host-guard-reasons：区分 running / queued-only / mixed / install，排队消息不误报「有任务在跑 / 正在生成或运行工具」
+{
+  let mode = 'idle'
+  let jobMode = 'none'
+  const agents = () => {
+    if (mode === 'running') return [{ id: 's1', status: 'running', inbox: { nextTurn: [], nextStep: [] } }]
+    if (mode === 'queued') return [{ id: 's1', status: 'idle', inbox: { nextTurn: ['msg1'], nextStep: [] } }]
+    if (mode === 'mixed') return [
+      { id: 's1', status: 'running', inbox: { nextTurn: [], nextStep: [] } },
+      { id: 's2', status: 'idle', inbox: { nextTurn: ['msg1'], nextStep: [] } },
+    ]
+    return [{ id: 's1', status: 'idle', inbox: { nextTurn: [], nextStep: [] } }]
+  }
+  const jobs = (agentId) => {
+    if (agentId === undefined && jobMode === 'running') return [{ id: 'j1', status: 'running' }]
+    return []
+  }
+  const h = await boot({ restartId: null, fakeHelper: true, agentsList: agents, jobsList: jobs })
+
+  // 1) idle
+  const stIdle = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(stIdle.guard.active, false)
+  assert.deepEqual(stIdle.guard.reasons, [])
+
+  // 2) queued-only
+  mode = 'queued'
+  const stQueued = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(stQueued.guard.active, true)
+  assert.deepEqual(stQueued.guard.tasks, { known: true, active: true, turns: 0, queued: 1, jobs: 0 })
+  assert.match(stQueued.guard.reasons[0], /排队消息/u, 'V53-UX01: queued-only reason must mention queued messages')
+  assert.doesNotMatch(stQueued.guard.reasons[0], /有任务在跑|正在运行|正在生成|运行工具/u, 'V53-UX01: queued-only must NOT say tasks running/generating')
+  // queued-only must NOT bypass waiting guard on normal /restart
+  const waitRes = (await h.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart')).body
+  assert.equal(waitRes.waiting, true, 'V53-UX01: queued-only still enters waiting cleanly')
+  await h.request('/dsh-desktop-restart/api/restart', 'POST', `/dsh-desktop-restart/api/restart?cancelWait=1&request=${encodeURIComponent(waitRes.restartRequest.id)}`)
+
+  // 3) running turn only
+  mode = 'running'
+  const stRun = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.match(stRun.guard.reasons[0], /有任务正在运行/u)
+  assert.match(stRun.guard.reasons[0], /1 项正在生成或运行工具/u)
+  assert.doesNotMatch(stRun.guard.reasons[0], /排队消息/u)
+
+  // 4) jobs only
+  mode = 'idle'; jobMode = 'running'
+  const stJob = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.match(stJob.guard.reasons[0], /有任务正在运行/u)
+  assert.match(stJob.guard.reasons[0], /1 个后台任务在跑/u)
+
+  // 5) mixed running + queued
+  mode = 'mixed'; jobMode = 'running'
+  const stMixed = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.match(stMixed.guard.reasons[0], /有任务正在运行/u)
+  assert.match(stMixed.guard.reasons[0], /排队消息/u)
+
+  // 6) queued + install running keeps hard block intact
+  mode = 'queued'; jobMode = 'none'
+  files.set(`${profileDir}\\.plugin-manager\\run.json`, JSON.stringify({ pid: 987, grouped: false }))
+  const stInstall = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(stInstall.guard.blocked, true)
+  assert.equal(stInstall.guard.reasons.length, 2)
+  assert.match(stInstall.guard.reasons[0], /排队消息/u)
+  assert.match(stInstall.guard.reasons[1], /正在安装或更新/u)
+  files.delete(`${profileDir}\\.plugin-manager\\run.json`)
+  for (const d of h.disposers) d()
+}
+console.log('PASS V53-UX01-host-guard-reasons')
+
+// V53-UX03-host-diagnostics-scope：公开诊断摘要写明最多 3 条记录中的有效样本统计（3 条仅 2 条有效时不能写最近 3 次成功）
+{
+  for (const [k] of [...files]) if (k.includes('\\op-') || k.includes('\\ack-')) files.delete(k)
+  const h = await boot({ restartId: null })
+  const base = Date.now() - 30_000
+  const seed = [
+    { id: 'ux3-1', offset: 1000, result: 'ok', reason: null, windowMs: 4210, readyWait: 9481 },
+    { id: 'ux3-2', offset: 2000, result: 'failed', reason: 'stop-failed', windowMs: null, readyWait: null },
+    { id: 'ux3-3', offset: 3000, result: 'ok', reason: null, windowMs: 4355, readyWait: 5215 },
+  ]
+  for (const r of seed) {
+    files.set(`${stateDir}\\op-${r.id}.json`, JSON.stringify({
+      schema: 1, id: r.id, profileId, hostPid: 200, pid: 500, ackProtocol: 2,
+      phase: r.result === 'ok' ? 'done' : 'failed', result: r.result, reason: r.reason,
+      startedAt: new Date(base + r.offset).toISOString(), updatedAt: new Date(base + r.offset + 5000).toISOString(),
+      windowMs: r.windowMs, stages: r.readyWait !== null ? { readyWait: r.readyWait } : {},
+    }))
+    if (r.result === 'ok') {
+      files.set(`${stateDir}\\ack-${r.id}.json`, JSON.stringify({
+        schema: 1, ackProtocol: 2, id: r.id, profileId, readyHostPid: 200,
+        hostReadyAt: new Date(base + r.offset + 2000).toISOString(),
+        clientReadyAt: new Date(base + r.offset + 3000).toISOString(),
+      }))
+    }
+  }
+  const diag = (await h.request('/dsh-desktop-restart/api/diagnostics', 'GET', '/dsh-desktop-restart/api/diagnostics')).body.text
+  assert.match(diag, /最近重启（最多 3 条记录）/u, 'V53-UX03: diagnostics header clarifies max 3 record scope')
+  assert.match(diag, /最近 3 条记录中的有效重启统计（窗口恢复耗时）: n=2 /u, 'V53-UX03: clarifies 3 scanned records vs n=2 valid samples')
+  assert.doesNotMatch(diag, /C:\\|\\|200\b|500\b|ux3-/u)
+  for (const d of h.disposers) d()
+}
+console.log('PASS V53-UX03-host-diagnostics-scope')
+
+// #8: Cordis runs an injection only when all declared services exist.
+// A plain connection rejects admit() on hosts that require the authentication context.
+{
+  const status = '/dsh-desktop-restart/api/status'
+  const prefs = '/dsh-desktop-restart/api/prefs'
+  const restart = '/dsh-desktop-restart/api/restart'
+  const available = new Set()
+  let deps, activate, dispose, rejection
+  const lifecycle = {
+    get: () => available.has('connection') ? {
+      admit() { throw new Error('cannot get property "connection.authentication" without inject') },
+    } : undefined,
+    inject(services, callback) { deps = services; activate = callback },
+  }
+  const h = await boot({ restartId: null, connectionLifecycle: lifecycle, entryConfig: { platformAuth: true } })
+  const refresh = () => {
+    if (!deps.every(dep => available.has(dep))) {
+      dispose?.()
+      dispose = undefined
+    } else if (!dispose) {
+      const connection = lifecycle.get() && { admit: () => rejection ? { rejection } : { peer: {} } }
+      activate({ get: () => connection, effect: fn => { dispose = fn() ?? (() => {}) } })
+    }
+  }
+  const read = async () => (await h.request(status, 'GET', status)).body
+  const write = () => h.request(prefs, 'POST', prefs + '?hideContact=1')
+  available.add('connection.authentication')
+  refresh()
+  assert.equal((await read()).enabled, false)
+  assert.equal((await write()).status, 503)
+  available.add('connection')
+  refresh()
+  const ready = await read()
+  assert.equal(ready.platformAuth.error, null, '#8: authentication before connection must recover without a plugin reload')
+  assert.equal(ready.enabled, true)
+  assert.equal((await write()).status, 200)
+  for (rejection of [401, 403]) {
+    assert.equal((await write()).status, rejection)
+    assert.equal((await h.request(restart, 'POST', restart)).status, rejection)
+  }
+  available.delete('connection')
+  refresh()
+  assert.equal((await write()).status, 503)
+  available.add('connection')
+  refresh()
+  assert.equal((await write()).status, 403)
+  rejection = null
+  assert.equal((await write()).status, 200)
+  assert.equal(h.spawnCount(), 0)
+  dispose()
+  for (const d of h.disposers) d()
+}
+console.log('PASS issue-8-cold-start-and-rebind')

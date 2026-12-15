@@ -57,7 +57,7 @@ restart:
    exactly what will be interrupted.
 2. **Second click**: it goes ahead.
 3. Or pick **"Wait until idle"**: it watches and fires when the work finishes
-   (30 minutes maximum; on timeout it says plainly that no restart happened).
+   (30 minutes maximum; on timeout it says plainly that no restart happened); the panel clearly separates "Tasks running" from "Queued messages" rather than mislabeling queued-only sessions as actively generating or running tools.
 
 The red warning **expires after 15 seconds** so a stray click cannot restart the app while
 you are away (configurable, 5–60 seconds).
@@ -101,8 +101,7 @@ mean every plugin and background job has recovered.
 dsh plugin add @luoshuizhiwei/dsh-desktop-restart
 ```
 
-**Restart the app once by hand** after installing — the plugin is not running yet, so that
-first time it cannot help. After that you never need to.
+After installing or updating, **fully quit and reopen DSH** so the interface and host load the same version. Run a fresh snapshot preview before cleanup. A preview from before the update cannot authorize deletion.
 
 ---
 
@@ -194,10 +193,10 @@ busy).
 DSH leaves snapshot copies in the system temp directory when diffing changes; a crash can
 strand them.
 
-**By default it scans and previews only, deleting nothing** — there is no reliable way to
-tell which copy another instance is still using. It reports how many candidates it found and
-roughly how much space they take; deleting is your call (enabled separately, with a second
-confirmation).
+**By default it scans and previews only, deleting nothing automatically** — there is no reliable way to
+tell which copy another instance is still using. Enabling candidate deletion and confirming within
+6 seconds deletes verified candidates and removes deleted items from the list immediately so completed
+cleanups never appear alongside contradictory "preview only" wording.
 
 ### Scheduled restart and scheduled shutdown
 
@@ -247,34 +246,19 @@ remains available.
 
 ### Restart history
 
-The panel's top row carries a "last restart" cell: how long the most recent restart took to
-become ready, so you can tell how long this one will roughly take. It sits next to the idle
-countdown, so it speaks about the last run only — the 10-run average lives in the card below,
-where it cannot be misread as "expected wait". The UI has exactly one notion of "how long did the restart take": **the window disappearing to
-the window coming back** (`windowMs`) — the span you perceive. It excludes the few seconds of
-identity checks and graceful shutdown beforehand, and the page load / handshake afterwards.
+The panel's top row labels its recent duration explicitly as **"Last window recovery"** when `windowMs` is present (or **"Last ready wait"** when falling back on older records) with consistent 1-decimal precision matching the conclusion and history below. It sits next to the idle
+countdown, so it speaks about the last run only — multi-run statistics live in the card below,
+where they cannot be misread as "expected wait". The stage breakdown line shows the cumulative **Restart stages total** alongside each phase (`verify`, `stop`, `portWait`, `launch`, `readyWait`, `ready`). The UI has one primary metric per card: **the window disappearing to
+the window coming back** (`windowMs`), or uniformly `stages.readyWait` when `windowMs` is unavailable — never mixing metrics across cells.
 
-That card's headline gives the median, average, fastest and slowest over the last 10 (one sample
-set, one place); then this run's duration against the median; then one row per run
-(time, duration, result). A leading "~" marks a pre-0.4.15 record whose window moment was never
-stamped, so the number falls back to launch→receipt.
+The history card below is scoped to the **current `profileId`** (compatible with valid legacy records lacking `profileId`; excluding records belonging to other profiles). Its headline specifies the active metric (`window recovery` or `ready wait`) alongside median, average, fastest and slowest over recent valid restarts; then this run's 1-decimal comparison against the median ("matches median" on equal displayed tenths instead of "0.0s faster/slower"); then one row per run (time, metric-consistent duration or `—` when that metric is missing, result). Missed-schedule notices distinguish `rule-changed` cancellations from skipped runs, and public diagnostics clarify that up to the 3 most recent records were inspected (`n` valid samples).
 
-The diagnostic breakdown (pre-close, host ready, page receipt, total) still lands in
-`op-*.json` for troubleshooting but stays out of the UI — showing them side by side only invites
-"which one is the real restart time?".
+To troubleshoot a restart, match `op-<id>.json` (execution stages and result) with `ack-<id>.json` (host and page receipts) by ID. Older records may include receipts in the `op` file.
 
-Above the rows sits a **ready-wait trend**: oldest on the left, newest on the right, bar
-height normalised against the slowest of those ten, colour by result (green ok, red failed,
-yellow scheduled shutdown). It reads the same field as the headline and the this-run line, so
-the card never shows two different "slowest". Runs with no ready-wait time (a scheduled
-shutdown, or a failure that never recorded it) keep a dashed slot instead of a zero-height
-bar — zero would read as "this one was fast". Fewer than three samples draws nothing.
+Above the rows sits a **duration trend**: oldest on the left, newest on the right, bar
+height normalised against the slowest successful restart using the **same metric as the summary** (`windowMs` when available, otherwise uniformly `stages.readyWait` — never mixing the two metrics). Only successful restarts (`ok`) draw green bars (with the latest bar emphasised); scheduled shutdowns (`stopped-by-schedule`), failures (`failed`), "unknown" runs, and entries missing that metric stay out of medians/latest-restart summaries and render a dashed `null` slot rather than a zero-height or error bar (zero looks like "fast", while measured `0 ms` successful samples are preserved at minimum height). Fewer than three valid successful samples draws nothing.
 
-It records **plugin-initiated** restarts only — a manual quit and reopen is not logged,
-and failed / "unknown" runs still count toward the ten (their row shows "—" and they sit out
-of the median and average), so fewer than ten rows may carry a time.
-which is why it is labelled that way. **Recording always runs**; the switch on the
-settings page only decides whether the panel shows the card.
+It records **plugin-initiated** actions only — a manual quit and reopen is not logged — and failed (red), "unknown", and scheduled-shutdown (yellow) runs still remain visible in the rows below while sitting out of restart timing averages. **Recording always runs**; the settings switch only decides whether the panel shows the card.
 
 ### Hide "Feedback" in the account menu
 
@@ -289,9 +273,7 @@ it would rather leave it than touch the wrong entry.
 ## FAQ
 
 **Will a restart lose data?**
-A normal shutdown saves sessions. The plugin ends only the Electron main process and lets the
-host exit gracefully so session logs flush. A reply being generated is still interrupted and
-will not resume automatically.
+A normal shutdown asks the host to flush session logs gracefully on IPC disconnect (subject to `MAIN_EXIT_TIMEOUT_MS`; forced termination if the main process stalls can still interrupt pending flushes). A reply being generated is interrupted and will not resume automatically.
 
 **Why not use one of those "restart dsh web" plugins?**
 The desktop app's process model is entirely different from `dsh web` in a terminal; those
@@ -395,11 +377,18 @@ One more gate afterwards: it waits for the main process to **actually disappear*
 `ESRCH` counts). On timeout it reports `stop-failed` and **does not launch a replacement** —
 starting a second instance over a half-dead one only makes things worse.
 
-## Receipts
+## Operation Records & Receipts
+
+Execution tracking and recovery receipts use single-writer separation with fail-closed validation:
+
+- **Execution record (`op-<id>.json`)**: owned by the detached helper during restart execution (the host only writes the initial pending record pre-spawn or failure if the helper never stays alive). Corrupt, wrong-type, or mismatched (`id` / `profileId`) files fail closed, preserving original bytes without auto-rebuild.
+- **Recovery receipt (`ack-<id>.json`)**: written exclusively by the new host boot handler and `?clientReady=` endpoint (`hostReadyAt`, `readyHostPid`, `readyHostPort`, `clientReadyAt`, `clientReadyQueryMs`), projected monotonically with `op` on read only when host identity (`readyHostPid`) and monotonic timestamps hold (new-protocol receipts never fall back to selecting unrelated listener ports such as `9230` when `readyHostPort` is null/unset, `failed` is never upgraded, and legacy embedded receipts / mixed versions remain compatible). Paired `ack-*` files retire alongside completed `op-*` files, and orphan acks expire after 7 days.
 
 A receipt is bound to the **current profile, install instance and restart identifier**; the
 helper hands that identifier only to the instance it launched, and the new host claims and
 **consumes it once** within a short window. A failed schedule invalidates the record.
+
+Public diagnostics (`GET /dsh-desktop-restart/api/diagnostics` and the Settings copy button) use a **strict enum & allowlist** (version, platform, enablement, fixed safe error/missed categories with unknown slugs collapsed to `other` / `unknown` / `schedule`, scheduled shutdown receipts marked as N/A and confirmation asserted only with real host+client receipt evidence, stage timings, schedule state, and aggregate counts/telemetry numbers only). Raw log tails, arbitrary error text or unknown slugs, paths, usernames, filenames, executables, PIDs (including `readyHostPid`), cookies, and raw `restartId` / `profileId` tokens are excluded; full logs remain local.
 
 The receipt separates request time from **host-ready time**. It proves the new host loaded
 the plugin; it does not mean the whole UI, every plugin or all background jobs recovered.
@@ -505,8 +494,7 @@ config: { panel: false, footer: false, header: false, settingsRow: false, accoun
 ## Sign-in cookie health check
 
 Settings shows the last downtime check: the estimate, the 16 KiB default limit, the auth
-cookie count and the check time. It is a **downtime sample, not live monitoring**; with no
-sample it says "no downtime check yet", and ordinary manual starts/exits do not refresh it.
+cookie count and the check time. It runs **asynchronously on a worker thread after the old instance exits during the restart window** — not as live monitoring; with no sample it says "no downtime check yet", and ordinary manual starts/exits do not refresh it.
 
 "Back up the cookie database on restart" is off by default; the "80% early warning" is on.
 The sampling and backup connection is **always read-only**; an optional consistent backup
@@ -514,8 +502,8 @@ keeps the newest 3.
 
 "Prune old sign-in tokens on restart" is off by default. When enabled, each restart through
 this plugin (after the old instance has fully exited) trims redundant `dsh-auth-*` rows on
-`127.0.0.1` down to the newest 3 — the **only** action that writes to the database: it backs
-up first and only deletes when the backup succeeded, otherwise nothing is deleted that round.
+`127.0.0.1` down to the newest 3 in that async restart worker — the **only** action that writes to the database: it backs
+up first and only deletes when the backup succeeded, otherwise nothing is deleted that round (aborting at timeout avoids blind deletes).
 Keeping 3 is a safety margin: whether the host accepts only one token cannot be proven by a
 plugin.
 
@@ -541,8 +529,8 @@ junctions, unreadable or incompletely checkable trees are conservatively skipped
 
 Results report scanned count, candidate count, estimated size and the reason nothing was
 deleted — **candidate size is never presented as freed space**. Deleting candidates is a
-separate switch (off by default) requiring a second confirmation; the preview path never
-deletes.
+separate switch (off by default) bound to a **single-use `previewId` from an explicit manual preview**
+(6-second click-time client window with one-shot timer cleanup + short 15-second server TTL; startup auto-scans are read-only and never grant delete tokens; toggling delete off or authorization changes immediately revokes active tokens and stops pending sweeps). Immediately before `rm`, deletion re-verifies directory identity (`dev`/`ino` when available), size, file count, timestamps, and symlink checks; the preview path never deletes.
 
 ## API
 
@@ -599,8 +587,11 @@ On 0.2.3, `admit` must also be called from a context that **injects**
 `connection.authentication`: Cordis only lets a fiber that declared that dependency read it,
 and otherwise throws `cannot get property "connection.authentication" without inject`, which
 still turns every write route into `503` (reproduced on alpha.2 and alpha.3, 2026-11-28).
-That service does not exist in 0.2.0 / 0.2.1, so the dependency is injected **optionally**
-rather than required. From 0.2.3 the host also applies a default “authentication required”
+Each plugin instance uses **optional injection** for both `connection` and
+`connection.authentication`. It switches to the injected context when both services are
+ready, in either startup order. Hosts without the separate authentication service
+(0.2.0 / 0.2.1) keep using their original admission API.
+From 0.2.3 the host also applies a default “authentication required”
 policy to plugin routes, so requests without a session credential are refused with `401`
 before the handler runs; this plugin's gate is a second line of defence on new hosts.
 
@@ -724,18 +715,11 @@ intact with auto-resume enabled.
 
 ## Testing and acceptance boundaries
 
-- Package version `0.6.1`.
-- **Verified on a real machine**: the full restart chain (including downtime measurement and
-  receipts), toggles surviving a hard kill, a late receipt no longer being misreported as
-  "unknown", pre-kill identity verification, account-menu first-open injection, panel button
-  states, log redaction, cookie sampling.
-- **Offline coverage**: three VM regressions (host, client, helper process/snapshot
-  behaviour) covering one-shot consumption, cancellation and binding, failure rollback,
-  retries, localisation, cross-instance isolation, lock takeover and preview protection. CI
-  runs these on Ubuntu Node 20/22/24 and Windows Node 24.
-- **Not yet verified**: screen readers, frame-by-frame visual stability, keyboard menu
-  navigation, manual reproduction of multi-window concurrency, pixel layout across themes
-  and narrow widths. Source-regex checks are not real UI acceptance.
+- Package version `0.6.2`.
+- **Windows desktop retest** (DSH Desktop 0.3.0-rc.2) for [#8](https://github.com/luoshuizhiwei/dsh-desktop-restart/issues/8). The restart button in the panel was available after all three cold starts. Both restarts triggered from the panel received page receipts. Settings changes were saved and read back successfully.
+- **Earlier Windows candidates** covered countdown cancellation, a single restart after a task finished, postponements and schedule changes, preview and cleanup of 21 snapshots, history trends and diagnostics. The full restart sequence was tested on macOS in earlier versions.
+- **Offline coverage**: 10 test suites (smoke + pure-function/VM/temp-fs regressions for host, client, helper process/snapshot behavior) covering three-state helper liveness probing (`EPERM`/`EACCES` lock & single-spawn preservation), scoped final-shutdown target identity verification (explicit field conflicts refuse immediately without retrying, unrelated incomplete rows ignored, pure transient missing-field `unknown` retried once, strict whole-table preserved elsewhere), bounded `netstat` failure backoff while client receipt is absent, single-writer `op`/`ack` projection and timestamp/host-PID validation, new-protocol port selection without falling back to `9230`, single-use `previewId` + 6-second click/revocation snapshot cleanup, enum-allowlisted diagnostics (`diagnostics` 3-record sampling scope & valid sample count clarity), UI separation of idle / running tasks / queued messages + waiting guidance, non-contradictory snapshot cleanup lifecycle + honest delete-revoke failure handling + concurrent preview/scan arming safety + accurate remaining counts beyond 20 candidates, unified 1-decimal `windowMs`/`readyWaitMs`/stage-total labeling, valid-success-only trend bars with `0 ms` floor and `<3` gating, `rule-changed` schedule cancellation + equal-to-median tie phrasing, failure rollback, retries, localisation, cross-instance isolation, lock takeover and preview protection. CI runs these on Ubuntu Node 20/22/24 and Windows Node 24.
+- **Remaining coverage gaps** include a new macOS desktop run, prompts for queued messages without running tasks, partial deletion failures, screen readers, frame-by-frame visual stability, keyboard menu navigation and narrow layouts across themes. Offline tests are counted separately from desktop runs.
 - Core restart requires Node.js ≥ 20; the cookie health check requires Node.js ≥ 22.16
   (`node:sqlite`) and is skipped automatically on older versions.
 - Development commands: `npm test` (ten chains), `npm run lint`.

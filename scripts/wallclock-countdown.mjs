@@ -44,7 +44,17 @@ import * as path from 'node:path'
 import * as url from 'node:url'
 import * as vm from 'node:vm'
 import { createHash } from 'node:crypto'
-import { processIdentityState } from '../lib/helper.cjs'
+import {
+  processIdentityState,
+  TERMINAL_OP_RESULTS,
+  validateOpRecord,
+  parseOpRecordRaw,
+  validateAckRecord,
+  parseAckRecord,
+  mergeOpUpdate,
+  buildHostAckRecord,
+  projectOpWithAck,
+} from '../lib/helper.cjs'
 
 const routes = new Map()
 const disposers = []
@@ -95,7 +105,19 @@ const nodeModules = {
   'node:path': Object.fromEntries(['basename', 'dirname', 'join'].map((n) => [n, path.win32[n]])),
   'node:url': { fileURLToPath: url.fileURLToPath },
   './sweep.js': { MIN_ORPHAN_AGE_MS: 86400000, sweepOrphanSnapshots: () => Promise.resolve({ scanned: 0, candidates: [], preview: { bytes: 0, files: 0 }, removed: [], failed: [], skipped: [], partial: false }) },
-  './helper.cjs': { queryApplicationProcesses: () => [], processIdentityState, createNoticeStore: () => ({ ensure() {}, list: () => [], markRead: () => true }) },
+  './helper.cjs': {
+    queryApplicationProcesses: () => [],
+    processIdentityState,
+    createNoticeStore: () => ({ ensure() {}, list: () => [], markRead: () => true }),
+    TERMINAL_OP_RESULTS,
+    validateOpRecord,
+    parseOpRecordRaw,
+    validateAckRecord,
+    parseAckRecord,
+    mergeOpUpdate,
+    buildHostAckRecord,
+    projectOpWithAck,
+  },
 }
 
 const module = new vm.SourceTextModule(code, { context, identifier: sourcePath.href, initializeImportMeta(meta) { meta.url = sourcePath.href } })

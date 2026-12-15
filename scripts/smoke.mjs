@@ -571,10 +571,19 @@ await ok('守卫：把会打断什么写成一句人话', async () => {
     { known: true, active: true, blocked: true, running: true, pid: 99, record: 'x' },
   )
   assert.equal(reasons.length, 2)
-  assert.match(reasons[0], /有任务在跑/u)
+  assert.match(reasons[0], /有任务正在运行/u)
   assert.match(reasons[0], /2 项正在生成或运行工具/u)
   assert.match(reasons[0], /3 个后台任务/u)
+  assert.match(reasons[0], /1 个会话有待处理的排队消息/u)
   assert.match(reasons[1], /正在安装或更新/u)
+
+  const queuedOnly = __test.guardReasons(
+    { known: true, active: true, turns: 0, queued: 1, jobs: 0, sessions: 1 },
+    { known: true, active: false, blocked: false, running: false, pid: null, record: null },
+  )
+  assert.equal(queuedOnly.length, 1)
+  assert.match(queuedOnly[0], /有待处理的排队消息/u)
+  assert.doesNotMatch(queuedOnly[0], /有任务在跑|正在运行|正在生成|运行工具/u)
 
   const clean = __test.guardReasons(
     { known: true, active: false, turns: 0, queued: 0, jobs: 0, sessions: 1 },
@@ -848,31 +857,39 @@ await ok('平台门：两代接口都在时 admit 优先，旧接口不再被调
   assert.equal(legacy, 0, '0.2.2-rc.2 过渡版两个都有，必须先看新接口')
 })
 
-await ok('平台门：0.2.3 的 admit 从注入上下文发起（注入可用时不再直接调）', async () => {
-  let direct = 0
-  const ctx = {
-    get: (name) => (name === 'connection'
-      ? { admit: () => { direct += 1; return { peer: {} } } }
-      : undefined),
+await ok('平台门：同模块的两个实例各用自己的鉴权上下文，卸载互不影响', async () => {
+  const create = (admission) => {
+    let dispose
+    const check = __test.createPlatformFence({
+      get: () => undefined,
+      inject: (_, activate) => activate({
+        get: (name) => name === 'connection' ? { admit: () => admission } : undefined,
+        effect: fn => { dispose = fn() },
+      }),
+    })
+    return { check: () => check(makeReq('POST')), dispose }
   }
-  // 0.2.3 真机 2026-11-28：直接调 admit 会抛 cannot get property
-  // "connection.authentication" without inject —— 必须走注入上下文。
-  __test.setAdmitCall(() => ({ peer: {} }))
-  try {
-    const fence = __test.platformFence(ctx, makeReq('POST'))
-    assert.deepEqual(fence, { available: true, verdict: null, error: null })
-    assert.equal(direct, 0, '注入可用时不该再直接调 admit')
-  } finally {
-    __test.setAdmitCall(null)
-  }
+  const a = create({ rejection: 403 })
+  const b = create({ peer: {} })
+  assert.equal(a.check().verdict, 403)
+  assert.deepEqual(b.check(), { available: true, verdict: null, error: null })
+  b.dispose()
+  assert.equal(b.check().available, false)
+  assert.equal(a.check().verdict, 403)
+  a.dispose()
 })
 
-await ok('平台门：apply 里可选注入 connection.authentication，而不是写成硬依赖', async () => {
-  const source = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8')
-  assert.match(source, /ctx\.inject\(\['connection\.authentication'\]/u,
-    '0.2.3 的 admit 要读这个服务，必须注入；0.2.0/0.2.1 没有它，所以只能用可选注入')
-  assert.match(source, /admitCall !== null \? admitCall\(req\)/u,
-    '注入可用时必须优先走它')
+await ok('平台门：两项服务联合可选注入，旧宿主仍可直接鉴权', async () => {
+  assert.deepEqual(hostHalf.inject, ['webServer'])
+  for (const connection of [{ admit: () => ({ rejection: 401 }) }, { requestRejection: () => 401 }]) {
+    let deps
+    const check = __test.createPlatformFence({
+      get: () => connection,
+      inject: services => { deps = services },
+    })
+    assert.deepEqual(deps, ['connection', 'connection.authentication'])
+    assert.equal(check(makeReq('POST')).verdict, 401)
+  }
 })
 
 await ok('平台门：admit 回未识别形状时拒绝执行，而不是静默放行', async () => {
