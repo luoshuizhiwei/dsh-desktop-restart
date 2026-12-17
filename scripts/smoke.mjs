@@ -1620,19 +1620,28 @@ await ok('package.json：client.inject 声明了官方组件库', async () => {
   assert.ok(inject.includes('@deepseek-ai/dsh-client-ui-conversation'), '标题栏座位来自这个包')
 })
 
-await ok('文档：英文 README 存在、进包、且与中文版互相链接（issue #1 的延伸）', async () => {
+await ok('文档：中英 README 为用户向说明并互相链接，技术细节另置 docs/technical.md', async () => {
   const enPath = join(libDir, '..', 'README.en.md')
   assert.ok(existsSync(enPath), 'README.en.md 必须存在')
   const en = readFileSync(enPath, 'utf8')
-  // 英文版要有内容、要有回链、要覆盖关键章节 —— 不是占位文件。
-  assert.ok(en.length > 8000, `英文 README 应当是完整翻译而不是占位（现在 ${String(en.length)} 字符）`)
+  // 英文版要有内容、要有回链、要覆盖关键用户章节 —— 不是占位文件。
+  assert.ok(en.length > 4000, `英文 README 应当是完整说明而不是占位（现在 ${String(en.length)} 字符）`)
   assert.match(en, /\[简体中文\]\(README\.md\)/u, '英文版顶部要回链中文版')
-  for (const section of ['## Install', '## Usage', '## Security model', '## Known limitations']) {
+  for (const section of ['## Install', '## Usage', '## Known limitations', '## Feedback and ideas']) {
     assert.ok(en.includes(section), `英文版缺少章节：${section}`)
   }
   const zh = readFileSync(join(libDir, '..', 'README.md'), 'utf8')
   assert.match(zh, /\[English\]\(README\.en\.md\)/u, '中文版顶部要前链英文版')
+  for (const section of ['## 安装', '## 怎么用', '## 已知限制', '## 反馈与建议']) {
+    assert.ok(zh.includes(section), `中文版缺少章节：${section}`)
+  }
   assert.ok(packageJson.files.includes('README.en.md'), 'files 必须包含 README.en.md，否则 npm 包里没有它')
+  // 2026-12-17：README 拆成用户向说明；实现细节、安全模型、测试边界移到 docs/technical.md。
+  const tech = readFileSync(join(libDir, '..', 'docs', 'technical.md'), 'utf8')
+  for (const section of ['## 第二部分：实现细节', '### 安全模型', '### 测试与验收边界']) {
+    assert.ok(tech.includes(section), `技术参考缺少章节：${section}`)
+  }
+  assert.ok(zh.includes('docs/technical.md') && en.includes('docs/technical.md'), '两份 README 都要指向技术参考')
 })
 
 await ok('client bundle：两个侧栏入口用短名字，设置分区与页面标题保留全名', async () => {
@@ -2380,21 +2389,22 @@ await ok('有任务时两击直接强制重启（2026-10-29 决策甲）', async
   await assert.rejects(()=>forceContract(broken),/now=1/,'executed request mutation must make the behavior test fail')
 })
 
-await ok('文档：README 里写的冒烟测试数量与实际一致', async () => {
+await ok('文档：技术参考里写的冒烟测试数量与实际一致', async () => {
   // 这条挡的是「加了测试却忘了改文档」—— 也顺带挡住反过来的「文档说加了、其实没加」
   // 那种曾经出现过的情况（2026-10-15：提交说明写着新增 10 项，仓库里一项都没有）。
-  const readme = readFileSync(join(libDir, '..', 'README.md'), 'utf8')
+  // 2026-12-17：README 精简为用户向，测试边界与数量移到 docs/technical.md。
+  const readme = readFileSync(join(libDir, '..', 'docs', 'technical.md'), 'utf8')
   const claimed = /离线冒烟测试（(\d+) 项，其中 (\d+) 项仅 Windows）/u.exec(readme)
-  assert.ok(claimed, 'README 必须写明「总数 + 其中仅 Windows 的数量」')
+  assert.ok(claimed, '技术参考必须写明「总数 + 其中仅 Windows 的数量」')
   const total = Number(claimed[1])
   const windowsOnly = Number(claimed[2])
   // 这一条自己也占一项；仅 Windows 的用例在本平台跳过时不计入。
   const expectedHere = total - (process.platform === 'win32' ? 0 : windowsOnly)
-  assert.equal(passed + 1, expectedHere, 'README 写的数量与本平台实际不符：加了测试就要同步改文档')
+  assert.equal(passed + 1, expectedHere, '技术参考写的数量与本平台实际不符：加了测试就要同步改文档')
   // 「仅 Windows」的声明也要对账 —— 非 Windows 平台上真能数出来；Windows 上
   // 跑不到这条对账（skipped 恒为 0），由 CI 的 Linux 三档代为核对。
   if (process.platform !== 'win32') {
-    assert.equal(skippedWindowsOnly, windowsOnly, 'README 声明的「仅 Windows」数量与实际跳过的用例数不符')
+    assert.equal(skippedWindowsOnly, windowsOnly, '技术参考声明的「仅 Windows」数量与实际跳过的用例数不符')
   }
 })
 

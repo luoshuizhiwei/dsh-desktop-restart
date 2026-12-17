@@ -1,7 +1,7 @@
 {
   "name": "@luoshuizhiwei/dsh-desktop-restart",
   "version": "0.6.2",
-  "description": "给 DSH 桌面版加一键重启（Windows / macOS）：只结束 Electron 主进程，宿主优雅退出、会话照常落盘；有任务在跑先问你，装插件时硬拦；重启完告诉你停机多久。七个入口，六个可关，另带登录体检、临时文件预览、隐藏反馈项。 One-click restart for DSH Desktop on Windows and macOS: ends only the main process so sessions flush, asks before interrupting, reports the downtime.",
+  "description": "给 DSH 桌面版加一键重启（Windows / macOS）：五个重启入口（重启面板、侧栏底部、会话标题栏、账号菜单、/restart-desktop）。只结束 Electron 主进程，宿主优雅退出、会话照常落盘；有任务在跑先问你，装插件时硬拦；重启完告诉你结果与耗时。另带定时重启/关闭、重启历史、登录体检、临时文件预览与隐藏反馈项。 One-click restart for DSH Desktop on Windows and macOS: five restart entry points (restart panel, sidebar bottom, conversation header, account menu, /restart-desktop). Ends only the main process so sessions flush, asks before interrupting, hard-blocks during plugin installs, and reports the result and timings. Also includes scheduled restart/shutdown, restart history, sign-in health check, temp-file preview and a hide-feedback switch.",
   "keywords": [
     "dsh",
     "dsh-plugin",
