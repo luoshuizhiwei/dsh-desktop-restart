@@ -5599,7 +5599,8 @@ if (!process.env.DSHDR_SCHEDFORCE_CASE || process.env.DSHDR_SCHEDFORCE_CASE === 
 // H16（2026-11-28 真机反馈）：昨天把 confirmRestart 直接改短成「确认？」，
 // 而标题栏、账号菜单、设置行都共用这个键 —— 标题栏也跟着变成了「确认？」。
 // 用户原话：「为什么会话标题的重启按钮变成了确定？我不是说不让你改吗」。
-// 现在短文案只给面板那个固定 100px 的按钮，其余位置恢复「确认重启？」。
+// 2026-11-29 起面板那个固定 100px 的按钮也写全「确认重启？」（内边距收窄后装得下），
+// 与标题栏同字；下面同时守住「两处都是全称」与「两处字面量一致」。
 if (!process.env.DSHDR_LABELS_CASE || process.env.DSHDR_LABELS_CASE === 'H16') {
   const h = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN' })
 
@@ -7674,4 +7675,3 @@ const findRetryReadBtn = (tree) => buttons(tree).find(b => /重试读取|Retry r
 }
 
 console.log(`all ${passed} client regression checks passed`)
-

@@ -592,6 +592,43 @@ assert.equal(hostReadyNoWindow.operation.result, 'unknown', '没有窗口就不�
 assert.equal(hostReadyNoWindow.operation.reason, 'ready-unconfirmed')
 assert.equal(hostReadyNoWindow.operation.relaunchWindow, false)
 
+// ── 2026-12-17：宿主已就绪 + 窗口已出现 → 不再等满回执窗口，立刻结案 ───────────
+// 真机 12-16 两次：窗口在启动后约 30/40 秒出现，界面回执要到约 37/47 秒才齐；
+// 原先要等满 35 秒窗口再进超时兜底，白等约 7 秒。判据不变，只是不再拖到超时。
+const earlyHostOnly = await runHelperScenario({
+  foreignListener: false, startNewHost: true, hostOnlyReady: true, acknowledgeRecovery: false,
+  useAckFile: true, windowHandle: 4177, portRelistenTimeoutMs: 35000,
+})
+assert.equal(earlyHostOnly.operation.result, 'ok', 'early host-only: host ready + window up + process alive is success')
+assert.equal(earlyHostOnly.operation.reason, 'ready-host-only')
+assert.equal(typeof earlyHostOnly.operation.windowMs, 'number', 'early host-only: the window span is recorded')
+assert.ok(earlyHostOnly.operation.stages.readyWait < 35000, `early host-only: concludes long before the 35s receipt window (readyWait=${String(earlyHostOnly.operation.stages.readyWait)})`)
+assert.equal(earlyHostOnly.operation.relaunchAlive, true)
+assert.equal(earlyHostOnly.operation.relaunchWindow, true)
+assert.equal(earlyHostOnly.operation.needsManualCheck, false)
+assert.ok(earlyHostOnly.operation.readyPort == null, 'early host-only never invents a port')
+assert(String(earlyHostOnly.operation.summaryOverride).includes('界面回执尚未到达'))
+assert.ok(earlyHostOnly.notes.some((line) => line.includes('concluding success without the client receipt (early')), 'the early conclusion is logged as such')
+assert.ok(!earlyHostOnly.notes.some((line) => line.includes('after the wait window closed')), 'the timeout/grace path was not taken')
+assert.equal(earlyHostOnly.netstatCalls, 1, 'the bounded first probe still happens before the early conclusion')
+assert.equal(earlyHostOnly.cimReads, 2, 'no CIM polling while unacked')
+
+// 反向对照：同样的 35 秒预算，宿主就绪但窗口没出现 → 不能提前判成功，仍是结果未知。
+const earlyNoWindow = await runHelperScenario({
+  foreignListener: false, startNewHost: true, hostOnlyReady: true, acknowledgeRecovery: false,
+  useAckFile: true, windowHandle: 0, portRelistenTimeoutMs: 35000,
+})
+assert.equal(earlyNoWindow.operation.result, 'unknown', 'without a window the host-only shortcut must not fire')
+assert.equal(earlyNoWindow.operation.reason, 'ready-unconfirmed')
+
+// 回执已齐的正常路径不被抢跑：仍走进程树 + 端口核对并记下端口。
+const receiptFirst = await runHelperScenario({
+  foreignPath: targetExe, foreignListener: false, startNewHost: true, windowHandle: 4321, useAckFile: true, readyHostPort: 19001,
+})
+assert.equal(receiptFirst.operation.result, 'ok')
+assert.equal(receiptFirst.operation.readyPort, 19001, 'a complete receipt still gets the verified port')
+assert.ok(!receiptFirst.notes.some((line) => line.includes('concluding success without the client receipt')), 'the early shortcut never preempts a complete receipt')
+
 const noLogPathStdio = await runHelperScenario({ foreignListener: false, startNewHost: true, acknowledgeRecovery: false })
 const plainSpawn = noLogPathStdio.launchCalls.find((call) => call.command === targetExe)
 assert.equal(plainSpawn.options.stdio, 'ignore', '没有日志路径时 stdio 保持 ignore（向后兼容）')
@@ -1641,7 +1678,9 @@ console.log('PASS V52-P101-helper-identity-recheck')
   assert.ok(hostOnly9230.operation.readyPort == null, 'V52-P201: ready-host-only must never select 9230 or set readyPort')
   assert.equal(hostOnly9230.cimReads, 2, 'V52-P102: zero CIM polling while clientReceipt is absent')
   assert.equal(hostOnly9230.netstatCalls, 1, 'V52-P102: probes netstat at most once per unacked loop once tableReadable=true')
-  assert.ok(hostOnly9230.notes.some((l) => l.includes('grace)')), 'V52-P102: timeout log notes both relisten and grace windows')
+  // 2026-12-17：宿主已就绪 + 窗口出现 + 进程存活时不再等满回执窗口（原先是超时兜底），
+  // 所以这里不再有 relisten/grace 超时日志，而是提前结案那一句。
+  assert.ok(hostOnly9230.notes.some((l) => l.includes('concluding success without the client receipt (early')), 'V52-P102: early host-only conclusion is logged')
 
   const foreignOwnedReportedPort = await runHelperScenario({
     foreignPath: targetExe, foreignListener: false, startNewHost: true, useAckFile: true,
