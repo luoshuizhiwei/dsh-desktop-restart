@@ -7675,3 +7675,163 @@ const findRetryReadBtn = (tree) => buttons(tree).find(b => /重试读取|Retry r
 }
 
 console.log(`all ${passed} client regression checks passed`)
+
+// ── 2026-12-18：界面打磨（rc.4 通读后的 9 项）────────────────────────────────
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'UI20261218') {
+  const h = makeHarness(async () => reply(200, statusBody('off')))
+  const css = h.cssText()
+  // 1) 面板内容区可滚动：body 自身 flex:1 + overflow-y:auto，宽屏居中 720px
+  assert.ok(/\.dshdr-panel-body\{[^}]*overflow-y:auto/u.test(css), 'UI20261218: panel body scrolls')
+  assert.ok(/\.dshdr-panel-body\{[^}]*overscroll-behavior:contain/u.test(css), 'UI20261218: panel body contains overscroll')
+  assert.ok(/\.dshdr-panel-body\{[^}]*flex:1 1 auto/u.test(css), 'UI20261218: panel body fills the remaining height')
+  assert.ok(/\.dshdr-panel-body\{[^}]*max-width:720px[^}]*margin:0 auto/u.test(css), 'UI20261218: panel body is centred on wide screens')
+  assert.ok(/\.dshdr-panel-header\{[^}]*max-width:720px[^}]*margin:0 auto/u.test(css), 'UI20261218: panel header aligns with the centred body')
+  // 2) 标题旁状态词出错时用错误红
+  assert.ok(/\.dshdr-panel-status\[data-tone=error\]\{[^}]*state-error-primary/u.test(css), 'UI20261218: error tone has its own colour rule')
+  // 7) 两个废弃类已移除
+  assert.equal(css.includes('.dshdr-field-paused{'), false, 'UI20261218: dead .dshdr-field-paused rule removed')
+  assert.equal(css.includes('.dshdr-number{'), false, 'UI20261218: dead .dshdr-number rule removed')
+  // 8) 等宽字体用官方 token
+  assert.ok(/\.dshdr-sweep-name\{[^}]*font-family:var\(--ds-font-family-code,/u.test(css), 'UI20261218: sweep names use the real code-font token')
+  assert.equal(css.includes('--dsw-font-mono'), false, 'UI20261218: nonexistent --dsw-font-mono token gone')
+  h.dispose()
+  passed++; console.log(`ok ${passed} - UI20261218 CSS: scrollable centred panel, error tone, dead rules removed, code font token`)
+
+  // 3) 设置页说明不再提配置键名
+  const sourceText = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
+  assert.equal(sourceText.includes('config.command / config.enabled'), false, 'UI20261218: setDesc no longer exposes config keys')
+  assert.match(sourceText, /setDesc: "打开或关闭下面的开关/u, 'UI20261218: zh setDesc speaks about switches, not checkboxes')
+  assert.match(sourceText, /setDesc: "Turn the switches below on or off/u, 'UI20261218: en setDesc speaks about switches')
+  passed++; console.log(`ok ${passed} - UI20261218 settings copy: plain-language description without config keys`)
+
+  // 4) 空闲态描述只说一句；忙时展开完整提醒
+  for (const language of ['zh-CN', 'en-US']) {
+    const idleH = makeHarness(async () => reply(200, statusBody('off')), { language })
+    const idleM = idleH.render(idleH.panelComponent)
+    await flush()
+    const idleTree = idleH.render(idleH.panelComponent, idleM.hook).tree
+    const idleDesc = textContent(walk(idleTree, n => n.props?.className === 'dshdr-panel-desc'))
+    assert.equal(idleDesc, language === 'zh-CN' ? '重启整个 DeepSeek Harness 桌面应用。' : 'Restart the whole DeepSeek Harness desktop app.', `UI20261218(${language}): idle description is one short line`)
+    // 5) 倒计时 0 显示「不等待 / No wait」，标签改为「空闲后等待 / Wait after idle」
+    const facts = walk(idleTree, n => n.props?.className === 'dshdr-panel-facts')
+    const factText = textContent(facts)
+    assert.match(factText, language === 'zh-CN' ? /空闲后等待.*不等待/u : /Wait after idle.*No wait/u, `UI20261218(${language}): 0 countdown reads as no-wait`)
+    assert.doesNotMatch(factText, /0 秒|0s/u, `UI20261218(${language}): no misleading 0s countdown`)
+    idleH.unmount(idleM.hook); idleH.dispose()
+
+    const busyH = makeHarness(async () => reply(200, statusBody('off', {
+      guard: { active: true, tasks: { active: true, turns: 1, queued: 0, jobs: 0 }, installs: { active: false, running: false } },
+    })), { language })
+    const busyM = busyH.render(busyH.panelComponent)
+    await flush()
+    const busyDesc = textContent(walk(busyH.render(busyH.panelComponent, busyM.hook).tree, n => n.props?.className === 'dshdr-panel-desc'))
+    assert.match(busyDesc, language === 'zh-CN' ? /会打断正在进行的工作.*最后一段记录可能不完整/u : /interrupts work in progress.*last part of a record incomplete/u, `UI20261218(${language}): busy state keeps the full warning`)
+    busyH.unmount(busyM.hook); busyH.dispose()
+  }
+  passed++; console.log(`ok ${passed} - UI20261218 panel copy: short idle description, full warning when busy, no-wait countdown`)
+}
+
+// ── 2026-12-18：守卫忙碌时慢轮询，任务跑完面板自己回到空闲 ────────────────────
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'GUARD2026') {
+  // 1) 有任务在跑时每 4 秒问一次；任务结束后下一次轮询拿到空闲，轮询立刻停
+  {
+    let busy = true
+    let reads = 0
+    const busyGuard = { active: true, blocked: false, reasons: ['有任务正在运行'], tasks: { known: true, active: true, turns: 1, queued: 0, jobs: 0 }, installs: { active: false, running: false } }
+    const idleGuard = { active: false, blocked: false, reasons: [], tasks: { known: true, active: false, turns: 0, queued: 0, jobs: 0 }, installs: { active: false, running: false } }
+    const h = makeHarness(async () => {
+      reads += 1
+      return reply(200, busy ? statusBody('off', { guard: busyGuard }) : statusBody('off', { guard: idleGuard }))
+    }, { language: 'zh-CN' })
+    const mount = h.render(h.panelComponent)
+    await flush()
+    let tree = h.render(h.panelComponent, mount.hook).tree
+    assert.match(textContent(tree), /有任务正在运行/u, 'GUARD2026: busy guard is shown after mount')
+    assert.deepEqual(h.timerDelays(), [4000], 'GUARD2026: busy guard starts exactly one 4s poll')
+    busy = false
+    const before = reads
+    h.fireTimer(4000)
+    await flush()
+    tree = h.render(h.panelComponent, mount.hook).tree
+    assert.equal(reads, before + 1, 'GUARD2026: the poll re-reads status once')
+    assert.match(textContent(tree), /当前空闲/u, 'GUARD2026: the panel returns to idle without a manual refresh')
+    assert.doesNotMatch(textContent(tree), /有任务正在运行/u, 'GUARD2026: stale busy copy is gone')
+    assert.deepEqual(h.timerDelays(), [], 'GUARD2026: polling stops as soon as the guard clears')
+    h.unmount(mount.hook)
+    assert.deepEqual(h.timerDelays(), [], 'GUARD2026: unmount leaves no guard poll behind')
+    passed++; console.log(`ok ${passed} - GUARD2026 busy guard polls slowly and the panel returns to idle once the task ends`)
+  }
+
+  // 2) 守卫忙碌时进入的「仍要重启？」警告，任务跑完后自动退回空闲，不会留着过时的强制确认
+  {
+    let busy = true
+    let posts = 0
+    const h = makeHarness(async (url, options) => {
+      if (options.method === 'POST') { posts += 1; return reply(202, { ok: true }) }
+      return reply(200, busy ? busyStatus() : statusBody('off', { guard: { active: false, blocked: false, reasons: [], tasks: { known: true, active: false, turns: 0, queued: 0, jobs: 0 }, installs: { active: false, running: false } } }))
+    })
+    const mount = h.render(h.panelComponent)
+    await flush()
+    let tree = h.render(h.panelComponent, mount.hook).tree
+    const primary = () => buttons(tree).find(b => b.props['data-variant'] === 'primary')
+    primary().props.onClick()
+    tree = h.render(h.panelComponent, mount.hook).tree
+    assert.match(textContent(primary()), /anyway|仍要/ui, 'GUARD2026: first click on a busy guard arms the warning')
+    assert.equal(posts, 0)
+    busy = false
+    h.fireTimer(4000)
+    await flush()
+    tree = h.render(h.panelComponent, mount.hook).tree
+    assert.doesNotMatch(textContent(primary()), /anyway|仍要/ui, 'GUARD2026: the stale warning clears once the guard is gone')
+    assert.equal(String(primary().props.className ?? '').includes('dshdr-danger'), false, 'GUARD2026: the stale danger colour clears too')
+    assert.doesNotMatch(textContent(tree), /有任务在跑|有任务正在运行/u, 'GUARD2026: the stale busy reason is gone')
+    primary().props.onClick()
+    await flush()
+    assert.equal(posts, 0, 'GUARD2026: after the reset a single click only asks for confirmation, never forces')
+    passed++; console.log(`ok ${passed} - GUARD2026 a busy warning resets to idle once the guard clears`)
+  }
+
+  // 3) 守卫轮询沿用「连续失败三次就停」的边界，且不会压过执行态 / 定时的优先级
+  {
+    let reads = 0
+    const h = makeHarness(async () => {
+      reads += 1
+      if (reads === 1) return reply(200, busyStatus())
+      return Promise.reject(new Error('offline'))
+    })
+    const mount = h.render(h.panelComponent)
+    await flush()
+    assert.deepEqual(h.timerDelays(), [4000], 'GUARD2026: guard poll starts at 4s')
+    for (let i = 0; i < 3; i += 1) { h.fireTimer(4000); await flush() }
+    assert.deepEqual(h.timerDelays(), [], 'GUARD2026: guard poll stops after three failures')
+    h.unmount(mount.hook)
+
+    const pending = { id: 'guard-pending', result: 'pending', phase: 'stop', helperAlive: true, busy: true }
+    const busyOp = makeHarness(async () => reply(200, busyStatus({ restartOp: pending })))
+    const busyMount = busyOp.render(busyOp.panelComponent)
+    await flush()
+    assert.deepEqual(busyOp.timerDelays(), [2000], 'GUARD2026: an executing operation keeps the faster 2s poll')
+    busyOp.unmount(busyMount.hook)
+
+    const schedule = { restartHours: 0, restartAt: '', shutdownAt: '23:59', force: false, warn: true, badge: true, on: { hours: false, restartAt: false, shutdownAt: true } }
+    const item = { key: 'shutdownAt', kind: 'shutdown', source: 'daily', at: new Date(Date.now() + 3600000).toISOString(), inMs: 3600000, remainSec: 3600, imminent: false }
+    const busySchedule = makeHarness(async () => reply(200, busyStatus({ schedule, scheduleNext: item, scheduleNextAll: [item] })), { timer: true })
+    const scheduleMount = busySchedule.render(busySchedule.panelComponent)
+    await flush()
+    assert.ok(busySchedule.timerDelays().includes(5000), 'GUARD2026: a pending schedule keeps its 5s poll')
+    assert.equal(busySchedule.timerDelays().includes(4000), false, 'GUARD2026: no duplicate guard poll beside the schedule poll')
+    busySchedule.unmount(scheduleMount.hook)
+    passed++; console.log(`ok ${passed} - GUARD2026 guard polling respects the failure cap and the faster poll priorities`)
+  }
+
+  // 4) 空闲时不会凭空起一条守卫轮询（不改变原有「空闲不轮询」的行为）
+  {
+    const h = makeHarness(async () => reply(200, statusBody('off')))
+    const mount = h.render(h.panelComponent)
+    await flush()
+    assert.deepEqual(h.timerDelays(), [], 'GUARD2026: idle status still starts no poll')
+    h.unmount(mount.hook)
+    h.dispose()
+    passed++; console.log(`ok ${passed} - GUARD2026 idle status still keeps zero polls`)
+  }
+}
