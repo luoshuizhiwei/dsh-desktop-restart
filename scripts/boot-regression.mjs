@@ -161,6 +161,9 @@ const ALLOWED_SLOTS = new Set([
   'sidebar.footer.action',
   'sidebar.panellist',
   'main',
+  // 2026-12-18：外壳浮层。依据：官方 layout 客户端用 renderSlot('shell.overlay', {}) 渲染，
+  // 官方 open-in-app / connector-account / chat.quota-notice 等都在这里挂 Toast。只放提示，不占位。
+  'shell.overlay',
 ])
 
 // ── 严格座位注册表 ────────────────────────────────────────────────────────

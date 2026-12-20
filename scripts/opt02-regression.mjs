@@ -39,8 +39,10 @@ try {
     }, Date.now())
     assert.deepEqual(Object.keys(summary).sort(),
       // 2026-11-30：新增 windowMs（窗口关闭→出现），仍是数值字段，不是路径/命令行。
-      ['ageMs', 'argsPreserved', 'helperVerified', 'id', 'needsManualCheck', 'phase', 'reason', 'result', 'stages', 'windowMs'].sort(),
+      // 2026-12-18 晚：新增 interrupted（被打断清单，只有标题/label/计数，已逐项清洗，不含路径/命令行）。
+      ['ageMs', 'argsPreserved', 'helperVerified', 'id', 'interrupted', 'needsManualCheck', 'phase', 'reason', 'result', 'stages', 'windowMs'].sort(),
       '摘要字段固定，不夹带路径或命令行')
+    assert.equal(summary.interrupted, null, '没有被打断清单时是 null，不伪造')
     assert.equal(summary.result, 'failed')
     assert.equal(summary.stages.stop, 20, '耗时取整到毫秒')
     assert.equal(summary.stages.secret, undefined, '未知阶段名不进摘要')

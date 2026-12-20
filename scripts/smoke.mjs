@@ -379,12 +379,13 @@ await ok('重启路由：config.enabled=false 时返回 403', async () => {
 
 console.log('guard')
 
-/** 造一个只实现 agents / jobs 两个服务的桩上下文。 */
-function guardCtx({ agents = [], jobs = {}, absent = false } = {}) {
+/** 造一个只实现 agents / jobs 两个服务（外加可选 sessionTitle）的桩上下文。 */
+function guardCtx({ agents = [], jobs = {}, absent = false, titles = undefined, boundaries = undefined } = {}) {
   const services = {
-    agents: { list: () => agents },
+    agents: { list: () => agents, ...(boundaries === undefined ? {} : { turnBoundaryOf: (session) => ({ openTurnStartSeq: boundaries[session?.id] ?? null }) }) },
     jobs: { list: (id) => jobs[id ?? 'global'] ?? [] },
   }
+  if (titles !== undefined) services.sessionTitle = titles
   return {
     get: (name) => (absent ? undefined : services[name]),
   }
@@ -464,6 +465,93 @@ await ok('守卫：闲置的智能体与已结束的任务不算', async () => {
   }))
   assert.equal(snapshot.known, true)
   assert.equal(snapshot.active, false)
+})
+
+await ok('守卫：带上在跑的是谁 —— 会话标题与后台任务名（2026-12-18）', async () => {
+  const sessionA = { id: 'sess-a' }
+  const sessionB = { id: 'sess-b' }
+  const titles = { get: (session) => (session === sessionA ? { title: '  整理发版说明  ' } : undefined) }
+  const snapshot = __test.taskSnapshot(guardCtx({
+    agents: [
+      { id: 'a1', status: 'running', session: sessionA, inbox: { nextTurn: [], nextStep: [] } },
+      // 正在生成、但标题还没生成出来 → 只计数，不列名字
+      { id: 'a2', status: 'running', session: sessionB, inbox: { nextTurn: [], nextStep: [] } },
+      { id: 'a3', status: 'idle', session: { id: 'sess-c' }, inbox: { nextTurn: [], nextStep: [] } },
+    ],
+    jobs: {
+      a1: [{ id: 'j1', status: 'running', label: '构建 0.6.4' }],
+      // 同一个任务同时出现在全局与所属会话列表里 → 只列一次
+      global: [
+        { id: 'j1', status: 'running', label: '构建 0.6.4' },
+        { id: 'j2', status: 'stopping', label: '   ' },
+        { id: 'j3', status: 'completed', label: '已完成的任务' },
+      ],
+    },
+    titles,
+  }))
+  assert.equal(snapshot.known, true)
+  assert.equal(snapshot.turns, 2)
+  // 2026-12-18 晚：同一个任务（j1）在全局与所属会话里各出现一次，按 id 去重后只数一次：j1 + j2 = 2。
+  assert.equal(snapshot.jobs, 2)
+  assert.deepEqual(snapshot.runningNames, ['整理发版说明'])
+  assert.deepEqual(snapshot.jobNames, ['构建 0.6.4'])
+  // runningSessions 带会话 id + 标题（没有 turnBoundaryOf 时 turnSeq 为 null），给「点名字跳转」用。
+  assert.deepEqual(snapshot.runningSessions, [
+    { id: 'a1', title: '整理发版说明', turnSeq: null },
+    { id: 'a2', title: '', turnSeq: null },
+  ])
+  // 没给 sessionTitle 服务 → 名字为空数组，忙闲判定不受影响
+  const noTitles = __test.taskSnapshot(guardCtx({
+    agents: [{ id: 'a1', status: 'running', session: sessionA, inbox: { nextTurn: [], nextStep: [] } }],
+  }))
+  assert.equal(noTitles.active, true)
+  assert.deepEqual(noTitles.runningNames, [])
+  // sessionTitle 抛错 / 形状意外 → 当作没标题，不拖垮计数
+  const throwing = __test.taskSnapshot(guardCtx({
+    agents: [{ id: 'a1', status: 'running', session: sessionA, inbox: { nextTurn: [], nextStep: [] } }],
+    titles: { get: () => { throw new Error('boom') } },
+  }))
+  assert.equal(throwing.known, true)
+  assert.equal(throwing.turns, 1)
+  assert.deepEqual(throwing.runningNames, [])
+  // 取不到 agents/jobs 时两个名单也是空数组（形状稳定）
+  const absent = __test.taskSnapshot(guardCtx({ absent: true }))
+  assert.deepEqual(absent.runningNames, [])
+  assert.deepEqual(absent.jobNames, [])
+})
+
+await ok('守卫：只等「当前这一轮」的判据 + 被打断清单的收口（2026-12-18 晚）', async () => {
+  // 有 turnBoundaryOf 时把这一轮的起始序号带上（只认整数，其它一律 null）。
+  const withTurns = __test.taskSnapshot(guardCtx({
+    agents: [{ id: 'a1', status: 'running', inbox: { nextTurn: [], nextStep: [] }, session: { id: 'a1' } }],
+    boundaries: { a1: 41 },
+  }))
+  assert.deepEqual(withTurns.runningSessions, [{ id: 'a1', title: '', turnSeq: 41 }])
+
+  const targets = [{ id: 'a', turnSeq: 1 }, { id: 'b', turnSeq: 2 }]
+  const tasks = (aSeq, bSeq, extra = []) => ({ known: true, runningSessions: [{ id: 'a', turnSeq: aSeq }, { id: 'b', turnSeq: bSeq }, ...extra] })
+  assert.equal(__test.turnWaitPending(tasks(1, 2), targets), true, 'both turns still open → keep waiting')
+  assert.equal(__test.turnWaitPending(tasks(9, 2), targets), true, 'one turn finished, the other still open → keep waiting')
+  assert.equal(__test.turnWaitPending(tasks(9, 3, [{ id: 'c', turnSeq: 1 }]), targets), false, 'both captured turns ended → go, even if new work appeared')
+  assert.equal(__test.turnWaitPending({ known: true, runningSessions: [] }, targets), false, 'agents gone → nothing left to wait for')
+  assert.equal(__test.turnWaitPending({ known: false }, targets), true, 'unknown busy state → wait conservatively')
+  assert.equal(__test.turnWaitPending(tasks(1, null), [{ id: 'a', turnSeq: 1 }, { id: 'b', turnSeq: null }]), true, 'no turn sequence available → still running means still waiting')
+  assert.equal(__test.turnWaitPending(tasks(9, null), [{ id: 'a', turnSeq: 1 }, { id: 'b', turnSeq: null }]), true, 'b still running (no sequence) → keep waiting')
+  assert.equal(__test.turnWaitPending({ known: true, runningSessions: [{ id: 'a', turnSeq: 1 }] }, targets), true, 'b gone from the list → b is done, a is still waiting')
+  assert.equal(__test.turnWaitPending(tasks(9, 3), []), false, 'no targets → nothing to wait for')
+
+  const good = { turns: 2, queued: 1, jobs: 3, sessions: [{ id: 'a', title: '  会话A  ' }, { id: '', title: '' }, { id: 'b', title: 'B' }], jobNames: [' 任务一 ', '', 7] }
+  assert.deepEqual(__test.interruptedSummaryOf(good), { turns: 2, queued: 1, jobs: 3, sessions: [{ id: 'a', title: '会话A' }, { id: 'b', title: 'B' }], jobNames: ['任务一'] })
+  assert.equal(__test.interruptedSummaryOf(null), null)
+  assert.equal(__test.interruptedSummaryOf({ turns: 0, queued: 0, jobs: 0, sessions: [], jobNames: [] }), null)
+  assert.equal(__test.interruptedSummaryOf('garbage'), null)
+  const many = { turns: 0, queued: 0, jobs: 0, sessions: Array.from({ length: 8 }, (_, i) => ({ id: 's' + i, title: 'T' + i })), jobNames: ['a', 'b', 'c', 'd', 'e', 'f'] }
+  const capped = __test.interruptedSummaryOf(many)
+  assert.equal(capped.sessions.length, 5, 'at most five session names are kept')
+  assert.equal(capped.jobNames.length, 5, 'at most five job names are kept')
+  const summarized = __test.opSummary({ id: 'x', phase: 'done', result: 'ok', startedAt: new Date().toISOString(), stages: {}, interrupted: good }, Date.now())
+  assert.equal(summarized.interrupted.sessions[0].title, '会话A', 'opSummary passes the normalized interrupted list through')
+  assert.equal(__test.opSummary({ id: 'y', phase: 'done', result: 'ok', startedAt: new Date().toISOString(), stages: {} }, Date.now()).interrupted, null, 'old records without the field give null')
 })
 
 await ok('守卫：没有安装记录时不拦', async () => {
@@ -1402,11 +1490,13 @@ await ok('client bundle：locale 服务可用则用之，不可用则按浏览�
     pkg.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-locale'),
     'package.json 的 dsh.client.inject 必须声明 locale 包',
   )
-  // 模块级不再有写死的界面中文 —— 字典与 CONTACT_LABELS（按文字认菜单项，
-  // 中英都要认，不能翻译）是仅有的例外。
+  // 模块级不再有写死的界面中文 —— 字典、CONTACT_LABELS 与 INSPECTOR_LABELS（按官方
+  // aria-label 原文认节点，8 种语言都要逐字对上，不能翻译）是仅有的例外。
   const dictStart = source.indexOf('const DICT = {')
   const dictEnd = source.indexOf('};', source.indexOf('hideContactOff:'))
-  const outside = source.slice(0, dictStart) + source.slice(dictEnd + 2)
+  const inspectorStart = source.indexOf('const INSPECTOR_LABELS = [')
+  const inspectorEnd = source.indexOf('];', inspectorStart)
+  const outside = source.slice(0, dictStart) + source.slice(dictEnd + 2, inspectorStart) + source.slice(inspectorEnd + 2)
   const lines = outside.split('\n')
   const offenders = []
   lines.forEach((line, index) => {

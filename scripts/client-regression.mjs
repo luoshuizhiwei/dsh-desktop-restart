@@ -7835,3 +7835,574 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'GUARD2026') {
     passed++; console.log(`ok ${passed} - GUARD2026 idle status still keeps zero polls`)
   }
 }
+
+// ── 2026-12-18：省轮询 / 守卫明细 / 轻提示 / 快捷键（OPT20261218）──────────────
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'OPT20261218') {
+  // 1) 面板开着 4 秒；面板关掉（只剩标题栏）降到 10 秒；窗口隐藏暂停，切回立刻刷新并重新排表
+  {
+    const busyGuard = { active: true, blocked: false, reasons: ['有任务正在运行'], tasks: { known: true, active: true, turns: 1, queued: 0, jobs: 0 }, installs: { active: false, running: false } }
+    let reads = 0
+    const h = makeHarness(async () => { reads += 1; return reply(200, statusBody('off', { guard: busyGuard })) }, { events: true })
+    const panel = h.render(h.panelComponent)
+    await flush()
+    assert.deepEqual(h.timerDelays(), [4000], 'OPT20261218: open panel keeps the 4s guard poll')
+    const header = h.render(h.headerComponent)
+    await flush()
+    h.unmount(panel.hook)
+    assert.deepEqual(h.timerDelays(), [10000], 'OPT20261218: closing the panel slows the guard poll to 10s')
+    h.setVisibility('hidden')
+    h.fireWindowEvent('visibilitychange')
+    assert.deepEqual(h.timerDelays(), [], 'OPT20261218: hidden window keeps no poll')
+    const before = reads
+    h.store.getSnapshot(null).refresh()
+    await flush()
+    assert.equal(reads, before + 1, 'OPT20261218: a manual refresh still reads once')
+    assert.deepEqual(h.timerDelays(), [], 'OPT20261218: a refresh while hidden does not restart the poll')
+    h.setVisibility('visible')
+    h.fireWindowEvent('visibilitychange')
+    await flush()
+    assert.equal(reads, before + 2, 'OPT20261218: returning to the window refreshes immediately')
+    assert.deepEqual(h.timerDelays(), [10000], 'OPT20261218: returning to the window re-arms the guard poll')
+    const panel2 = h.render(h.panelComponent)
+    await flush()
+    assert.deepEqual(h.timerDelays(), [4000], 'OPT20261218: reopening the panel returns to the 4s poll')
+    h.unmount(panel2.hook)
+    h.unmount(header.hook)
+    assert.deepEqual(h.timerDelays(), [], 'OPT20261218: no subscribers leaves no poll')
+    h.dispose()
+    passed++; console.log(`ok ${passed} - OPT20261218 guard polling slows when the panel is closed, pauses when hidden, and resumes on return`)
+  }
+
+  // 2) 守卫明细：在跑的会话与后台任务名出现在提示里（中英），太长截断；409 响应里的名单同样认
+  for (const language of ['zh-CN', 'en-US']) {
+    const long = '这是一个非常非常非常非常非常非常长的会话标题超过二十个字'
+    const trimmed = long.slice(0, 20) + '…'
+    const guard = { active: true, blocked: false, reasons: ['有任务正在运行'], tasks: { known: true, active: true, turns: 1, queued: 0, jobs: 1 }, details: { turns: [long], jobs: ['构建 0.6.4'] }, installs: { active: false, running: false } }
+    const h = makeHarness(async () => reply(200, statusBody('off', { guard })), { language })
+    const mount = h.render(h.panelComponent)
+    await flush()
+    const text = textContent(h.render(h.panelComponent, mount.hook).tree)
+    if (language === 'zh-CN') {
+      assert.ok(text.includes('会话「' + trimmed + '」'), 'OPT20261218(zh): long session title is trimmed to 20 chars')
+      assert.ok(text.includes('后台任务「构建 0.6.4」'), 'OPT20261218(zh): job name is shown')
+      assert.ok(text.includes('正在跑：'), 'OPT20261218(zh): names are introduced in Chinese')
+    } else {
+      assert.ok(text.includes('session “' + trimmed + '”'), 'OPT20261218(en): long session title is trimmed to 20 chars')
+      assert.ok(text.includes('job “构建 0.6.4”'), 'OPT20261218(en): job name is shown')
+      assert.ok(text.includes('involving:'), 'OPT20261218(en): names are introduced in English')
+    }
+    h.unmount(mount.hook); h.dispose()
+  }
+  {
+    let posts = 0
+    const h = makeHarness(async (url, options) => {
+      if (options.method === 'POST') {
+        posts += 1
+        return reply(409, { ok: false, error: '有任务正在运行', guard: { active: true, reasons: ['有任务正在运行'], tasks: { known: true, active: true, turns: 1, queued: 0, jobs: 0, runningNames: ['测试会话甲'], jobNames: [] }, installs: { active: false, running: false } } })
+      }
+      return reply(200, statusBody('off'))
+    }, { language: 'zh-CN' })
+    const mount = h.render(h.panelComponent)
+    await flush()
+    let tree = h.render(h.panelComponent, mount.hook).tree
+    const primary = () => buttons(tree).find(b => b.props['data-variant'] === 'primary')
+    primary().props.onClick()
+    tree = h.render(h.panelComponent, mount.hook).tree
+    primary().props.onClick()
+    await flush()
+    tree = h.render(h.panelComponent, mount.hook).tree
+    assert.equal(posts, 1, 'OPT20261218: the second click submits the restart request')
+    assert.match(textContent(tree), /会话「测试会话甲」/u, 'OPT20261218: a 409 guard response names the running session too')
+    h.unmount(mount.hook); h.dispose()
+    passed++; console.log(`ok ${passed} - OPT20261218 guard details name the running sessions and jobs from both /status and 409 responses`)
+  }
+
+  // 3) 重启完成轻提示：回执成功后弹一次（带耗时），不重复；官方 Toast 结束后清掉；没组件也不崩
+  {
+    const prim = { Toast: function Toast(props) { return { type: 'div', props: { className: 'toast' }, children: props.text } } }
+    const op = { id: 'r-toast-1', result: 'ok', phase: 'done', reason: 'ready-without-port', busy: false, windowMs: 2345, stages: {} }
+    const h = makeHarness(async (url, options) => {
+      if (options.method === 'POST') return reply(200, { ok: true })
+      return reply(200, statusBody('off', { recoveryId: 'r-toast-1', restartOp: op }))
+    }, { language: 'zh-CN', primitives: prim, recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-1' }) })
+    await flush()
+    h.fireFrame()
+    await flush()
+    const overlay = h.render(h.toastComponent)
+    await flush()
+    let tree = h.render(h.toastComponent, overlay.hook).tree
+    assert.equal(tree.type, prim.Toast, 'OPT20261218: one official toast after the recovery receipt is accepted')
+    assert.equal(tree.props.tone, 'success', 'OPT20261218: the completion toast uses the success tone')
+    assert.match(tree.props.text, /重启完成 · 窗口恢复耗时 2\.3 秒/u, 'OPT20261218: the toast carries the window restore time')
+    h.store.noteRecovery('r-toast-1')
+    await flush()
+    const again = h.render(h.toastComponent, overlay.hook).tree
+    assert.equal(again.props.key, tree.props.key, 'OPT20261218: the same recovery never toasts twice')
+    tree.props.onDone()
+    const after = h.render(h.toastComponent, overlay.hook).tree
+    assert.equal(textContent(after), '', 'OPT20261218: finishing the official toast clears it')
+    assert.equal(h.store.getToast(), null)
+    h.unmount(overlay.hook); h.dispose()
+    passed++; console.log(`ok ${passed} - OPT20261218 the completion toast fires once with the restore time and clears when dismissed`)
+  }
+  {
+    // 没有耗时字段 → 退回一句「已恢复」；没有官方 Toast 组件 → 安静地什么都不画
+    const prim = { Toast: function Toast(props) { return { type: 'div', props: {}, children: props.text } } }
+    const op = { id: 'r-toast-2', result: 'ok', phase: 'done', reason: 'ready-without-port', busy: false, stages: {} }
+    const h = makeHarness(async (url, options) => {
+      if (options.method === 'POST') return reply(200, { ok: true })
+      return reply(200, statusBody('off', { recoveryId: 'r-toast-2', restartOp: op }))
+    }, { language: 'zh-CN', primitives: prim, recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-2' }) })
+    await flush()
+    h.fireFrame()
+    await flush()
+    const overlay = h.render(h.toastComponent)
+    const tree = h.render(h.toastComponent, overlay.hook).tree
+    assert.equal(tree.type, prim.Toast)
+    assert.equal(tree.props.text, '重启完成，应用已恢复。', 'OPT20261218: without windowMs the toast falls back to the plain message')
+    h.unmount(overlay.hook); h.dispose()
+
+    const plain = makeHarness(async (url, options) => {
+      if (options.method === 'POST') return reply(200, { ok: true })
+      return reply(200, statusBody('off', { recoveryId: 'r-toast-3', restartOp: { ...op, id: 'r-toast-3' } }))
+    }, { language: 'zh-CN', recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-3' }) })
+    await flush()
+    plain.fireFrame()
+    await flush()
+    let threw = false
+    let plainTree = null
+    try { plainTree = plain.render(plain.toastComponent).tree } catch { threw = true }
+    assert.equal(threw, false, 'OPT20261218: a missing official Toast component never throws')
+    assert.equal(textContent(plainTree), '', 'OPT20261218: without the component the overlay renders nothing')
+    plain.dispose()
+    passed++; console.log(`ok ${passed} - OPT20261218 the toast falls back to plain copy and stays silent without the official component`)
+  }
+
+  // 4) 等待结束、真正开始执行的那一刻弹一次「正在重启…」，停留执行态不重复弹
+  {
+    let req = { state: 'idle', countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
+    const h = makeHarness(async () => reply(200, statusBody('off', { restartRequest: req, waiting: null })), { language: 'zh-CN' })
+    const mount = h.render(h.panelComponent)
+    await flush()
+    assert.equal(h.store.getToast(), null, 'OPT20261218: no toast while idle')
+    req = { id: 'req-opt', state: 'executing', executed: true, countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
+    h.store.getSnapshot(null).refresh()
+    await flush()
+    const toast = h.store.getToast()
+    assert.ok(toast, 'OPT20261218: entering execution raises a toast')
+    assert.equal(toast.text, '正在重启…')
+    assert.notEqual(toast.tone, 'success')
+    const key = toast.key
+    h.store.getSnapshot(null).refresh()
+    await flush()
+    assert.equal(h.store.getToast().key, key, 'OPT20261218: staying in execution does not re-toast')
+    h.unmount(mount.hook); h.dispose()
+    passed++; console.log(`ok ${passed} - OPT20261218 entering execution toasts once and staying there does not repeat`)
+  }
+
+  // 5) 快捷键：可选服务，缺了 / 注册抛错都不拖垮插件；默认 Ctrl+Shift+R 只打开面板；缺 layout 时 blocked 有可读原因
+  {
+    const specs = []
+    let disposed = 0
+    const shortcuts = { register(spec) { specs.push(spec); return () => { disposed += 1 } } }
+    const h = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN', services: { shortcuts } })
+    assert.equal(specs.length, 1, 'OPT20261218: the shortcut is registered when the service is present')
+    const spec = specs[0]
+    assert.equal(spec.id, 'dsh-desktop-restart.open-panel')
+    assert.equal(spec.label(), '打开重启面板')
+    for (const key of ['desktop:windows', 'desktop:macos', 'desktop:linux', 'web:windows', 'web:macos']) {
+      assert.equal(spec.defaults[key].code, 'KeyR', `OPT20261218: ${key} defaults to KeyR`)
+      assert.deepEqual(Array.from(spec.defaults[key].modifiers), ['primary', 'shift'], `OPT20261218: ${key} defaults to primary+shift`)
+    }
+    assert.ok(spec.regions.includes('page'))
+    const res = spec.resolve({})
+    assert.equal(res.status, 'handled', 'OPT20261218: the shortcut is handled when a layout service exists')
+    res.run()
+    assert.deepEqual(h.layoutCalls(), ['dsh-desktop-restart'], 'OPT20261218: the shortcut only opens the restart panel')
+    h.dispose()
+    assert.equal(disposed, 1, 'OPT20261218: disposing the plugin unregisters the shortcut')
+
+    const noLayout = []
+    const h2 = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN', services: { shortcuts: { register(spec) { noLayout.push(spec); return () => {} } } }, layout: null })
+    const blocked = noLayout[0].resolve({})
+    assert.equal(blocked.status, 'blocked', 'OPT20261218: without a layout service the shortcut reports blocked')
+    assert.equal(blocked.reason, '无法打开重启面板，请从侧栏或设置进入')
+    h2.dispose()
+
+    const h3 = makeHarness(async () => reply(200, statusBody('off')), { language: 'en-US', services: { shortcuts: { register(spec) { noLayout.push(spec); return () => {} } } }, layout: null })
+    assert.equal(noLayout[noLayout.length - 1].resolve({}).reason, 'Can\'t open the restart panel here — use the sidebar or settings')
+    h3.dispose()
+
+    let threw = false
+    let h4 = null
+    try { h4 = makeHarness(async () => reply(200, statusBody('off')), { services: { shortcuts: { register() { throw new Error('Conflicting shortcut defaults') } } } }) } catch { threw = true }
+    assert.equal(threw, false, 'OPT20261218: a conflicting shortcut default never breaks the plugin')
+    assert.ok(h4.activeSlots().includes('main:dsh-desktop-restart'), 'OPT20261218: entries still register when the shortcut conflicts')
+    h4.dispose()
+
+    const h5 = makeHarness(async () => reply(200, statusBody('off')))
+    assert.equal(h5.activeSlots().includes('shell.overlay:dsh-desktop-restart.toast'), true, 'OPT20261218: the toast overlay is registered on shell.overlay')
+    h5.dispose()
+    passed++; console.log(`ok ${passed} - OPT20261218 the Ctrl+Shift+R shortcut only opens the panel and never breaks mounting`)
+  }
+}
+
+// ── 2026-12-18 晚：会话名可点 / 被打断清单 / 等待明细 / 这轮答完就重启 / 轻提示查看详情（FLOW20261218）──
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'FLOW20261218') {
+  // 1) 守卫提示里的会话名可点：用官方 uiWorkspace.openSession 打开那个会话（中英各一遍）
+  for (const language of ['zh-CN', 'en-US']) {
+    const opened = []
+    const busy = statusBody('off', {
+      guard: { active: true, blocked: false, reasons: ['有任务正在运行'], tasks: { known: true, active: true, turns: 1, queued: 1, jobs: 1 },
+        details: { turns: ['整理发版说明'], jobs: ['构建 0.6.4'], sessions: [{ id: 'sess-a', title: '整理发版说明' }] }, installs: { active: false, running: false } },
+    })
+    const h = makeHarness(async () => reply(200, busy), { language, services: { uiWorkspace: { openSession(id) { opened.push(id) } } } })
+    const mount = h.render(h.panelComponent)
+    await flush()
+    const tree = h.render(h.panelComponent, mount.hook).tree
+    const links = buttons(tree).filter(b => String(b.props.className ?? '').split(/\s+/u).includes('dshdr-session-link'))
+    assert.equal(links.length, 1, `FLOW(${language}): one clickable session name in the guard area`)
+    assert.equal(textContent(links[0]), '整理发版说明')
+    assert.ok(String(links[0].props.title).includes('整理发版说明'), 'FLOW: the link title names the conversation')
+    links[0].props.onClick()
+    assert.deepEqual(opened, ['sess-a'], 'FLOW: clicking the session name opens that exact session')
+    assert.ok(textContent(tree).includes(language === 'zh-CN' ? '打开会话：' : 'Open session:'), 'FLOW: link row has a short lead-in')
+    h.unmount(mount.hook); h.dispose()
+  }
+  {
+    // 没有会话 id / 没有会话时不出链接行；没有 uiWorkspace 服务时点了也不抛
+    const quiet = makeHarness(async () => reply(200, statusBody('off', { guard: { active: true, blocked: false, reasons: ['有任务在运行'], tasks: { known: true, active: true, turns: 1, queued: 0, jobs: 0 }, details: { turns: ['只有标题没有 id'], jobs: [], sessions: [] }, installs: { active: false, running: true } } })))
+    const m = quiet.render(quiet.panelComponent); await flush()
+    const t = quiet.render(quiet.panelComponent, m.hook).tree
+    assert.equal(buttons(t).filter(b => String(b.props.className ?? '').includes('dshdr-session-link')).length, 0, 'FLOW: no id → no dead link')
+    quiet.unmount(m.hook); quiet.dispose()
+
+    const busy = statusBody('off', { guard: { active: true, blocked: false, reasons: ['有任务在运行'], tasks: { known: true, active: true, turns: 1, queued: 0, jobs: 0 }, details: { turns: ['A'], jobs: [], sessions: [{ id: 'sess-a', title: 'A' }] }, installs: { active: false, running: false } } })
+    const noService = makeHarness(async () => reply(200, busy))
+    const m2 = noService.render(noService.panelComponent); await flush()
+    const link = buttons(noService.render(noService.panelComponent, m2.hook).tree).find(b => String(b.props.className ?? '').includes('dshdr-session-link'))
+    let threw = false
+    try { link.props.onClick() } catch { threw = true }
+    assert.equal(threw, false, 'FLOW: clicking without a uiWorkspace service never throws')
+    noService.unmount(m2.hook); noService.dispose()
+    passed++; console.log(`ok ${passed} - FLOW20261218 guard session names are clickable and never leave dead links`)
+  }
+
+  // 2) 被打断清单：重启后按宿主记录显示打断了什么；会话名可点回原会话
+  for (const language of ['zh-CN', 'en-US']) {
+    const opened = []
+    const op = { id: 'op-int-1', phase: 'done', result: 'ok', reason: 'ready-without-port', busy: false, windowMs: 2500,
+      interrupted: { turns: 1, queued: 2, jobs: 1, sessions: [{ id: 'sess-a', title: '整理发版说明' }], jobNames: ['构建 0.6.4'] } }
+    const h = makeHarness(async () => reply(200, statusBody('off', { restartOp: op })), { language, services: { uiWorkspace: { openSession(id) { opened.push(id) } } } })
+    const mount = h.render(h.panelComponent); await flush()
+    const tree = h.render(h.panelComponent, mount.hook).tree
+    const box = walk(tree, n => n.props?.['data-interrupted'] === '1')
+    assert.ok(box, `FLOW(${language}): interrupted block is shown`)
+    const text = textContent(box)
+    if (language === 'zh-CN') {
+      assert.ok(text.includes('这次重启时被打断的工作：1 项正在生成或运行工具、1 个后台任务在跑、2 个会话有排队消息。'), 'FLOW(zh): counts at execution time are spelled out')
+      assert.ok(text.includes('这些工作不会自动恢复'), 'FLOW(zh): says the work does not resume automatically')
+    } else {
+      assert.ok(text.includes('Interrupted by this restart: 1 generating or running tools, 1 background jobs running, 2 sessions with queued messages.'), 'FLOW(en): counts at execution time are spelled out')
+      assert.ok(text.includes('does not resume automatically'), 'FLOW(en): says the work does not resume automatically')
+    }
+    assert.ok(text.includes('会话「整理发版说明」') || text.includes('session “整理发版说明”'), 'FLOW: interrupted session is named')
+    assert.ok(text.includes('后台任务「构建 0.6.4」') || text.includes('job “构建 0.6.4”'), 'FLOW: interrupted job is named')
+    const link = buttons(box).find(b => String(b.props.className ?? '').includes('dshdr-session-link'))
+    assert.ok(link, 'FLOW: interrupted session name is a button')
+    link.props.onClick()
+    assert.deepEqual(opened, ['sess-a'], 'FLOW: clicking an interrupted session opens it')
+    h.unmount(mount.hook); h.dispose()
+  }
+  {
+    const none = makeHarness(async () => reply(200, statusBody('off', { restartOp: { id: 'op-no-int', phase: 'done', result: 'ok', busy: false, windowMs: 1000 } })))
+    const m = none.render(none.panelComponent); await flush()
+    assert.equal(walk(none.render(none.panelComponent, m.hook).tree, n => n.props?.['data-interrupted'] === '1'), null, 'FLOW: no interrupted field → no block (old record / clean restart)')
+    none.unmount(m.hook); none.dispose()
+    passed++; console.log(`ok ${passed} - FLOW20261218 the interrupted list shows what the restart broke and links back to sessions`)
+  }
+
+  // 3) 等待时显示在等谁；「只等这一轮」用专门的说明
+  {
+    const guard = { active: true, blocked: false, reasons: ['有任务正在运行'], tasks: { known: true, active: true, turns: 1, queued: 1, jobs: 1 }, details: { turns: ['整理发版说明'], jobs: ['构建 0.6.4'], sessions: [{ id: 'sess-a', title: '整理发版说明' }] }, installs: { active: false, running: false } }
+    const since = new Date(Date.now() - 5000).toISOString()
+    const deadlineAt = new Date(Date.now() + 1_800_000).toISOString()
+    const make = (request) => makeHarness(async () => reply(200, statusBody('off', { guard, waiting: { since, maxMs: 1_800_000 }, restartRequest: { id: 'req-w', deadlineAt, ...request } })), { language: 'zh-CN' })
+    const h1 = make({ state: 'waiting', waitMode: 'turn' })
+    const m1 = h1.render(h1.panelComponent); await flush()
+    const text1 = textContent(h1.render(h1.panelComponent, m1.hook).tree)
+    assert.ok(text1.includes('这一轮答完就重启：自 '), 'FLOW: turn-only wait has its own truthful wording')
+    assert.ok(text1.includes('不等排队消息和后台任务'), 'FLOW: turn-only wording says what it does not wait for')
+    assert.ok(text1.includes('正在等：会话「整理发版说明」、后台任务「构建 0.6.4」'), 'FLOW: names of what is being waited for are shown')
+    assert.ok(!text1.includes('等待中：自 '), 'FLOW: turn-only wait does not borrow the wait-for-idle wording')
+    h1.unmount(m1.hook); h1.dispose()
+
+    const h2 = make({ state: 'waiting' })
+    const m2 = h2.render(h2.panelComponent); await flush()
+    const text2 = textContent(h2.render(h2.panelComponent, m2.hook).tree)
+    assert.ok(text2.includes('等待中：自 '), 'FLOW: default wait still uses the original wording')
+    assert.ok(text2.includes('正在等：会话「整理发版说明」、后台任务「构建 0.6.4」'), 'FLOW: default wait also lists who it is waiting for')
+    h2.unmount(m2.hook); h2.dispose()
+    passed++; console.log(`ok ${passed} - FLOW20261218 waiting lines name what is awaited and turn-only waiting has its own wording`)
+  }
+
+  // 4) 「这轮答完就重启」按钮：只在真有正在生成的轮次时出现，点了发 wait=1&waitTurn=1
+  {
+    const posts = []
+    const busy = statusBody('off', { guard: { active: true, blocked: false, reasons: ['有任务正在运行'], tasks: { known: true, active: true, turns: 1, queued: 2, jobs: 1 }, details: { turns: ['整理发版说明'], jobs: ['构建 0.6.4'], sessions: [{ id: 'sess-a', title: '整理发版说明' }] }, installs: { active: false, running: false } } })
+    const h = makeHarness(async (url, options) => {
+      if (options.method === 'POST') {
+        posts.push(url)
+        return reply(202, { ok: true, waiting: true, since: new Date().toISOString(), restartRequest: { id: 'req-t', state: 'waiting', waitMode: 'turn', deadlineAt: new Date(Date.now() + 1_800_000).toISOString() } })
+      }
+      return reply(200, busy)
+    }, { language: 'zh-CN' })
+    const mount = h.render(h.panelComponent); await flush()
+    let tree = h.render(h.panelComponent, mount.hook).tree
+    const turnButton = buttons(tree).find(b => textContent(b).includes('这轮答完就重启'))
+    assert.ok(turnButton, 'FLOW: the after-this-turn button is offered when turns are running')
+    assert.ok(String(turnButton.props.title).includes('只等正在生成的这一轮'), 'FLOW: button tooltip explains what it waits for')
+    assert.ok(buttons(tree).some(b => textContent(b).includes('等空闲再重启')), 'FLOW: the ordinary wait-and-restart button is still there')
+    turnButton.props.onClick(); await flush()
+    assert.equal(posts.length, 1, 'FLOW: one click = one request')
+    assert.match(posts[0], /wait=1/u, 'FLOW: the turn-only request is still a wait request')
+    assert.match(posts[0], /waitTurn=1/u, 'FLOW: and it asks for the turn-only mode')
+    h.unmount(mount.hook); h.dispose()
+
+    const queuedOnly = makeHarness(async () => reply(200, statusBody('off', { guard: { active: true, blocked: false, reasons: ['有任务正在运行'], tasks: { known: true, active: true, turns: 0, queued: 2, jobs: 0 }, details: { turns: [], jobs: [], sessions: [] }, installs: { active: false, running: false } } })), { language: 'zh-CN' })
+    const m2 = queuedOnly.render(queuedOnly.panelComponent); await flush()
+    const tree2 = queuedOnly.render(queuedOnly.panelComponent, m2.hook).tree
+    assert.equal(buttons(tree2).filter(b => textContent(b).includes('这轮答完就重启')).length, 0, 'FLOW: no running turn → no after-this-turn button')
+    assert.ok(buttons(tree2).some(b => textContent(b).includes('等空闲再重启')), 'FLOW: queued-only still offers waiting for idle')
+    queuedOnly.unmount(m2.hook); queuedOnly.dispose()
+
+    const en = makeHarness(async () => reply(200, busy), { language: 'en-US' })
+    const m3 = en.render(en.panelComponent); await flush()
+    assert.ok(buttons(en.render(en.panelComponent, m3.hook).tree).some(b => textContent(b).includes('After this turn')), 'FLOW: English label present')
+    en.unmount(m3.hook); en.dispose()
+    passed++; console.log(`ok ${passed} - FLOW20261218 the after-this-turn button appears only when turns run and sends waitTurn=1`)
+  }
+
+  // 5) 重启完成的轻提示带「查看详情」：点一下收起提示并切到重启面板；提示多停 6 秒
+  {
+    const prim = { Toast: function Toast(props) { return { type: 'div', props: {}, children: props.text } } }
+    const op = { id: 'r-toast-act', result: 'ok', phase: 'done', reason: 'ready-without-port', busy: false, windowMs: 2345, stages: {} }
+    const h = makeHarness(async (url, options) => {
+      if (options.method === 'POST') return reply(200, { ok: true })
+      return reply(200, statusBody('off', { recoveryId: 'r-toast-act', restartOp: op }))
+    }, { language: 'zh-CN', primitives: prim, recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-act' }) })
+    await flush(); h.fireFrame(); await flush()
+    const overlay = h.render(h.toastComponent); await flush()
+    let tree = h.render(h.toastComponent, overlay.hook).tree
+    assert.equal(tree.type, prim.Toast)
+    assert.equal(tree.props.holdMs, 6000, 'FLOW: the completion toast stays long enough to click')
+    assert.ok(Array.isArray(tree.props.actions) && tree.props.actions.length === 1, 'FLOW: the completion toast has one action')
+    assert.equal(tree.props.actions[0].label, '查看详情')
+    tree.props.actions[0].onClick()
+    assert.equal(h.store.getToast(), null, 'FLOW: clicking the action dismisses the toast')
+    assert.deepEqual(h.layoutCalls(), ['dsh-desktop-restart'], 'FLOW: clicking the action opens the restart panel')
+    tree = h.render(h.toastComponent, overlay.hook).tree
+    assert.equal(textContent(tree), '', 'FLOW: nothing left on screen after clicking the action')
+    h.unmount(overlay.hook); h.dispose()
+    passed++; console.log(`ok ${passed} - FLOW20261218 the completion toast offers View details which opens the restart panel`)
+  }
+  {
+    // 「正在重启…」的提示不带按钮，也不延长停留
+    let req = { state: 'idle', countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
+    const prim = { Toast: function Toast(props) { return { type: 'div', props: {}, children: props.text } } }
+    const h = makeHarness(async () => reply(200, statusBody('off', { restartRequest: req, waiting: null })), { language: 'zh-CN', primitives: prim })
+    const mount = h.render(h.panelComponent); await flush()
+    req = { id: 'req-opt2', state: 'executing', executed: true, countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
+    h.store.getSnapshot(null).refresh(); await flush()
+    const overlay = h.render(h.toastComponent)
+    const tree = h.render(h.toastComponent, overlay.hook).tree
+    assert.equal(tree.type, prim.Toast)
+    assert.equal(tree.props.actions, undefined, 'FLOW: the starting toast has no action button')
+    assert.equal(tree.props.holdMs, undefined, 'FLOW: the starting toast keeps the default hold time')
+    h.unmount(overlay.hook); h.unmount(mount.hook); h.dispose()
+    passed++; console.log(`ok ${passed} - FLOW20261218 the starting toast stays plain without an action`)
+  }
+}
+
+// ── 2026-12-19：隐藏右下角的「NodeJS 诊断」悬浮按钮（HIDEINSP20261219）──────────────
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'HIDEINSP20261219') {
+  const makeButton = (attrs = {}) => {
+    const map = new Map(Object.entries(attrs).map(([k, v]) => [k.toLowerCase(), String(v)]))
+    return {
+      nodeType: 1, tagName: 'BUTTON', style: { display: '' },
+      getAttribute(name) { const key = String(name).toLowerCase(); return map.has(key) ? map.get(key) : null },
+      setAttribute(name, value) { map.set(String(name).toLowerCase(), String(value)) },
+      removeAttribute(name) { map.delete(String(name).toLowerCase()) },
+      hasAttribute(name) { return map.has(String(name).toLowerCase()) },
+      matches(selector) { return selector === 'button' },
+      querySelectorAll() { return [] },
+    }
+  }
+  const makeDom = (buttons) => {
+    const observers = []
+    class FakeMutationObserver {
+      constructor(cb) { this.cb = cb; this.disconnected = false; observers.push(this) }
+      observe(target, options) { this.target = target; this.options = options }
+      disconnect() { this.disconnected = true }
+    }
+    const style = { dataset: {}, textContent: '' }
+    const doc = {
+      querySelector: () => null,
+      createElement: () => style,
+      head: { appendChild() {} },
+      get visibilityState() { return 'visible' },
+      body: { nodeType: 1, querySelectorAll: (selector) => selector === 'button' ? buttons.filter(b => b.tagName === 'BUTTON') : [] },
+      querySelectorAll: (selector) => {
+        if (typeof selector === 'string' && selector.includes('data-dshdr-hidden-inspector')) return buttons.filter(b => b.tagName === 'BUTTON' && b.hasAttribute('data-dshdr-hidden-inspector'))
+        return []
+      },
+    }
+    return {
+      dom: { document: doc, MutationObserver: FakeMutationObserver }, buttons,
+      add(node) { buttons.push(node); for (const o of observers) if (!o.disconnected) o.cb([{ addedNodes: [node] }]) },
+    }
+  }
+  const KEY = 'dsh-desktop-restart.hide-node-inspector'
+  const LAUNCHER_ZH = 'NodeJS 诊断与 Host CPU 采样'
+
+  // 1) 默认不藏；写失败时开关回退、不隐藏；成功后隐藏并跟踪后来挂上来的；关掉后原样恢复
+  {
+    const launcher = makeButton({ 'aria-label': LAUNCHER_ZH, 'aria-haspopup': 'menu', class: 'HYtwua_launcher' })
+    const unread = makeButton({ 'aria-label': LAUNCHER_ZH + '，3 条未查看', 'aria-haspopup': 'menu', class: 'HYtwua_launcher' })
+    const plain = makeButton({ 'aria-label': '发送', 'aria-haspopup': 'menu', class: 'something_else' })
+    const fake = makeDom([launcher, unread, plain])
+    const storage = new Map()
+    let failWrites = true
+    const h = makeHarness(async (url, options) => {
+      if (options.method === 'POST' && url.includes('hideNodeInspector=')) {
+        if (failWrites) return reply(500, { ok: false, error: 'store denied' })
+        return reply(200, { ok: true, hideNodeInspector: url.includes('hideNodeInspector=1'), hideNodeInspectorStored: true })
+      }
+      return reply(200, statusBody('off', { hideNodeInspectorStored: false }))
+    }, { language: 'zh-CN', dom: fake.dom, storage: { getItem: name => storage.get(name) ?? null, setItem(name, value) { storage.set(name, value) } } })
+    await flush()
+    const mounted = h.render(h.hideInspectorComponent)
+    let tree = mounted.tree
+    const toggle = () => walk(tree, node => node.type === 'input')
+    assert.ok(toggle(), 'HIDEINSP: the setting row has a switch')
+    assert.equal(toggle().props.checked, false, 'HIDEINSP: off by default')
+    assert.ok(textContent(tree).includes('隐藏右下角的「NodeJS 诊断」按钮'), 'HIDEINSP: row label is explicit')
+    assert.ok(textContent(tree).includes('已显示：'), 'HIDEINSP: off state explains that the button is shown')
+    assert.equal(launcher.style.display, '', 'HIDEINSP: nothing hidden before the switch is turned on')
+
+    toggle().props.onChange({ target: { checked: true } })
+    await flush()
+    tree = h.render(h.hideInspectorComponent, mounted.hook).tree
+    assert.equal(toggle().props.checked, false, 'HIDEINSP: a failed save keeps the switch off')
+    assert.equal(launcher.style.display, '', 'HIDEINSP: a failed save hides nothing')
+    assert.match(textContent(tree), /store denied/u, 'HIDEINSP: the failure is visible')
+    assert.equal(storage.get(KEY), undefined, 'HIDEINSP: cache is not flipped by a failed save')
+
+    failWrites = false
+    toggle().props.onChange({ target: { checked: true } })
+    await flush()
+    tree = h.render(h.hideInspectorComponent, mounted.hook).tree
+    assert.equal(toggle().props.checked, true, 'HIDEINSP: success flips the switch on')
+    assert.ok(textContent(tree).includes('已隐藏：'), 'HIDEINSP: on state says it is hidden')
+    assert.equal(launcher.style.display, 'none', 'HIDEINSP: the real inspector launcher is hidden')
+    assert.equal(unread.style.display, 'none', 'HIDEINSP: the unread-count variant is hidden too')
+    assert.equal(plain.style.display, '', 'HIDEINSP: unrelated buttons are untouched')
+    assert.equal(storage.get(KEY), '1', 'HIDEINSP: cache mirrors the saved value')
+
+    // 后来才挂上来的（比如插件重载 / 后续重渲染新建的节点）也要藏；靠 class 兜底也能认出来。
+    const late = makeButton({ 'aria-label': 'NodeJS inspector and Host CPU captures', 'aria-haspopup': 'menu', class: 'AbCdEf_launcher' })
+    const lateByClass = makeButton({ 'aria-label': '某语言新文案', 'aria-haspopup': 'menu', class: 'XyZ_launcher' })
+    fake.add(late); fake.add(lateByClass)
+    assert.equal(late.style.display, 'none', 'HIDEINSP: a launcher added later is hidden by its label')
+    assert.equal(lateByClass.style.display, 'none', 'HIDEINSP: a launcher added later is hidden by its hashed launcher class')
+    const notButton = { nodeType: 1, tagName: 'DIV', style: { display: '' }, matches: () => false, querySelectorAll: () => [], getAttribute: () => LAUNCHER_ZH }
+    fake.add(notButton)
+    assert.equal(notButton.style.display, '', 'HIDEINSP: a non-button with the same label is not touched')
+
+    toggle().props.onChange({ target: { checked: false } })
+    await flush()
+    tree = h.render(h.hideInspectorComponent, mounted.hook).tree
+    assert.equal(toggle().props.checked, false)
+    assert.equal(launcher.style.display, '', 'HIDEINSP: turning it off restores the launcher immediately')
+    assert.equal(unread.style.display, '')
+    assert.equal(late.style.display, '')
+    assert.equal(lateByClass.style.display, '')
+    assert.equal(plain.style.display, '', 'HIDEINSP: unrelated buttons stay untouched after restore')
+    assert.equal(storage.get(KEY), '0')
+    h.unmount(mounted.hook); h.dispose()
+    passed++; console.log(`ok ${passed} - HIDEINSP20261219 the Node inspector launcher can be hidden, stays hidden for late nodes, and comes back on failure or off`)
+  }
+
+  // 2) 启动时读本机缓存：已保存「藏」→ 连状态都还没回来就已经藏好；设置行也显示开
+  {
+    const launcher = makeButton({ 'aria-label': LAUNCHER_ZH, 'aria-haspopup': 'menu', class: 'HYtwua_launcher' })
+    const fake = makeDom([launcher])
+    const storage = new Map([[KEY, '1']])
+    const h = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN', dom: fake.dom, storage: { getItem: name => storage.get(name) ?? null, setItem(name, value) { storage.set(name, value) } } })
+    assert.equal(launcher.style.display, 'none', 'HIDEINSP: the cached choice hides the launcher as soon as the plugin loads')
+    await flush()
+    const tree = h.render(h.hideInspectorComponent).tree
+    assert.equal(walk(tree, node => node.type === 'input').props.checked, true, 'HIDEINSP: the setting row reflects the cached on state')
+    h.dispose()
+    passed++; console.log(`ok ${passed} - HIDEINSP20261219 a cached hide choice applies on startup before any status arrives`)
+  }
+
+  // 3) 宿主已保存的值是权威：状态回来说藏 → 立即藏；说显示 → 立即放开
+  {
+    const launcher = makeButton({ 'aria-label': LAUNCHER_ZH, 'aria-haspopup': 'menu', class: 'HYtwua_launcher' })
+    const fake = makeDom([launcher])
+    const storage = new Map()
+    const h = makeHarness(async () => reply(200, statusBody('off', { hideNodeInspector: true, hideNodeInspectorStored: true })), { language: 'zh-CN', dom: fake.dom, storage: { getItem: name => storage.get(name) ?? null, setItem(name, value) { storage.set(name, value) } } })
+    await flush()
+    assert.equal(launcher.style.display, 'none', 'HIDEINSP: a stored host value of true hides after the first status')
+    assert.equal(storage.get(KEY), '1', 'HIDEINSP: the host value syncs into the local cache')
+    assert.equal(walk(h.render(h.hideInspectorComponent).tree, node => node.type === 'input').props.checked, true)
+    h.dispose()
+
+    const launcher2 = makeButton({ 'aria-label': LAUNCHER_ZH, 'aria-haspopup': 'menu', class: 'HYtwua_launcher' })
+    const fake2 = makeDom([launcher2])
+    const storage2 = new Map([[KEY, '1']])
+    const h2 = makeHarness(async () => reply(200, statusBody('off', { hideNodeInspector: false, hideNodeInspectorStored: true })), { language: 'zh-CN', dom: fake2.dom, storage: { getItem: name => storage2.get(name) ?? null, setItem(name, value) { storage2.set(name, value) } } })
+    assert.equal(launcher2.style.display, 'none', 'HIDEINSP: local cache applies first')
+    await flush()
+    assert.equal(launcher2.style.display, '', 'HIDEINSP: a stored host value of false overrides the cache and restores the launcher')
+    assert.equal(storage2.get(KEY), '0')
+    h2.dispose()
+    passed++; console.log(`ok ${passed} - HIDEINSP20261219 the stored host value overrides the cache in both directions`)
+  }
+
+  // 4) 英文标签与八种语言的 aria-label 都能认出来；开关行有英文文案
+  {
+    const labels = [LAUNCHER_ZH, 'NodeJS inspector and Host CPU captures', 'NodeJS インスペクターと Host CPU キャプチャ', 'Inspector NodeJS y capturas de CPU del Host', 'Inspecteur NodeJS et captures CPU du Host', 'NodeJS-Inspektor und Host-CPU-Aufzeichnungen', 'Инспектор NodeJS и записи CPU Host', 'Inspetor NodeJS e capturas de CPU do Host']
+    const buttons = labels.map(label => makeButton({ 'aria-label': label, 'aria-haspopup': 'menu' }))
+    const fake = makeDom(buttons)
+    const storage = new Map()
+    const h = makeHarness(async () => reply(200, statusBody('off', { hideNodeInspector: true, hideNodeInspectorStored: true })), { language: 'en-US', dom: fake.dom, storage: { getItem: name => storage.get(name) ?? null, setItem(name, value) { storage.set(name, value) } } })
+    await flush()
+    assert.deepEqual(buttons.map(b => b.style.display), labels.map(() => 'none'), 'HIDEINSP: all eight built-in aria-labels are recognised')
+    const tree = h.render(h.hideInspectorComponent).tree
+    assert.ok(textContent(tree).includes('Hide the NodeJS inspector button in the bottom-right corner'), 'HIDEINSP: English label')
+    assert.ok(textContent(tree).includes('Hidden: the NodeJS inspector launcher no longer shows'), 'HIDEINSP: English on state')
+    h.dispose()
+    passed++; console.log(`ok ${passed} - HIDEINSP20261219 every built-in locale label is recognised and the English row reads properly`)
+  }
+}
+
+// ── 2026-12-20：设置页分组归属 ——「插件重启历史」移到「重启行为」组，不再挂在「附带功能」下 ──
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'LAYOUT20261220') {
+  const h = makeHarness(async () => reply(200, statusBody('off')))
+  const section = h.render(h.settingsComponent).tree
+  const kids = (Array.isArray(section.children) ? section.children : [section.children]).filter(Boolean)
+  const idx = (name) => kids.findIndex(n => n?.type?.name === name)
+  const extras = kids.findIndex(n => n.type === 'h3' && /附带功能|Bundled extras/u.test(textContent(n)))
+  assert.ok(extras > 0, 'LAYOUT20261220: the bundled-extras heading still exists')
+  assert.ok(idx('BehaviorForm') >= 0, 'LAYOUT20261220: the restart behavior form exists')
+  assert.ok(idx('RestartHistory') > idx('BehaviorForm'), 'LAYOUT20261220: restart history now sits in the restart behavior group, after the behavior form')
+  assert.ok(idx('RestartHistory') < extras, 'LAYOUT20261220: restart history is no longer inside bundled extras')
+  assert.ok(idx('AuthCookieHealth') > extras, 'LAYOUT20261220: cookie health remains under bundled extras')
+  assert.ok(idx('SweepRow') > extras, 'LAYOUT20261220: snapshot preview remains under bundled extras')
+  assert.ok(idx('HideContactRow') > extras, 'LAYOUT20261220: hide-feedback remains under bundled extras')
+  assert.ok(idx('HideInspectorRow') > extras, 'LAYOUT20261220: hide-NodeJS-inspector remains under bundled extras')
+  h.dispose()
+  passed++; console.log(`ok ${passed} - LAYOUT20261220 restart history sits with restart behavior, not under bundled extras`)
+}

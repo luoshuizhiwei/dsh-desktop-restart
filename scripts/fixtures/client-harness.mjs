@@ -34,18 +34,22 @@ function makeHarness(fetchHandler, options = {}) {
   let sidebarRestartAction
   let restartPanel
   let headerRestartButton
+  let toastOverlay
   let sweepRow
   let nextTimerId = 1
   const timers = new Map()
   const frames = new Map()
   const registrations = new Map()
   const style = options.existingStyle ?? { dataset: {}, textContent: '' }
+  // 2026-12-18：页面可见性（最小化 / 切到别的应用）。默认可见；用例用 setVisibility 切换。
+  const env = { visibility: options.visibility ?? 'visible' }
   const document = options.dom?.document ?? {
     querySelector: () => options.existingStyle ? style : null,
     createElement: () => style,
     head: { appendChild() {} },
     body: { querySelectorAll: () => options.menuItems ?? [] },
     querySelectorAll: () => (options.menuItems ?? []).filter(item => item.attributes.has('data-dshdr-hidden')),
+    get visibilityState() { return env.visibility },
   }
   const React = {
     Fragment: Symbol('Fragment'),
@@ -82,6 +86,15 @@ function makeHarness(fetchHandler, options = {}) {
     __ModuleLoader__: { load(definition) { factory = definition.factory } },
     // 测试时钟接缝：只在传了 clock 时暴露，生产没有这个字段
     ...(clock ? { __dshdrNow: () => clock.now } : {}),
+  }
+  // 2026-12-18：window 事件桩（只在 options.events 时提供，保持旧用例的「没有 addEventListener」不变）。
+  const windowListeners = new Map()
+  if (options.events) {
+    window.addEventListener = (type, fn) => {
+      if (!windowListeners.has(type)) windowListeners.set(type, new Set())
+      windowListeners.get(type).add(fn)
+    }
+    window.removeEventListener = (type, fn) => { windowListeners.get(type)?.delete(fn) }
   }
   // 2026-11-22（DR-RESTART-PERF）：客户端启动时会先发一次 ?recoveryOnly=1 的轻量回执查询。
   // 默认在这里直接应答并短路，不交给用例的 fetchHandler —— 否则「第 N 次状态请求」这类
@@ -121,6 +134,7 @@ function makeHarness(fetchHandler, options = {}) {
       if (spec.name === 'sidebar.footer.action') sidebarRestartAction = component
       if (spec.name === 'main' && spec.key === 'dsh-desktop-restart') restartPanel = component
       if (spec.name === 'conversation.session.header.actions') headerRestartButton = component
+      if (spec.name === 'shell.overlay' && spec.id === 'dsh-desktop-restart.toast') toastOverlay = component
       return () => registrations.delete(key)
     },
   }
@@ -140,6 +154,8 @@ function makeHarness(fetchHandler, options = {}) {
       // 2026-12-08：layout 服务只能经 ctx.get 取（显式读取，不受 inject 声明限制）。
       // options.layout = null 用来模拟「宿主没有该服务」。
       if (name === 'layout') return layoutStub
+      // 2026-12-18：额外可选服务（shortcuts 等），用例自己给桩。
+      if (options.services && Object.prototype.hasOwnProperty.call(options.services, name)) return options.services[name]
       return name === 'slots' ? slots : undefined
     },
     effect(run) { const cleanup = run(); if (typeof cleanup === "function") pluginCleanups.push(cleanup) },
@@ -180,6 +196,7 @@ function makeHarness(fetchHandler, options = {}) {
     settingsComponent: settingsSection,
     authCookieComponent: walk(section.tree, node => node.type?.name === 'AuthCookieHealth').type,
     hideContactComponent: walk(section.tree, node => node.type?.name === 'HideContactRow').type,
+    hideInspectorComponent: walk(section.tree, node => node.type?.name === 'HideInspectorRow').type,
     activeSlots: () => Array.from(registrations.keys()).sort(),
     layoutCalls: () => layoutCalls.slice(),
     settingsRestartComponent: settingsRestartRow,
@@ -187,6 +204,7 @@ function makeHarness(fetchHandler, options = {}) {
     sweepComponent: sweepRow.type,
     panelComponent: restartPanel,
     headerComponent: headerRestartButton,
+    toastComponent: toastOverlay,
     // 注入 <style> 后的完整 CSS 文本（stub 的 style.textContent 被 factory 写入）。
     // 「恰好一次」断言用它推导各 span 在宽/窄屏下的真实可见性 —— 不硬编码。
     cssText: () => String(style.textContent),
@@ -200,6 +218,10 @@ function makeHarness(fetchHandler, options = {}) {
     fireFrame() { const pending = [...frames]; frames.clear(); for (const [,callback] of pending) callback() },
     settleMenu() { for (let i=0; frames.size && i<10; i++) this.fireFrame(); assert.equal(frames.size,0,'menu frame work must settle') },
     timerDelays() { return Array.from(timers.values(), (timer) => timer.delay) },
+    // 2026-12-18：切页面可见性并派发 window 事件（需要 options.events: true）。
+    setVisibility(next) { env.visibility = next },
+    fireWindowEvent(type) { for (const fn of Array.from(windowListeners.get(type) ?? [])) fn({ type }) },
+    windowListenerCount(type) { return windowListeners.get(type)?.size ?? 0 },
     unmount(hook) {
       for (const entry of hook.effectMeta) if (typeof entry?.cleanup === 'function') entry.cleanup()
       hook.effectMeta = []

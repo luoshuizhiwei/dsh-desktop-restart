@@ -53,7 +53,7 @@ const makeMarker = (restartId = 'restart-once', sessions = ['session-private-id'
   requestedAt: new Date(Date.now() - 1000).toISOString(), sessions,
 })
 
-async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, connectionAdmit = null, connectionLifecycle = null, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], jobsList = () => [], knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, killProbe = null, webPort = 19387, entryConfig = {}, env = {}, onRead = null } = {}) {
+async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, connectionAdmit = null, connectionLifecycle = null, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], jobsList = () => [], turnBoundaryOf = null, sessionTitle = null, knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, killProbe = null, webPort = 19387, entryConfig = {}, env = {}, onRead = null } = {}) {
   let processQueryCalls = 0
   let settingsReads = 0
   let spawned = 0
@@ -186,8 +186,9 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
   const webServer = { port: webPort, register(spec) { routes.set(spec.path, spec); return () => routes.delete(spec.path) } }
   const ctx = {
     get(name) {
-      if (name === 'agents' && knownTasks) return { get: () => agent, list: agentsList }
+      if (name === 'agents' && knownTasks) return { get: () => agent, list: agentsList, ...(turnBoundaryOf === null ? {} : { turnBoundaryOf }) }
       if (name === 'jobs' && knownTasks) return { list: jobsList }
+      if (name === 'sessionTitle' && sessionTitle !== null) return sessionTitle
       if (name === 'connection' && connectionLifecycle) return connectionLifecycle.get()
       if (name === 'connection' && authThrows) throw new Error('simulated connection failure')
       if (name === 'connection' && connectionAdmit !== null) return { admit: (req) => connectionAdmit(req) }
@@ -483,6 +484,22 @@ const hideStatus = await entryStore.request('/dsh-desktop-restart/api/status', '
 assert.equal(hideStatus.body.hideContact, true, 'status reflects the stored hideContact')
 const hideBad = await entryStore.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?hideContact=2')
 assert.equal(hideBad.status, 400, 'a non-0/1 hideContact value is rejected')
+// 2026-12-19：隐藏右下角「NodeJS 诊断」按钮的开关（落盘 + status 回读 + 非法值与混写 400）。
+const inspectorPost = await entryStore.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?hideNodeInspector=1')
+assert.equal(inspectorPost.status, 200, 'hideNodeInspector POST is accepted')
+assert.equal(inspectorPost.body.hideNodeInspector, true)
+assert.equal(inspectorPost.body.hideNodeInspectorStored, true)
+const inspectorSettings = JSON.parse(files.get(profileSettingsPath))
+assert.equal(inspectorSettings.hideNodeInspector, true, 'hideNodeInspector lands in the settings file')
+assert.equal(inspectorSettings.hideContact, true, 'saving it keeps the existing switches')
+const inspectorStatus = await entryStore.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')
+assert.equal(inspectorStatus.body.hideNodeInspector, true, 'status reflects the stored hideNodeInspector')
+assert.equal(inspectorStatus.body.hideNodeInspectorStored, true)
+const inspectorBad = await entryStore.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?hideNodeInspector=2')
+assert.equal(inspectorBad.status, 400, 'a non-0/1 hideNodeInspector value is rejected')
+const inspectorMixed = await entryStore.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?hideNodeInspector=0&hideContact=0')
+assert.equal(inspectorMixed.status, 400, 'hideNodeInspector cannot be mixed with another key in one request')
+assert.equal((await entryStore.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body.hideNodeInspector, true, 'a rejected mixed write changes nothing')
 results.push({ case: 'entry-switches-persist-to-profile-settings-file', passed: true })
 
 // 2026-11-15 B3：prefs 写入合同收紧 —— 未知键/entry-command/混合请求/坏 JSON 一律 400；
@@ -499,6 +516,8 @@ const importMixed = await freshImport.request('/dsh-desktop-restart/api/prefs', 
 assert.equal(importMixed.status, 400, 'two entry keys in one request are rejected')
 const importMixHide = await freshImport.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?entry-panel=1&hideContact=0')
 assert.equal(importMixHide.status, 400, 'entry + hideContact in one request is rejected')
+const importMixInspector = await freshImport.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?entry-panel=1&hideNodeInspector=0')
+assert.equal(importMixInspector.status, 400, 'entry + hideNodeInspector in one request is rejected')
 const importFirst = await freshImport.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?entriesImport=' + encodeURIComponent(JSON.stringify({ panel: false, footer: true, bogus: true })) + '&hideContactImport=0')
 assert.equal(importFirst.status, 400, 'an unknown key inside the import payload is rejected')
 const importOk = await freshImport.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?entriesImport=' + encodeURIComponent(JSON.stringify({ panel: false, footer: true })) + '&hideContactImport=0')
@@ -858,15 +877,16 @@ results.push({ case: 'identity-cache-does-not-reuse-evidence-beyond-operation-de
 }
 
 const settle4a = async () => { await new Promise(resolve => setImmediate(resolve)) }
-async function requestFixture4a({ known = true, sweepImpl = null } = {}) {
+async function requestFixture4a({ known = true, sweepImpl = null, agentsList = null, jobsList = null, turnBoundaryOf = null, sessionTitle = null } = {}) {
   files.delete(stateDir+"\\restart.lock") // Prior isolated fixture helper has ended.
   let now = Date.now()
   let active = false
   class RequestClock extends Date { constructor(value) { super(value === undefined ? now : value) } static now() { return now } }
   files.set(profileSettingsPath, JSON.stringify({ countdown: 0 }))
   files.delete(`${profileDir}\\.plugin-manager\\run.json`)
-  const host = await boot({ restartId: null, clock: RequestClock, knownTasks: known, fakeHelper: true, sweepImpl,
-    agentsList: () => active ? [{ id: 'busy-fixture', status: 'running', inbox: { nextTurn: [], nextStep: [] } }] : [],
+  const host = await boot({ restartId: null, clock: RequestClock, knownTasks: known, fakeHelper: true, sweepImpl, turnBoundaryOf, sessionTitle,
+    agentsList: agentsList ?? (() => active ? [{ id: 'busy-fixture', status: 'running', inbox: { nextTurn: [], nextStep: [] } }] : []),
+    ...(jobsList === null ? {} : { jobsList }),
   })
   const advance = async ms => {
     const until = now + ms
@@ -3395,7 +3415,9 @@ console.log('PASS HISTORY-COUNT: status exposes historyCount when all recent run
   assert.doesNotMatch(text, /\\\\corp|Team Share/iu, 'R5/B15: diagnostics must not leak UNC paths')
   assert.doesNotMatch(text, /\/Users\/alice|Application Support|\/private\/var\/folders/u, 'R5/B15: diagnostics must not leak POSIX paths')
   assert.doesNotMatch(text, /\.exe\b/iu, 'R5/B15: diagnostics must not contain executable names')
-  assert.doesNotMatch(text, /readyHostPid|pid=|301|43210/u, 'R5/B15: diagnostics must not expose any PID including readyHostPid')
+  // 2026-12-19：旧正则里的裸 301 会撞上「生成时间: …:26.301Z」的毫秒恰好以 301 结尾（偶发红），
+  // 改成带词边界的数字匹配 —— 仍能抓住被泄漏的 301 / 43210，但不会把时间戳的毫秒当 PID。
+  assert.doesNotMatch(text, /readyHostPid|\bpid=|\b301\b|\b43210\b/u, 'R5/B15: diagnostics must not expose any PID including readyHostPid')
   assert.doesNotMatch(text, /secret-rid-1|token=secret99|alice|bob/u, 'R5/B15: diagnostics must not expose raw IDs, query secrets, or usernames')
   assert.match(text, /client-timing\.log: 1 行；最近样本 2026-12-14T10:00:00\.000Z matched=是 pageMs=120 domMs=80 loadMs=150 ackMs=220/u, 'R5/B15: allowlisted timing metrics are preserved')
   assert.match(text, /panel-probe\.log: 1 行；最近分支 2026-12-14T10:00:01\.000Z status=/u)
@@ -4347,3 +4369,80 @@ console.log('PASS V53-UX03-host-diagnostics-scope')
   for (const d of h.disposers) d()
 }
 console.log('PASS issue-8-cold-start-and-rebind')
+
+// ── 2026-12-18 晚：只等当前这一轮答完就重启 + 被打断清单 ──────────────────────
+{
+  const live = [{ id: 'chat-1', session: { id: 'chat-1' }, status: 'running', inbox: { nextTurn: ['排队消息'], nextStep: [] } }]
+  const seq = new Map([['chat-1', 101]])
+  const titles = new Map([['chat-1', '  整理发版说明  ']])
+  const jobs = [{ id: 'job-1', label: '构建 0.6.4', status: 'running' }]
+  const host = await requestFixture4a({
+    agentsList: () => live,
+    jobsList: () => jobs,
+    turnBoundaryOf: (session) => ({ openTurnStartSeq: seq.get(session?.id) ?? null, lastStepStartSeq: null, lastStepBoundary: null, lastTurn: 1 }),
+    sessionTitle: { get: (session) => { const title = titles.get(session?.id); return title === undefined ? undefined : { title } } },
+  })
+  const posted = await host.post('waitTurn=1')
+  assert.equal(posted.status, 202, 'waitTurn: accepted')
+  assert.equal(posted.body.waiting, true, 'waitTurn: response says waiting')
+  let state = await host.status()
+  assert.equal(state.restartRequest.state, 'waiting', 'waitTurn: waits while the captured turn is still running')
+  assert.equal(state.restartRequest.waitMode, 'turn', 'waitTurn: status reports the turn-only wait mode')
+  assert.deepEqual(state.guard.details.sessions, [{ id: 'chat-1', title: '整理发版说明' }], '/status guard.details carries session id + title for clickable names')
+  await host.advance(5000)
+  assert.equal(host.spawnCount(), 0, 'waitTurn: same open turn + queued messages + jobs still → no restart')
+  assert.equal((await host.status()).restartRequest.state, 'waiting')
+  // 这一轮的起始序号变了 = 这一轮结束，哪怕排队消息立刻开启了下一轮、后台任务还在跑。
+  seq.set('chat-1', 102)
+  await host.advance(5000)
+  let snapshot
+  for (let i = 0; i < 8 && host.spawnCount() === 0; i += 1) await host.advance(500)
+  snapshot = await host.status()
+  assert.equal(host.spawnCount(), 1, 'waitTurn: executes as soon as the captured turn has ended (queued messages and jobs do not delay it)')
+  assert.equal(snapshot.restartRequest.state, 'executing', 'waitTurn: request is executing after the turn ended')
+  const op = snapshot.restartOp
+  assert.ok(op, 'waitTurn: restartOp is reported')
+  assert.deepEqual(op.interrupted, {
+    turns: 1, queued: 1, jobs: 1,
+    sessions: [{ id: 'chat-1', title: '整理发版说明' }],
+    jobNames: ['构建 0.6.4'],
+  }, 'interrupted list is recorded on the op at execution time and exposed through /status')
+  const onDisk = JSON.parse(files.get(host.module.namespace.__test.opFileOf(op.id)))
+  assert.equal(onDisk.interrupted.turns, 1, 'interrupted list survives helper op updates on disk')
+  assert.deepEqual(onDisk.interrupted.sessions, [{ id: 'chat-1', title: '整理发版说明' }])
+  for (const dispose of host.disposers) dispose()
+  console.log('PASS QUICKWAIT-20261218: waits for the captured turn only; records the interrupted list')
+}
+{
+  // 「这一轮答完」倒计时期间新开的轮次（不在发起时的目标里）不会把倒计时打断；普通「等空闲」照旧会被打断。
+  const live = [{ id: 'a', session: { id: 'a' }, status: 'running', inbox: { nextTurn: [], nextStep: [] } }]
+  const seq = new Map([['a', 7]])
+  const host = await requestFixture4a({
+    agentsList: () => live,
+    turnBoundaryOf: (session) => ({ openTurnStartSeq: seq.get(session?.id) ?? null }),
+  })
+  await host.prefs('countdown=5')
+  await host.post('waitTurn=1')
+  seq.set('a', 8)
+  live.push({ id: 'b', session: { id: 'b' }, status: 'running', inbox: { nextTurn: [], nextStep: [] } })
+  await host.advance(5000)
+  assert.equal((await host.status()).restartRequest.state, 'countdown', 'waitTurn: target turn ended → countdown starts although a new task is running')
+  await host.advance(1000)
+  const duringCountdown = await host.status()
+  assert.equal(duringCountdown.restartRequest.state, 'countdown', 'waitTurn: a newly started turn does not pause the countdown')
+  await host.advance(4000)
+  for (let i = 0; i < 8 && host.spawnCount() === 0; i += 1) await host.advance(500)
+  assert.equal(host.spawnCount(), 1, 'waitTurn: countdown finishes and the restart executes even while other work runs')
+  const recorded = (await host.status()).restartOp?.interrupted
+  assert.ok(recorded && recorded.turns === 2, 'interrupted list reflects both running agents at execution time')
+  for (const dispose of host.disposers) dispose()
+  console.log('PASS QUICKWAIT-20261218: new turns during countdown do not pause the turn-only wait')
+
+  const bad = await requestFixture4a()
+  const refused = await bad.post('waitTurn=1&now=1')
+  assert.equal(refused.status, 400, 'waitTurn combined with now=1 is rejected')
+  assert.equal(refused.body.ok, false)
+  assert.equal(bad.spawnCount(), 0)
+  for (const dispose of bad.disposers) dispose()
+  console.log('PASS QUICKWAIT-20261218: waitTurn cannot be combined with an immediate request')
+}

@@ -34,7 +34,7 @@ for (const language of ['en-US', 'zh-CN']) for (const official of [false, true])
   await flush()
   let tree = h.render(h.panelComponent, mounted.hook).tree
   let nodes = actionNodes(tree, OfficialButton)
-  assert.equal(nodes.length, 3, 'guarded panel has restart, refresh and wait actions')
+  assert.equal(nodes.length, 4, 'guarded panel has restart, refresh, wait and after-turn actions')
   const baseline = visibleState(nodes)
   const timers = h.timerDelays()
   for (const index of [0, 2]) {

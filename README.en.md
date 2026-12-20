@@ -58,6 +58,7 @@ After installing or updating, **fully quit and reopen DSH** so the interface and
 - **Sign-in data health check**: checks whether sign-in credentials have piled up (by default only during a restart through this plugin); optional read-only backup and cleanup of old tokens.
 - **Leftover temp-file preview**: lists snapshot copies a DSH crash may have left behind; preview only by default, deletion requires enabling it and a second confirmation.
 - **Hide "Feedback" in the account menu**: hide the easy-to-misclick item (off by default).
+- **Hide the "NodeJS inspector" button in the bottom-right corner**: hide the floating gauge button if it gets in your way (shown by default; only the button is hidden — the Ctrl+Shift+. shortcut still works).
 
 ## Known limitations
 
