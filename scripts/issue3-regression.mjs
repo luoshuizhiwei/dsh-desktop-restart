@@ -2,7 +2,8 @@
 //
 // 两件事：
 //   A. confirm 态必须是危险色 —— 用户看不到文字变化时，颜色是唯一的信号。
-//   B. 皮肤接管账号菜单时不再注入 —— 两个按钮互相挤位，谁都不该硬挤。
+//   B. 皮肤接管账号菜单时：2026-12-20 起改为把实时重启项注入皮肤容器内部（不抢
+//      viewport 首位，不与皮肤挤位）；皮肤在但没重绘时照常注入原生菜单。
 //
 // 运行：node --experimental-vm-modules scripts/issue3-regression.mjs
 import assert from 'node:assert/strict';
@@ -33,17 +34,67 @@ let passed = 0;
   console.log(`ok ${passed} - A1 confirm 态在侧栏底部与标题栏都改用危险色`);
 }
 
-// ── A2. 账号菜单注入项的 confirm 态也要上色 ───────────────────────────────
+// ── A2. 账号菜单注入项与共用外观函数在 confirm/warn 态都要上危险色 ─────────
 {
-  const anchor = source.indexOf('button.style.color = action.phase === "warn"');
-  assert.ok(anchor !== -1, 'A2: 账号菜单注入项的染色语句应存在');
-  const line = source.slice(anchor, source.indexOf('\n', anchor));
-  assert.ok(line.includes('"confirm"'), 'A2: 账号菜单注入项在 confirm 态也必须染色');
+  const h = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN' });
+  const baseAction = {
+    phase: 'idle',
+    armed: false,
+    desktop: true,
+    hostEnabled: true,
+    waiting: false,
+    opBusy: false,
+    op: null,
+    request: null,
+    guardHint: '',
+    statusError: '',
+    message: '',
+    warnAt: 0,
+    warnExpireMs: 15000,
+    scheduleNext: null,
+    remindersOff: false,
+  };
+  for (const entry of ['account', 'footer', 'header']) {
+    const confirmView = h.entryAppearanceOf({ ...baseAction, phase: 'confirm' }, entry);
+    assert.equal(confirmView.phase, 'confirm', `A2: ${entry} confirm phase preserved`);
+    assert.equal(confirmView.danger, true, `A2: ${entry} confirm must be marked danger`);
+    assert.match(confirmView.color, /state-error-primary/u, `A2: ${entry} confirm color must be error-primary`);
+    const warnView = h.entryAppearanceOf({ ...baseAction, phase: 'warn', armed: true }, entry);
+    assert.equal(warnView.phase, 'warn', `A2: ${entry} warn phase preserved`);
+    assert.equal(warnView.danger, true, `A2: ${entry} warn must be marked danger`);
+    assert.match(warnView.color, /state-error-primary/u, `A2: ${entry} warn color must be error-primary`);
+    const idleView = h.entryAppearanceOf(baseAction, entry);
+    assert.equal(idleView.danger, false, `A2: ${entry} idle must not be marked danger`);
+    assert.equal(idleView.color, '', `A2: ${entry} idle color must remain unset`);
+  }
+  h.dispose();
+  // 再验证真实渲染到账号菜单 DOM 按钮上的 confirm / warn 染色结果。
+  for (const [label, body, expectedPhase] of [
+    ['confirm', statusBody('off'), 'confirm'],
+    ['warn', statusBody('off', { guard: { active: true, blocked: false, tasks: { active: true, turns: 1, queued: 0, jobs: 0 }, installs: { active: false, running: false } } }), 'warn'],
+  ]) {
+    const dom = accountMenuDOM();
+    const menuHarness = makeHarness(async () => reply(200, body), { dom, timer: true, language: 'zh-CN' });
+    await flush();
+    dom.open();
+    await flush();
+    menuHarness.settleMenu();
+    const injected = dom.injected();
+    assert.equal(injected.length, 1, `A2(${label}): 账号菜单应注入 1 个重启项`);
+    assert.equal(injected[0].style.color, '', `A2(${label}): idle 态不应染危险色`);
+    dom.clickItem();
+    await flush();
+    assert.equal(injected[0].getAttribute('data-phase'), expectedPhase, `A2(${label}): 首击应进入 ${expectedPhase}`);
+    assert.match(injected[0].style.color, /state-error-primary/u, `A2(${label}): 账号菜单按钮在 ${expectedPhase} 态必须染 error-primary`);
+    dom.close();
+    await flush();
+    menuHarness.dispose();
+  }
   passed += 1;
-  console.log(`ok ${passed} - A2 账号菜单注入项 confirm 态染色`);
+  console.log(`ok ${passed} - A2 共用外观函数与账号菜单注入项 confirm/warn 态均染 error-primary`);
 }
 
-// ── B1. 皮肤接管时，click 之后不应注入任何按钮 ─────────────────────────────
+// ── B1. 皮肤接管时：不再抢 viewport 首位，实时项注入皮肤容器内部 ─────────────
 {
   const dom = accountMenuDOM();
   // 模拟皮肤**真的在重绘**：菜单视口里有皮肤自己的容器。这是判据的全部 ——
@@ -59,10 +110,17 @@ let passed = 0;
   h.fireFrame();
   await flush();
 
-  assert.equal(dom.injected().length, 0, 'B1: 皮肤正在重绘菜单时不得注入按钮');
+  // 2026-12-20：用户要求账号菜单里的重启按钮也能正常用（两步确认、文字跟着状态变）。
+  // 皮肤容器在时，我们把实时项放进容器里，而不是塞到 viewport 最前面跟皮肤抢位。
+  assert.equal(dom.injected().length, 1, 'B1: 皮肤重绘菜单时，实时重启项注入皮肤容器内（不再是让位、留一份静态镜像）');
+  // 2026-12-21：注入项外面多了一层和原生菜单项同款的包裹层（主题样式只认 .i9XceG_itemWrap > [role=menuitem]）。
+  assert.equal(dom.injected()[0].parentElement.parentElement, skinBox, 'B1: 注入项的包裹层挂在皮肤容器里，不直接进 viewport');
+  assert.equal(dom.injected()[0].parentElement.className, 'official_itemWrap', 'B1: 包裹层沿用宿主菜单项包裹层的类名（主题会把它当原生 menu-item 来套样式）');
+  assert.equal(dom.viewport.firstElementChild, skinBox, 'B1: viewport 首位仍是皮肤容器，不抢位');
+  assert.equal(dom.injected()[0].getAttribute('role'), 'menuitem', 'B1: 注入的实时项仍是可访问的菜单项');
   h.dispose();
   passed += 1;
-  console.log(`ok ${passed} - B1 皮肤重绘菜单时不注入（避免两个按钮互相挤位）`);
+  console.log(`ok ${passed} - B1 皮肤重绘菜单时，实时项注入皮肤容器内且不抢 viewport 首位`);
 }
 
 // ── B1b. 皮肤装了但关掉重绘：必须照常注入（真机 11-03 回归）─────────────

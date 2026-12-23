@@ -121,7 +121,24 @@ const nodeModules = {
 }
 
 const module = new vm.SourceTextModule(code, { context, identifier: sourcePath.href, initializeImportMeta(meta) { meta.url = sourcePath.href } })
+const hostSubmodules = new Map()
+const loadHostSubmodule = async (specifier) => {
+  if (hostSubmodules.has(specifier)) return hostSubmodules.get(specifier)
+  const subUrl = new URL(specifier, sourcePath)
+  const subCode = readFileSync(subUrl, 'utf8')
+  const subMod = new vm.SourceTextModule(subCode, { context, identifier: subUrl.href, initializeImportMeta(meta) { meta.url = subUrl.href } })
+  hostSubmodules.set(specifier, subMod)
+  await subMod.link(async (dep) => {
+    if (dep.startsWith('./host/')) return loadHostSubmodule(dep)
+    const stub = nodeModules[dep]
+    const mod = new vm.SyntheticModule(Object.keys(stub), function () { for (const [k, v] of Object.entries(stub)) this.setExport(k, v) }, { context })
+    await mod.link(() => {}); await mod.evaluate(); return mod
+  })
+  await subMod.evaluate()
+  return subMod
+}
 await module.link(async (specifier) => {
+  if (specifier.startsWith('./host/')) return loadHostSubmodule(specifier)
   const stub = nodeModules[specifier]
   const mod = new vm.SyntheticModule(Object.keys(stub), function () { for (const [k, v] of Object.entries(stub)) this.setExport(k, v) }, { context })
   await mod.link(() => {}); await mod.evaluate(); return mod

@@ -1271,15 +1271,18 @@ if (!process.env.DSHDR_SKIP_R5 && (!process.env.DSHDR_ENTRY_CASE || process.env.
   // 2026-12-02：侧栏底部改成固定名称的导航式入口，状态不再写进可见文字
   //（此前会变成「确认重启？」「已锁定」，看着像另一个入口）。
   // 契约改为：名称恒定 + 按钮禁用 + 状态在 title/aria 里可读。
-  assert.match(String(label.children),/Restart App|重启应用/u,'R5: the sidebar keeps its own name during countdown')
+  // 2026-12-22：等待/倒计时/暂停态侧栏底部入口也改为「悬停变取消」（与标题栏一致）：
+  // 平时显示等待状态「重启等待中 / Waiting to restart」，悬停/聚焦换成「取消等待」，可点。
+  assert.match(String(label.children),/Waiting to restart|重启等待中/u,'R5: the sidebar shows its waiting state during countdown')
   const badge=buttons(tree).find(b=>/dshdr-foot-badge/u.test(String(b.props.className??'')))
   assert.ok(badge,'R5: sidebar badge exists')
-  assert.equal(badge.props.disabled,true,'R5: the sidebar entry is disabled during countdown')
-  assert.match(String(badge.props.title??''),/5|countdown|秒/iu,'R5: the countdown remains readable in the tooltip')
+  assert.equal(badge.props['data-cancel-on-hover'],'1','R5: the sidebar entry becomes hover-to-cancel during countdown')
+  assert.notEqual(badge.props.disabled,true,'R5: the sidebar cancel entry stays clickable during countdown')
+  assert.match(String(badge.props.title??''),/^Click to cancel this restart wait$/u,'R5: the cancellable tooltip is one short cancel hint')
+  assert.ok(String(badge.props.title??'').length <= 40,'R5: the cancellable tooltip stays short (details live in aria-label/description and the panel)')
   const button=walk(tree,node=>node.type==='button'&&node.props.className==='dshdr-foot-badge')
-  assert.equal(button.props.disabled,true,'R5: countdown 态侧栏主按钮必须 disabled')
-  assert.match(String(button.props.title),/countdown/iu,'R5: tooltip must mention the countdown')
-  assert.match(String(button.props.title),/5s/u,'R5: tooltip countdown includes remaining seconds')
+  assert.notEqual(button.props.disabled,true,'R5: countdown 态侧栏的悬停取消按钮必须可点')
+  assert.match(String(button.props.title),/^Click to cancel this restart wait$/u,'R5: the button tooltip is the short cancel hint')
   assert.match(String(button.props['aria-label']),/\d+s/u,'R5: aria-label carries the remaining seconds')
   const described=walk(tree,node=>node.type==='span'&&node.props.className==='dshdr-sr-only')
   assert.ok(described,'R5: aria-describedby text exists during countdown')
@@ -1296,15 +1299,16 @@ if (!process.env.DSHDR_SKIP_R5 && (!process.env.DSHDR_ENTRY_CASE || process.env.
   const pausedLabel=walk(pausedTree,node=>node.type==='span'&&node.props.className==='dshdr-foot-label')
   assert.ok(pausedLabel,'R5: sidebar label span exists while paused')
   // 同上：固定名称 + 禁用 + 暂停原因在 title 里可读。
-  assert.match(String(pausedLabel.children),/Restart App|重启应用/u,'R5: the sidebar keeps its own name while paused')
+  assert.match(String(pausedLabel.children),/Waiting to restart|重启等待中/u,'R5: the sidebar shows its waiting state while paused')
   const pausedBadge=buttons(pausedTree).find(b=>/dshdr-foot-badge/u.test(String(b.props.className??'')))
-  assert.equal(pausedBadge.props.disabled,true,'R5: the sidebar entry is disabled while paused')
-  assert.match(String(pausedBadge.props.title??''),/paused|已暂停|new work/iu,'R5: the paused reason remains readable in the tooltip')
+  assert.equal(pausedBadge.props['data-cancel-on-hover'],'1','R5: the sidebar entry becomes hover-to-cancel while paused')
+  assert.notEqual(pausedBadge.props.disabled,true,'R5: the sidebar cancel entry stays clickable while paused')
+  assert.match(String(pausedBadge.props.title??''),/^Click to cancel this restart wait$/u,'R5: the paused-state tooltip is the short cancel hint')
   const pausedButton=walk(pausedTree,node=>node.type==='button'&&node.props.className==='dshdr-foot-badge')
-  assert.equal(pausedButton.props.disabled,true,'R5: paused 态侧栏主按钮必须 disabled')
-  assert.match(String(pausedButton.props.title),/paused|暂停/iu,'R5: paused tooltip mentions the pause')
+  assert.notEqual(pausedButton.props.disabled,true,'R5: paused 态侧栏的悬停取消按钮必须可点')
+  assert.match(String(pausedButton.props['aria-label']),/paused|已暂停/iu,'R5: paused state stays readable in aria-label')
   pausedHarness.unmount(pausedMount.hook)
-  passed++;console.log(`ok ${passed} - R5 countdown and paused lock the entry button visibly; state stays in tooltip and aria copy`)
+  passed++;console.log(`ok ${passed} - R5 countdown and paused offer hover-to-cancel on the sidebar entry; state stays in tooltip and aria copy`)
 }
 
 // R6：warn 态语义（2026-10-29 决策甲更新）——首击直达 warn（零请求），
@@ -1417,6 +1421,8 @@ function visibleStatusTexts(tree, narrow, vis) {
       const cls = node.props.className
       if (cls.includes('dshdr-sr-only')) {
         // 视觉隐藏，跳过
+      } else if (cls.includes('dshdr-hc-cancel')) {
+        // 2026-12-22：悬停/首次提示才显示的动作层「取消等待」（默认透明），不是状态词，不参与状态文字计数。
       } else if (cls.includes('dshdr-header-state')) {
         if (narrow ? vis.headerNarrow : vis.headerWide) texts.push(textContent(node))
       } else if (cls.includes('dshdr-label')) {
@@ -1464,12 +1470,16 @@ if (!process.env.DSHDR_SKIP_H1 && (!process.env.DSHDR_HEADER_CASE || process.env
     const vis = deriveSpanVisibility(h.cssText())
     const mainTrigger = buttons(tree).find(b=>String(b.props.className).trim()==='dshdr-trigger')
     if (c.locked) {
-      // Visible state is now inside the disabled main button at both widths.
+      // Visible state lives inside the header main button at both widths.
+      // 2026-12-22「悬停变取消」：可取消态（waiting/countdown/paused）标题栏只有一个按钮；
+      // 平时显示状态词，悬停/聚焦变「✕ 取消」；它不再是 disabled，点击 = 取消等待。
       const wideLabel = visibleStatusTexts(tree, false, vis).filter(tx => c.expect.test(tx)).length
       assert.equal(wideLabel, 1, `H1 ${c.name} (wide): the in-button status must appear exactly once, got ${wideLabel}`)
-      assert.equal(mainTrigger.props.disabled, true, `H1 ${c.name}: the main trigger must be disabled while a request is pending`)
-      // 状态信息仍可达：title 含状态词（tooltipOf 上一轮加的分支）。
-      assert.match(String(mainTrigger.props.title), c.expect, `H1 ${c.name}: the tooltip must still carry the state info`)
+      assert.equal(mainTrigger.props['data-cancel-on-hover'], '1', `H1 ${c.name}: cancellable header button must be marked hover-to-cancel`)
+      assert.notEqual(mainTrigger.props.disabled, true, `H1 ${c.name}: the hover-to-cancel header button must be clickable`)
+      // 2026-12-23 用户反馈提示文字太长：可取消态的 title 只留一句短提示（不再拼等待详情/在等谁/最晚取消）。
+      assert.match(String(mainTrigger.props.title), /^Click to cancel this restart wait$/u, `H1 ${c.name}: cancellable tooltip is the short cancel hint`)
+      assert.ok(String(mainTrigger.props.title).length <= 40, `H1 ${c.name}: tooltip stays short`)
       // 窄屏：状态词由 header-state 承担，恰好一次。
       const narrowHits = visibleStatusTexts(tree, true, vis).filter(tx => c.expect.test(tx)).length
       assert.equal(narrowHits, 1, `H1 ${c.name} (narrow <=540px): the status text must appear exactly once, got ${narrowHits}`)
@@ -1481,7 +1491,7 @@ if (!process.env.DSHDR_SKIP_H1 && (!process.env.DSHDR_HEADER_CASE || process.env
     }
     h.unmount(mount.hook)
   }
-  passed++;console.log(`ok ${passed} - H1 header states stay visible once per width tier; wait states lock the main trigger`)
+  passed++;console.log(`ok ${passed} - H1 header states stay visible once per width tier; cancellable states offer hover-to-cancel`)
 }
 
 // H2：idle 时标题栏不渲染任何额外可见文字/徽标（状态节点为空）。
@@ -1584,11 +1594,313 @@ if (!process.env.DSHDR_HEADER_CASE || process.env.DSHDR_HEADER_CASE === 'H6') {
   const h=makeHarness(async()=>reply(200,statusBody()))
   const css=h.cssText()
   assert.ok(css.includes('.dshdr-header-state{display:inline'), 'H6: wide state text is visible')
-  assert.match(css, /\.dshdr-header-state\{[^}]*max-width:72px;overflow:hidden;text-overflow:ellipsis/u)
-  assert.ok(/@container \(width<=540px\)\{[^}]*\.dshdr-header-state\{display:inline;max-width:48px/.test(css))
+  // 2026-12-22：等待态文案改为「重启等待中 / Waiting to restart」，宽度上限相应放宽（仍保持有界截断）。
+  assert.match(css, /\.dshdr-header-state\{[^}]*max-width:120px;overflow:hidden;text-overflow:ellipsis/u)
+  assert.ok(/@container \(width<=540px\)\{[^}]*\.dshdr-header-state\{display:inline;max-width:84px/.test(css))
   passed++;console.log(`ok ${passed} - H6 header text is visible and bounded at both widths`)
 }
 
+// H7（2026-12-22 定稿）：「悬停变取消」——可取消态标题栏只有一个按钮：平时显示状态，
+// 悬停或键盘聚焦时原地变成「✕ 取消」；点击即取消等待。没有第二个取消按钮。
+if (!process.env.DSHDR_HEADER_CASE || process.env.DSHDR_HEADER_CASE === 'H7') {
+  const clock={now:1_800_000_000_000}
+  const deadlineAt=new Date(clock.now+1_800_000).toISOString()
+  for (const [language, stateRe, cancelRe] of [['zh-CN', /重启等待中/, /取消/], ['en-US', /waiting to restart/i, /cancel/i]]) {
+    const posts=[]
+    const h=makeHarness(async(url,options)=>{
+      if(options.method==='POST'){posts.push(url);return reply(200,{ok:true,cancelled:true,restartRequest:{state:'idle'}})}
+      return reply(200,statusBody('off',{waiting:{since:new Date(clock.now-1_000).toISOString(),maxMs:1_800_000},restartRequest:{state:'waiting',deadlineAt}}))
+    },{clock,language})
+    const mount=h.render(h.headerComponent)
+    await flush()
+    const tree=h.render(h.headerComponent,mount.hook).tree
+    const triggers=buttons(tree).filter(b=>String(b.props.className??'').split(/\s+/).includes('dshdr-trigger'))
+    assert.equal(triggers.length, 1, `H7 ${language}: the header has exactly one trigger in waiting state (no second cancel button)`)
+    const main=triggers[0]
+    assert.equal(main.props['data-header-main'], '1', `H7 ${language}: the single trigger is the original main button`)
+    assert.equal(main.props['data-cancel-on-hover'], '1', `H7 ${language}: cancellable state marks the button as hover-to-cancel`)
+    assert.notEqual(main.props.disabled, true, `H7 ${language}: the hover-to-cancel button must be clickable`)
+    assert.match(textContent(main), stateRe, `H7 ${language}: default visible text names the waiting restart`)
+    assert.match(String(main.props['aria-label']), /cancel.*wait|取消等待/i, `H7 ${language}: aria-label names the cancel action`)
+    const cancelLayer=walk(main,n=>String(n.props?.className??'').includes('dshdr-hc-cancel'))
+    assert.ok(cancelLayer, `H7 ${language}: main button carries the hover cancel layer`)
+    assert.match(textContent(cancelLayer), cancelRe, `H7 ${language}: hover layer shows a visible cancel text, not only an x icon`)
+    main.props.onClick()
+    await flush()
+    assert.equal(posts.length, 1, `H7 ${language}: clicking the hover-to-cancel button sends one request`)
+    assert.match(posts[0], /cancelWait=1/u, `H7 ${language}: the click cancels the wait (cancelWait=1), it never re-arms restart`)
+    h.unmount(mount.hook)
+  }
+  // 空闲态：没有悬停变取消的标记（正常的两步确认重启按钮）。
+  const h2=makeHarness(async()=>reply(200,statusBody()),{clock})
+  const m2=h2.render(h2.headerComponent)
+  await flush()
+  const t2=h2.render(h2.headerComponent,m2.hook).tree
+  const idleMain=buttons(t2).find(b=>String(b.props?.className??'').trim()==='dshdr-trigger')
+  assert.equal(idleMain.props['data-cancel-on-hover'], undefined, 'H7 idle: normal restart button does not offer hover-to-cancel')
+  assert.equal(walk(idleMain,n=>String(n.props?.className??'').includes('dshdr-hc-cancel')), null, 'H7 idle: no hover-cancel layer when there is nothing to cancel')
+  h2.unmount(m2.hook)
+  passed++; console.log(`ok ${passed} - H7 waiting header button swaps to cancel on hover/focus and clicking cancels the wait`)
+}
+
+// H8（2026-12-22 二轮打磨）：取消成功后的「✓ 已取消」短暂反馈 + 防误触冷却；进入可取消态先亮一下「取消等待」提示；
+// aria-label 同时说明动作与状态；侧栏底部入口与标题栏一致（悬停变取消 + 同样反馈）。
+if (!process.env.DSHDR_HEADER_CASE || process.env.DSHDR_HEADER_CASE === 'H8') {
+  const clock={now:1_800_000_000_000}
+  const deadlineAt=new Date(clock.now+1_800_000).toISOString()
+  const waitingExtras={waiting:{since:new Date(clock.now-1_000).toISOString(),maxMs:1_800_000},restartRequest:{id:'h8-req',state:'waiting',deadlineAt}}
+  const cancelledReq={id:'h8-req',state:'terminal',reason:'cancelled',executed:false}
+  const posts=[]
+  const h=makeHarness(async(url,options)=>{
+    if(options.method==='POST'){posts.push(url);return reply(200,{ok:true,cancelled:true,restartRequest:cancelledReq})}
+    return reply(200,statusBody('off',posts.length>0?{restartRequest:cancelledReq}:waitingExtras))
+  },{clock})
+  const hcss=h.cssText()
+  assert.match(hcss, /\.dshdr-hc-cancel-label\{font-size:inherit;line-height:inherit/u, 'H8: cancel label inherits the entry font size (12px header / 14px footer), never a smaller fixed size')
+  const mount=h.render(h.headerComponent)
+  await flush()
+  let tree=h.render(h.headerComponent,mount.hook).tree
+  // 状态到位后 effect 会 setState(true) 挂出 peek 提示；真实 React 会自动重渲染，夹具里手动再渲染一次。
+  tree=h.render(h.headerComponent,mount.hook).tree
+  let main=buttons(tree).find(b=>String(b.props.className??'').trim()==='dshdr-trigger')
+  assert.equal(main.props['data-cancel-peek'],'1','H8: entering the cancellable state first peeks the cancel hint')
+  assert.match(String(main.props['aria-label']),/取消等待.*等待中|Cancel waiting.*Waiting/i,'H8: header aria-label names both the cancel action and the waiting state')
+  h.fireTimer(1400)
+  tree=h.render(h.headerComponent,mount.hook).tree
+  main=buttons(tree).find(b=>String(b.props.className??'').trim()==='dshdr-trigger')
+  assert.equal(main.props['data-cancel-peek'],undefined,'H8: the peek hint withdraws after ~1.4s')
+  main.props.onClick()
+  await flush()
+  tree=h.render(h.headerComponent,mount.hook).tree
+  main=buttons(tree).find(b=>String(b.props.className??'').trim()==='dshdr-trigger')
+  assert.equal(main.props['data-cancel-flash'],'1','H8: cancel success shows the cancelled flash')
+  assert.equal(main.props['data-cancel-on-hover'],undefined,'H8: after cancelling it is no longer hover-to-cancel')
+  assert.match(textContent(main),/已取消|Cancelled/i,'H8: the flash text says cancelled')
+  assert.equal(main.props.onClick,undefined,'H8: clicks are ignored during the cancelled flash (cooldown)')
+  assert.match(String(main.props['aria-label']),/已取消|Cancelled/i,'H8: aria-label announces cancelled during the flash')
+  assert.equal(posts.length,1,'H8: exactly one cancel request was sent')
+  h.fireTimer(1500)
+  tree=h.render(h.headerComponent,mount.hook).tree
+  main=buttons(tree).find(b=>String(b.props.className??'').trim()==='dshdr-trigger')
+  assert.equal(main.props['data-cancel-flash'],undefined,'H8: the cancelled flash ends after ~1.5s')
+  assert.equal(typeof main.props.onClick,'function','H8: the button becomes clickable again after the cooldown')
+  h.unmount(mount.hook)
+
+  // 侧栏底部入口：同样的悬停变取消 + 等待态文案
+  const posts2=[]
+  const hf=makeHarness(async(url,options)=>{
+    if(options.method==='POST'){posts2.push(url);return reply(200,{ok:true,cancelled:true,restartRequest:cancelledReq})}
+    return reply(200,statusBody('off',posts2.length>0?{restartRequest:cancelledReq}:{waiting:waitingExtras.waiting,restartRequest:waitingExtras.restartRequest}))
+  },{clock,language:'zh-CN'})
+  const mf=hf.render(hf.sidebarComponent)
+  await flush()
+  let ftree=hf.render(hf.sidebarComponent,mf.hook).tree
+  let badge=buttons(ftree).find(b=>String(b.props.className??'').includes('dshdr-foot-badge'))
+  assert.equal(badge.props['data-cancel-on-hover'],'1','H8 footer: the sidebar entry also becomes hover-to-cancel while waiting')
+  assert.notEqual(badge.props.disabled,true,'H8 footer: the sidebar cancel entry must be clickable')
+  assert.match(String(badge.props['aria-label']),/取消等待.*等待中/u,'H8 footer: aria-label names the cancel action and state')
+  assert.match(textContent(ftree),/重启等待中/u,'H8 footer: shows the waiting state text while waiting')
+  badge.props.onClick({})
+  await flush()
+  assert.equal(posts2.length,1,'H8 footer: clicking the waiting sidebar entry sends one cancel request')
+  assert.match(posts2[0],/cancelWait=1/u,'H8 footer: the sidebar entry cancels the wait')
+  hf.unmount(mf.hook)
+
+  // 空闲态没有 peek / flash 标记
+  const h2=makeHarness(async()=>reply(200,statusBody()),{clock})
+  const m2=h2.render(h2.headerComponent); await flush()
+  const t2=h2.render(h2.headerComponent,m2.hook).tree
+  const idleMain=buttons(t2).find(b=>String(b.props.className??'').trim()==='dshdr-trigger')
+  assert.equal(idleMain.props['data-cancel-peek'],undefined,'H8 idle: no peek hint')
+  assert.equal(idleMain.props['data-cancel-flash'],undefined,'H8 idle: no cancelled flash')
+  h2.unmount(m2.hook)
+  passed++; console.log(`ok ${passed} - H8 cancel feedback/cooldown, peek hint, state+action aria label, sidebar hover-to-cancel`)
+}
+
+// H9（2026-12-23）：账号菜单项在可取消态也应是可点的「取消等待」——不再显示旧的禁用态「已锁定」。
+if (!process.env.DSHDR_HEADER_CASE || process.env.DSHDR_HEADER_CASE === 'H9') {
+  const clock={now:1_800_000_000_000}
+  const deadlineAt=new Date(clock.now+1_800_000).toISOString()
+  const waitingExtras={waiting:{since:new Date(clock.now-1_000).toISOString(),maxMs:1_800_000},restartRequest:{id:'h9-req',state:'waiting',deadlineAt}}
+  const posts=[]
+  const dom=accountMenuDOM()
+  const h=makeHarness(async(url,options)=>{
+    if(options.method==='POST'){posts.push(url);return reply(200,{ok:true,cancelled:true,restartRequest:{id:'h9-req',state:'terminal',reason:'cancelled',executed:false}})}
+    return reply(200,statusBody('off',waitingExtras))
+  },{dom,clock,language:'zh-CN'})
+  await flush()
+  dom.open(); await flush(); h.settleMenu()
+  const button=dom.injected()[0]
+  assert.ok(button,'H9: the account menu gets the restart item while waiting')
+  assert.match(String(button.textContent),/取消等待/u,'H9: the account menu item says 取消等待 instead of the old locked label')
+  assert.notEqual(button.disabled,true,'H9: the account menu cancel item must be clickable while waiting')
+  assert.match(String(button.title),/点击取消这次重启等待/u,'H9: the account menu tooltip is the short cancel hint')
+  dom.clickItem(); await flush()
+  assert.equal(posts.length,1,'H9: clicking the account menu cancel item sends one request')
+  assert.match(posts[0],/cancelWait=1/u,'H9: the account menu item cancels the wait')
+  h.dispose()
+  passed++; console.log(`ok ${passed} - H9 account menu offers a clickable cancel-waiting item instead of a locked label`)
+}
+
+// H10（2026-12-23 用户截图）：取消等待后马上点重启进入「确认重启？」，期间一次状态轮询把上一轮的
+// 「已取消」message 写回，标题栏变成「重启 已取消」两个词并排。要求：进入 confirm 清掉旧 message，
+// 且轮询回来时 confirm/warn/restarting 期间不得用上一轮终态的 message 覆盖本轮交互文案。
+if (!process.env.DSHDR_HEADER_CASE || process.env.DSHDR_HEADER_CASE === 'H10') {
+  const clock={now:1_800_000_000_000}
+  const deadlineAt=new Date(clock.now+1_800_000).toISOString()
+  const cancelledReq={id:'h10-req',state:'terminal',reason:'cancelled',executed:false,message:'已取消请求；没有执行重启。'}
+  let cancelled=false
+  const h=makeHarness(async(url,options)=>{
+    if(options.method==='POST'){cancelled=true;return reply(200,{ok:true,cancelled:true,restartRequest:cancelledReq})}
+    return reply(200,statusBody('off',cancelled?{restartRequest:cancelledReq}:{waiting:{since:new Date(clock.now-1_000).toISOString(),maxMs:1_800_000},restartRequest:{id:'h10-req',state:'waiting',deadlineAt}}))
+  },{clock,language:'zh-CN'})
+  const mount=h.render(h.headerComponent)
+  await flush()
+  let tree=h.render(h.headerComponent,mount.hook).tree
+  const main=()=>buttons(tree).find(b=>String(b.props.className??'').trim()==='dshdr-trigger')
+  main().props.onClick(); await flush()
+  h.fireTimer(1500)
+  tree=h.render(h.headerComponent,mount.hook).tree
+  assert.match(textContent(main()),/重启/u,'H10: after the cancelled flash the header returns to the plain restart button')
+  // 第一次点：进入确认态
+  main().props.onClick(); await flush()
+  tree=h.render(h.headerComponent,mount.hook).tree
+  assert.equal(main().props['data-phase'],'confirm','H10: first click arms confirm')
+  assert.match(textContent(main()),/确认重启/u,'H10: confirm state shows the confirm wording')
+  // 轮询回来（宿主仍报上一轮的 terminal/cancelled + 旧 message）
+  await h.store.getSnapshot(null).refresh(); await flush(); await flush()
+  tree=h.render(h.headerComponent,mount.hook).tree
+  const shown=textContent(main())
+  assert.doesNotMatch(shown,/已取消/u,'H10: a poll during confirm must not bring the stale cancelled message back')
+  assert.match(shown,/确认重启/u,'H10: confirm wording stays after the poll')
+  assert.equal(h.store.getSnapshot('h10').message,'','H10: stale terminal message is not written back during confirm')
+  assert.match(String(main().props.title),/确认重启/u,'H10: tooltip is the confirm tooltip, not the stale cancelled text')
+  h.unmount(mount.hook)
+  passed++; console.log(`ok ${passed} - H10 a stale cancelled message never overrides the confirm state after a poll`)
+}
+
+// ── 2026-12-23 下午：状态残留同类问题扫描（S 系列） ──────────────────────────
+// 由「取消后立刻点重启 → 标题栏 重启 已取消」扩散排查出的同类点：
+//  S1-STALE send 失败（error 态）：轮询带上一轮 terminal/cancelled 请求时，错误文案被旧「已取消」盖掉；
+//          且标题栏简写「已取消」只认本轮 message，不能拿旧 request.reason 给错误消息贴标签。
+//  S2-STALE warn 态的守卫文案（message）不能被轮询里上一轮 terminal op 清掉（面板 warn 句会丢守卫原因）。
+//  S3-STALE 取消闪示（✓ 已取消 1.5s）期间宿主来了新的等待请求 → 闪示必须立即撤下，按钮恢复可取消。
+//  S4-STALE 本地 confirm / warn 交互态期间宿主出现等待/倒计时/暂停/执行中请求 → phase 退回 idle，
+//          不能红着「重启等待中」。
+if (!process.env.DSHDR_STALE_CASE || process.env.DSHDR_STALE_CASE === 'S1') {
+  const clock={now:1_800_000_000_000}
+  const deadlineAt=new Date(clock.now+1_800_000).toISOString()
+  const cancelledReq={id:'s1-req',state:'terminal',reason:'cancelled',executed:false,message:'已取消请求；没有执行重启。'}
+  let cancelled=false
+  const h=makeHarness(async(url,options)=>{
+    if(options.method==='POST'){
+      if(url.includes('cancelWait')){cancelled=true;return reply(200,{ok:true,cancelled:true,restartRequest:cancelledReq})}
+      return reply(500,{ok:false,error:'宿主内部错误：模拟失败'})
+    }
+    return reply(200,statusBody('off',cancelled?{restartRequest:cancelledReq}:{waiting:{since:new Date(clock.now-1_000).toISOString(),maxMs:1_800_000},restartRequest:{id:'s1-req',state:'waiting',deadlineAt}}))
+  },{clock,language:'zh-CN'})
+  const mount=h.render(h.headerComponent);await flush()
+  let tree=h.render(h.headerComponent,mount.hook).tree
+  const main=()=>buttons(tree).find(b=>String(b.props.className??'').trim()==='dshdr-trigger')
+  main().props.onClick();await flush()                 // cancel waiting
+  h.fireTimer(1500);tree=h.render(h.headerComponent,mount.hook).tree
+  main().props.onClick();await flush()                 // arm confirm
+  tree=h.render(h.headerComponent,mount.hook).tree
+  main().props.onClick();await flush()                 // send → 500 error
+  tree=h.render(h.headerComponent,mount.hook).tree
+  assert.equal(h.store.getSnapshot('s1').phase,'error','S1-STALE failed send enters error phase')
+  assert.doesNotMatch(textContent(main()),/已取消/u,'S1-STALE error wording must not be labelled as the old cancelled message')
+  assert.match(String(main().props.title),/宿主内部错误/u,'S1-STALE tooltip shows the actual error')
+  await h.store.getSnapshot(null).refresh();await flush();await flush()
+  tree=h.render(h.headerComponent,mount.hook).tree
+  assert.equal(h.store.getSnapshot('s1').message,'宿主内部错误：模拟失败','S1-STALE poll with a stale terminal request must not overwrite the error message')
+  assert.doesNotMatch(textContent(main()),/已取消/u,'S1-STALE error state must not turn into 已取消 after a poll')
+  assert.match(String(main().props.title),/宿主内部错误/u,'S1-STALE error tooltip survives the poll')
+  h.unmount(mount.hook)
+  passed++;console.log(`ok ${passed} - S1-STALE error phase keeps its message and never shows the stale cancelled wording`)
+}
+
+if (!process.env.DSHDR_STALE_CASE || process.env.DSHDR_STALE_CASE === 'S2') {
+  const clock={now:1_800_000_000_000}
+  const oldOp={id:'old-op',result:'ok',phase:'done',windowMs:3000}
+  const h=makeHarness(async(url,options)=>{
+    if(options.method==='POST')return reply(202,{ok:true,waiting:true})
+    return reply(200,statusBody('off',{
+      guard:{active:true,blocked:false,reasons:['有任务在跑'],tasks:{active:true,turns:1,queued:0,jobs:0},installs:{active:false,running:false}},
+      guardHint:'有任务正在运行（1 项正在生成或运行工具）',tasksActive:true,tasksKnown:true,tasksTurns:1,tasksQueued:0,tasksJobs:0,guardSessions:[],guardJobs:[],
+      restartOp:oldOp,
+    }))
+  },{clock,language:'zh-CN'})
+  const mount=h.render(h.headerComponent);await flush()
+  let tree=h.render(h.headerComponent,mount.hook).tree
+  const main=()=>buttons(tree).find(b=>String(b.props.className??'').trim()==='dshdr-trigger')
+  main().props.onClick();await flush()   // arm warn
+  tree=h.render(h.headerComponent,mount.hook).tree
+  const msgBefore=h.store.getSnapshot('s2').message
+  assert.match(msgBefore,/有任务正在运行/u,'S2-STALE warn carries the guard wording')
+  await h.store.getSnapshot(null).refresh();await flush();await flush()
+  tree=h.render(h.headerComponent,mount.hook).tree
+  assert.equal(h.store.getSnapshot('s2').phase,'warn','S2-STALE warn phase still active after poll')
+  assert.equal(h.store.getSnapshot('s2').message,msgBefore,'S2-STALE a terminal op from a previous restart must not clear the warn guard wording')
+  h.unmount(mount.hook)
+  passed++;console.log(`ok ${passed} - S2-STALE a poll with an old terminal op never clears the active warn wording`)
+}
+
+if (!process.env.DSHDR_STALE_CASE || process.env.DSHDR_STALE_CASE === 'S3') {
+  const clock={now:1_800_000_000_000}
+  const deadlineAt=new Date(clock.now+1_800_000).toISOString()
+  const cancelledReq={id:'s3-req',state:'terminal',reason:'cancelled',executed:false,message:'已取消请求；没有执行重启。'}
+  let state='waiting'
+  const h=makeHarness(async(url,options)=>{
+    if(options.method==='POST'){state='cancelled';return reply(200,{ok:true,cancelled:true,restartRequest:cancelledReq})}
+    return reply(200,statusBody('off',state==='cancelled'?{restartRequest:cancelledReq}:{waiting:{since:new Date(clock.now-1_000).toISOString(),maxMs:1_800_000},restartRequest:{id:'s3-req',state:'waiting',deadlineAt}}))
+  },{clock,language:'zh-CN'})
+  const mount=h.render(h.headerComponent);await flush()
+  let tree=h.render(h.headerComponent,mount.hook).tree
+  const main=()=>buttons(tree).find(b=>String(b.props.className??'').trim()==='dshdr-trigger')
+  main().props.onClick();await flush()                 // cancel
+  tree=h.render(h.headerComponent,mount.hook).tree
+  assert.equal(main().props['data-cancel-flash'],'1','S3-STALE cancel flash is showing')
+  state='waiting-again'                                // a new waiting arrives while the flash is still on
+  await h.store.getSnapshot(null).refresh();await flush();await flush()
+  tree=h.render(h.headerComponent,mount.hook).tree
+  assert.equal(h.store.getSnapshot('s3').cancelFlash,false,'S3-STALE a new waiting request clears the cancel flash')
+  assert.equal(main().props['data-cancel-flash'],undefined,'S3-STALE header no longer renders the flash')
+  assert.equal(main().props['data-cancel-on-hover'],'1','S3-STALE header is back to hover-to-cancel')
+  assert.equal(typeof main().props.onClick,'function','S3-STALE the button is clickable again')
+  assert.match(textContent(main()),/重启等待中|Waiting to restart/u,'S3-STALE header shows the waiting wording instead of 已取消')
+  h.unmount(mount.hook)
+  passed++;console.log(`ok ${passed} - S3-STALE a new waiting request immediately cancels the old cancel flash`)
+}
+
+if (!process.env.DSHDR_STALE_CASE || process.env.DSHDR_STALE_CASE === 'S4') {
+  const clock={now:1_800_000_000_000}
+  const deadlineAt=new Date(clock.now+1_800_000).toISOString()
+  const waitingExtras={waiting:{since:new Date(clock.now-1_000).toISOString(),maxMs:1_800_000},restartRequest:{id:'s4-req',state:'waiting',deadlineAt}}
+  const guardBusy={guard:{active:true,blocked:false,reasons:['有任务在跑'],tasks:{active:true,turns:1,queued:0,jobs:0},installs:{active:false,running:false}},guardHint:'有任务正在运行（1 项正在生成或运行工具）',tasksActive:true,tasksKnown:true,tasksTurns:1,tasksQueued:0,tasksJobs:0,guardSessions:[],guardJobs:[]}
+  for (const [mode,base] of [['confirm',{}],['warn',guardBusy]]) {
+    let showWaiting=false
+    const h=makeHarness(async(url,options)=>{
+      if(options.method==='POST')return reply(202,{ok:true,waiting:true,since:new Date(clock.now).toISOString(),restartRequest:waitingExtras.restartRequest})
+      return reply(200,statusBody('off',showWaiting?{...base,...waitingExtras}:base))
+    },{clock,language:'zh-CN'})
+    const mount=h.render(h.headerComponent);await flush()
+    let tree=h.render(h.headerComponent,mount.hook).tree
+    const main=()=>buttons(tree).find(b=>String(b.props.className??'').trim()==='dshdr-trigger')
+    main().props.onClick();await flush()               // arm confirm or warn
+    tree=h.render(h.headerComponent,mount.hook).tree
+    assert.equal(h.store.getSnapshot('s4').phase,mode,`S4-STALE (${mode}) local interaction armed`)
+    showWaiting=true                                    // host-side waiting appears (scheduled start / other window)
+    await h.store.getSnapshot(null).refresh();await flush();await flush()
+    tree=h.render(h.headerComponent,mount.hook).tree
+    assert.equal(h.store.getSnapshot('s4').phase,'idle',`S4-STALE (${mode}) a host-side waiting request resets the local interaction phase`)
+    assert.equal(main().props['data-phase'],'idle',`S4-STALE (${mode}) header is no longer painted in the danger color`)
+    assert.equal(main().props['data-cancel-on-hover'],'1',`S4-STALE (${mode}) header offers hover-to-cancel`)
+    assert.match(textContent(main()),/重启等待中|Waiting to restart/u,`S4-STALE (${mode}) header shows the waiting wording`)
+    h.unmount(mount.hook)
+  }
+  passed++;console.log(`ok ${passed} - S4-STALE a host-side waiting request clears a stale local confirm/warn interaction`)
+}
 // ── 2026-10-28 等待/倒计时/暂停态主按钮锁定 ────────────────────────────────
 // 缺陷：等待态主按钮可点但无任何反馈（press 只武装 confirm，labelOf 仍显示
 // 状态词），CONFIRM_MS 内第二击会 send({}) 真正提交。要求：主按钮 disabled
@@ -1628,11 +1940,18 @@ if (!process.env.DSHDR_WAIT_CASE || process.env.DSHDR_WAIT_CASE === 'W1') {
   const footerTree = h.render(h.sidebarComponent, footer.hook).tree
   const headerTree = h.render(h.headerComponent, header.hook).tree
   assert.equal(panelMainButton(panelTree).props.disabled, true, 'W1: waiting 态面板主按钮必须 disabled')
-  assert.equal(footerMainBadge(footerTree).props.disabled, true, 'W1: waiting 态侧栏底栏主按钮必须 disabled')
-  assert.equal(headerMainTrigger(headerTree).props.disabled, true, 'W1: waiting 态标题栏主按钮必须 disabled')
+  // 2026-12-22：侧栏底部入口也改为悬停变取消（与标题栏一致）：等待态可点，点击=取消等待。
+  assert.equal(footerMainBadge(footerTree).props['data-cancel-on-hover'], '1', 'W1: waiting 态侧栏底栏入口也悬停变取消')
+  assert.notEqual(footerMainBadge(footerTree).props.disabled, true, 'W1: 侧栏底栏的悬停取消按钮必须可点')
+  // 2026-12-22「悬停变取消」：标题栏只有一个按钮，等待态它可点（悬停显示取消）；面板与侧栏底部仍保持禁用。
+  assert.equal(headerMainTrigger(headerTree).props['data-cancel-on-hover'], '1', 'W1: waiting 态标题栏主按钮改为悬停变取消')
+  assert.notEqual(headerMainTrigger(headerTree).props.disabled, true, 'W1: 标题栏的悬停取消按钮必须可点')
   assert.match(textContent(panelMainButton(panelTree)), /locked|已锁定/iu, 'W1: 等待态主按钮文字必须是禁用语义（不再显示「等待中」状态词）')
+  footerMainBadge(footerTree).props.onClick({}); await flush()
+  assert.equal(posts.length, 1, 'W1: 点侧栏底栏等待态入口 = 发一次取消等待请求')
+  assert.match(posts[0], /cancelWait=1/u, 'W1: 侧栏底栏发的是 cancelWait=1（不是重启）')
   h.unmount(panel.hook); h.unmount(footer.hook); h.unmount(header.hook)
-  passed++;console.log(`ok ${passed} - W1 waiting disables the main button in all three entries and labels it as locked`)
+  passed++;console.log(`ok ${passed} - W1 waiting disables the panel main button; header and footer become hover-to-cancel`)
 }
 
 if (!process.env.DSHDR_WAIT_CASE || process.env.DSHDR_WAIT_CASE === 'W2') {
@@ -1661,12 +1980,11 @@ if (!process.env.DSHDR_WAIT_CASE || process.env.DSHDR_WAIT_CASE === 'W3') {
   await flush()
   tree = h.render(h.headerComponent, header.hook).tree
   assert.notEqual(String(headerMainTrigger(tree).props['data-phase']), 'confirm',
-    'W3: waiting 态直接调用 press 不得武装确认分支（此前无可见变化却悄悄进入 confirm，第二击即提交）')
-  headerMainTrigger(tree).props.onClick()
-  await flush()
-  assert.equal(posts.length, 0, 'W3: waiting 态直接调用 press 两次同样不发请求')
+    'W3: waiting 态点标题栏按钮不得武装确认分支')
+  assert.equal(posts.length, 1, 'W3: waiting 态点一次标题栏按钮 = 发出一次取消等待（而不是重启）')
+  assert.match(posts[0], /cancelWait=1/u, 'W3: 标题栏等待态按钮发出的必须是 cancelWait=1')
   h.unmount(header.hook)
-  passed++;console.log(`ok ${passed} - W3 calling press directly in waiting neither arms confirm nor submits`)
+  passed++;console.log(`ok ${passed} - W3 clicking the waiting header button cancels the wait instead of arming confirm`)
 }
 
 if (!process.env.DSHDR_WAIT_CASE || process.env.DSHDR_WAIT_CASE === 'W4') {
@@ -1681,8 +1999,10 @@ if (!process.env.DSHDR_WAIT_CASE || process.env.DSHDR_WAIT_CASE === 'W4') {
     const footerTree = h.render(h.sidebarComponent, footer.hook).tree
     const headerTree = h.render(h.headerComponent, header.hook).tree
     assert.equal(panelMainButton(panelTree).props.disabled, true, `W4: ${state} 态面板主按钮必须 disabled`)
-    assert.equal(footerMainBadge(footerTree).props.disabled, true, `W4: ${state} 态侧栏底栏主按钮必须 disabled`)
-    assert.equal(headerMainTrigger(headerTree).props.disabled, true, `W4: ${state} 态标题栏主按钮必须 disabled`)
+    assert.equal(footerMainBadge(footerTree).props['data-cancel-on-hover'], '1', `W4: ${state} 态侧栏底栏入口也悬停变取消`)
+    assert.notEqual(footerMainBadge(footerTree).props.disabled, true, `W4: ${state} 态侧栏底栏的悬停取消按钮必须可点`)
+    assert.equal(headerMainTrigger(headerTree).props['data-cancel-on-hover'], '1', `W4: ${state} 态标题栏主按钮改为悬停变取消`)
+    assert.notEqual(headerMainTrigger(headerTree).props.disabled, true, `W4: ${state} 态标题栏的悬停取消按钮必须可点`)
     let tree = panelTree
     panelMainButton(tree).props.onClick()
     await flush()
@@ -1691,13 +2011,17 @@ if (!process.env.DSHDR_WAIT_CASE || process.env.DSHDR_WAIT_CASE === 'W4') {
     await flush()
     assert.equal(posts.length, 0, `W4: ${state} 态主按钮连点两次不得发出任何请求`)
     let htree = headerTree
+    const beforeHeader = posts.length
     headerMainTrigger(htree).props.onClick()
     await flush()
     htree = h.render(h.headerComponent, header.hook).tree
-    assert.notEqual(String(headerMainTrigger(htree).props['data-phase']), 'confirm', `W4: ${state} 态直接调用 press 不得武装确认分支`)
+    assert.notEqual(String(headerMainTrigger(htree).props['data-phase']), 'confirm', `W4: ${state} 态点标题栏按钮不得武装确认分支`)
+    assert.equal(posts.length, beforeHeader + 1, `W4: ${state} 态标题栏按钮点一次 = 一次取消等待`)
+    // paused 带 ask 时取消走 choice=cancel（既有语义）；其余走 cancelWait=1。
+    assert.match(posts[posts.length - 1], state === 'paused' ? /choice=cancel/u : /cancelWait=1/u, `W4: ${state} 态标题栏按钮必须发出取消请求`)
     h.unmount(panel.hook); h.unmount(footer.hook); h.unmount(header.hook)
   }
-  passed++;console.log(`ok ${passed} - W4 countdown and paused states disable the main button and guard press identically`)
+  passed++;console.log(`ok ${passed} - W4 countdown/paused disable the panel main button; header and footer buttons cancel the wait`)
 }
 
 if (!process.env.DSHDR_WAIT_CASE || process.env.DSHDR_WAIT_CASE === 'W5') {
@@ -8405,4 +8729,164 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'LAYOUT20261220') {
   assert.ok(idx('HideInspectorRow') > extras, 'LAYOUT20261220: hide-NodeJS-inspector remains under bundled extras')
   h.dispose()
   passed++; console.log(`ok ${passed} - LAYOUT20261220 restart history sits with restart behavior, not under bundled extras`)
+}
+
+// ── 2026-12-20：Claude 风格主题「页脚接管」下，账号弹层里的重启入口改成打开面板 ──
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'CLAUDE20261220') {
+  // 主题账号弹层里的静态副本：点击会转发回我们的底部按钮；此时弹层开着（.dsh-claude-account-inject 在 DOM 里）。
+  // 副本不会跟状态变色/改字，菜单还立刻关闭 —— 不能在这里做「看不见的两步确认」，改为直接打开面板。
+  // 弹层没开（= 用户直接点侧栏底部的按钮，CSS 已让它照常显示）时，仍是原来的两步确认。
+  for (const scenario of [
+    { name: 'claude mirror click (account popover open)', takeover: true, accountInject: true, expectPanel: true },
+    { name: 'claude footer click (popover closed)', takeover: true, accountInject: false, expectPanel: false },
+    { name: 'default theme', takeover: false, accountInject: false, expectPanel: false },
+  ]) {
+    const h = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN', claudeFooterTakeover: scenario.takeover, claudeAccountInject: scenario.accountInject })
+    const mounted = h.render(h.sidebarComponent)
+    await flush()
+    let tree = h.render(h.sidebarComponent, mounted.hook).tree
+    let button = walk(tree, n => n.type === 'button' && String(n.props.className ?? '').split(/\s+/u).includes('dshdr-foot-badge'))
+    assert.ok(button, `CLAUDE20261220(${scenario.name}): footer restart button exists`)
+    button.props.onClick({})
+    await flush()
+    const snap = h.store.getSnapshot(null)
+    if (scenario.expectPanel) {
+      assert.deepEqual(h.layoutCalls(), ['dsh-desktop-restart'], `CLAUDE20261220(${scenario.name}): a click arriving through the theme's account-menu copy opens the restart panel`)
+      assert.equal(snap.phase, 'idle', `CLAUDE20261220(${scenario.name}): it must not silently arm a confirmation the user cannot see`)
+    } else {
+      assert.deepEqual(h.layoutCalls(), [], `CLAUDE20261220(${scenario.name}): a direct footer click does not jump to the panel`)
+      assert.equal(snap.phase, 'confirm', `CLAUDE20261220(${scenario.name}): the original two-click confirmation flow is unchanged`)
+    }
+    h.unmount(mounted.hook); h.dispose()
+  }
+  // 主题接管时 CSS 把 footer-actions 和我们的入口重新显示（用户要的是像原来一样留在侧栏底部，不进账号菜单）。
+  // 断言：两条规则都在，且都限定在 Claude 主题接管的作用域下 —— 默认主题不可能命中。
+  {
+    const h = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN' })
+    const css = h.cssText()
+    const scope = 'html body[data-dsh-claude-style][data-dsh-claude-footer-takeover] '
+    const actions = `${scope}[data-dsh-claude-part~="foot-area"]>[data-dsh-claude-part~="footer-actions"]{display:flex;`
+    const foot = `${scope}.dshdr-foot[data-dsh-claude-footer-hidden]{display:flex !important}`
+    assert.ok(css.includes(actions), 'CLAUDE20261220: under the Claude footer takeover the footer actions container is restored to a normal flex row')
+    assert.ok(css.includes(foot), 'CLAUDE20261220: our footer entry stays displayed even though the theme marks it hidden')
+    for (const rule of [actions, foot]) {
+      assert.ok(rule.startsWith(scope), 'CLAUDE20261220: both overrides are scoped to the Claude takeover attributes only')
+    }
+    // 设置页文案不再随主题切换：入口还在侧栏底部，原文案（点两次直接重启）仍然准确。
+    for (const takeover of [true, false]) {
+      const hs = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN', claudeFooterTakeover: takeover })
+      const tree = hs.render(hs.settingsComponent).tree
+      const footerRow = walk(tree, n => n.props?.className === 'dshdr-set-row' && n.props.key === 'footer')
+      const hint = textContent(walk(footerRow, n => n.props?.className === 'dshdr-set-hint'))
+      assert.equal(hint, '显示在左侧边栏底部（设置区上方）；点两次直接重启', 'CLAUDE20261220: the footer hint is the same in both themes')
+      hs.dispose()
+    }
+    h.dispose()
+  }
+  passed++; console.log(`ok ${passed} - CLAUDE20261220 the footer entry is kept visible under the Claude footer takeover; mirrored copies still open the panel; default theme untouched`)
+}
+
+// ── 2026-12-20 晚：Claude 主题重绘的账号弹层里，放我们自己的实时重启项（不是静态镜像）──
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'CLAUDEMENU20261220') {
+  const dom = accountMenuDOM('claude')
+  const clock = {now: 1_800_000_000_000}
+  const h = makeHarness(async () => reply(200, busyStatus()), {dom, clock, timer:true, language:'zh-CN'})
+  const mount = h.render(h.panelComponent)
+  await flush()
+  dom.open(); await flush(); h.settleMenu()
+  const injected = dom.injected()
+  assert.equal(injected.length, 1, 'CLAUDEMENU20261220: exactly one live restart item is injected into the Claude account popover')
+  const button = injected[0]
+  const root = button.parentElement
+  // 2026-12-21：注入项要和原生「设置」「退出登录」同一结构 —— 主题只给 .i9XceG_itemWrap > [role=menuitem]
+  // 和带 data-dsh-claude-part 的图标/文字套主题样式；否则会出现行高、图标颜色/大小、圆角都不一致的“外来项”。
+  assert.equal(root.parentElement, dom.claudeInject, 'CLAUDEMENU20261220: the item root lives inside the theme container')
+  assert.equal(dom.claudeInject.children.indexOf(root), 1, 'CLAUDEMENU20261220: it sits right after the account header')
+  assert.equal(root.className, dom.itemWrap.className, 'CLAUDEMENU20261220: same wrapper class as the native Settings item (theme styles target .i9XceG_itemWrap)')
+  assert.equal(root.getAttribute('data-dsh-claude-part'), 'menu-item', 'CLAUDEMENU20261220: wrapper carries the theme part marker')
+  assert.equal(button.className, dom.seed.className, 'CLAUDEMENU20261220: same item class as the native Settings item')
+  assert.equal(button.parentElement, root)
+  const icon = button.children[0], label = button.children[1]
+  assert.equal(icon.className, 'i9XceG_itemIcon', 'CLAUDEMENU20261220: icon uses the host/theme icon class so it gets the 16px secondary-colour treatment')
+  assert.equal(icon.getAttribute('data-dsh-claude-part'), 'menu-item-icon')
+  assert.equal(label.className, 'i9XceG_itemLabel', 'CLAUDEMENU20261220: label uses the host/theme label class (13px/20px like Settings)')
+  assert.equal(label.getAttribute('data-dsh-claude-part'), 'menu-item-label')
+  assert.equal(dom.claudeMirror.style.display, 'none', 'CLAUDEMENU20261220: the theme static mirror is hidden (no duplicate dead item)')
+  assert.equal(dom.claudeMirror.getAttribute('aria-hidden'), 'true')
+  // 主题把页脚里的两段 sr-only 文字镜像成了两个 .dsh-claude-popover-embed 占位块；它们夹在重启项与设置之间多出约 12px 空隙。
+  assert.equal(dom.claudeEmbed0.style.display, 'none', 'CLAUDEMENU20261220: the sr-only announcement embed is hidden (no phantom gap between items)')
+  assert.equal(dom.claudeEmbed2.style.display, 'none', 'CLAUDEMENU20261220: the sr-only hint embed is hidden too')
+  assert.equal(dom.claudeEmbed0.getAttribute('aria-hidden'), 'true')
+  assert.equal(label.textContent, '重启应用')
+  dom.clickItem(); await flush()
+  assert.equal(button.getAttribute('data-phase'), 'warn', 'CLAUDEMENU20261220: first click enters the same warn/confirm state as the native account menu item')
+  assert.match(button.style.color, /error-primary/u)
+  assert.equal(button.disabled, true, 'CLAUDEMENU20261220: warn cooldown shared with the rest')
+  h.fireTimer(900); await flush()
+  assert.equal(button.disabled, false)
+  assert.match(label.textContent, /仍要重启/u, 'CLAUDEMENU20261220: after the cooldown the live item asks for the second click')
+  dom.close(); await flush()
+  assert.equal(dom.injected().length, 0, 'CLAUDEMENU20261220: closing the menu removes our item')
+  assert.equal(dom.claudeMirror.style.display, '', 'CLAUDEMENU20261220: cleanup restores the theme mirror')
+  assert.equal(dom.claudeEmbed0.style.display, '', 'CLAUDEMENU20261220: cleanup restores the announcement embed')
+  assert.equal(dom.claudeEmbed2.style.display, '', 'CLAUDEMENU20261220: cleanup restores the hint embed')
+  assert.equal(dom.observations().length, 0, 'CLAUDEMENU20261220: closing disconnects our observers')
+  h.unmount(mount.hook)
+  assert.equal(h.timerDelays().filter(ms => ms === 1000 || ms === 2000).length, 0, 'CLAUDEMENU20261220: no leaked store subscription after close')
+  h.dispose()
+  passed++; console.log(`ok ${passed} - CLAUDEMENU20261220 the Claude account popover gets a live restart item (warn -> armed), the static mirror is hidden and cleanup restores it`)
+}
+
+// ── 2026-12-20 晚：侧栏底部入口在二次确认时，文字也要跟着变（不再只是变颜色）──
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'FOOTLABEL20261220') {
+  const footState = (h, hook) => {
+    const tree = h.render(h.sidebarComponent, hook).tree
+    const label = walk(tree, n => n.type === 'span' && n.props.className === 'dshdr-foot-label')
+    const badge = walk(tree, n => n.type === 'button' && n.props.className === 'dshdr-foot-badge')
+    return { text: String(label.children), badge }
+  }
+  // 2026-12-21 用户澄清：底部入口二次确认时改文字「本来就是要在默认下的啊，我一开始设计的时候就是这样」——
+  // 这是入口自身的通用行为，不是 Claude 主题特例。两种主题（默认 / Claude 页脚接管）都必须改字。
+  for (const [themeName, extra] of [['default', {}], ['claude', { claudeFooterTakeover: true }]]) {
+    // 1) 空闲：首击 → confirm 显示「确认重启？」
+    {
+      const h = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN', timer: true, ...extra })
+      const m = h.render(h.sidebarComponent); await flush()
+      let s = footState(h, m.hook)
+      assert.equal(s.text, '重启应用', 'FOOTLABEL20261220(' + themeName + '): idle keeps the navigation name')
+      s.badge.props.onClick({}); await flush()
+      s = footState(h, m.hook)
+      assert.equal(s.badge.props['data-phase'], 'confirm')
+      assert.equal(s.text, '确认重启？', 'FOOTLABEL20261220(' + themeName + '): confirm phase shows the confirmation wording in the footer label, not only a colour')
+      h.unmount(m.hook); h.dispose()
+    }
+    // 2) 有任务在跑：首击 → warn（稍等… → 900ms 后「仍要重启？」）
+    {
+      const h = makeHarness(async () => reply(200, busyStatus()), { language: 'zh-CN', timer: true, ...extra })
+      const m = h.render(h.sidebarComponent); await flush()
+      let s = footState(h, m.hook)
+      assert.equal(s.text, '重启应用', 'FOOTLABEL20261220(' + themeName + '): idle before the busy click keeps the name')
+      s.badge.props.onClick({}); await flush()
+      s = footState(h, m.hook)
+      assert.equal(s.badge.props['data-phase'], 'warn')
+      assert.equal(s.text, '稍等…', 'FOOTLABEL20261220(' + themeName + '): right after the first click the footer says it is getting ready')
+      h.fireTimer(900); await flush()
+      s = footState(h, m.hook)
+      assert.equal(s.text, '仍要重启？', 'FOOTLABEL20261220(' + themeName + '): once armed the footer asks for the second click in words')
+      assert.equal(s.badge.props.disabled, false)
+      h.unmount(m.hook); h.dispose()
+    }
+    // 3) 英文同步
+    {
+      const h = makeHarness(async () => reply(200, statusBody('off')), { language: 'en-US', timer: true, ...extra })
+      const m = h.render(h.sidebarComponent); await flush()
+      let s = footState(h, m.hook)
+      assert.equal(s.text, 'Restart App')
+      s.badge.props.onClick({}); await flush()
+      s = footState(h, m.hook)
+      assert.equal(s.text, 'Confirm?', 'FOOTLABEL20261220(' + themeName + '): English confirm wording follows the same phase logic')
+      h.unmount(m.hook); h.dispose()
+    }
+  }
+  passed++; console.log(`ok ${passed} - FOOTLABEL20261220 the footer entry switches its label during confirmation (确认重启？/稍等…→仍要重启？) in BOTH the default theme and the Claude footer takeover`)
 }

@@ -53,7 +53,7 @@ const makeMarker = (restartId = 'restart-once', sessions = ['session-private-id'
   requestedAt: new Date(Date.now() - 1000).toISOString(), sessions,
 })
 
-async function boot({ hostCode = code, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, connectionAdmit = null, connectionLifecycle = null, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], jobsList = () => [], turnBoundaryOf = null, sessionTitle = null, knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, killProbe = null, webPort = 19387, entryConfig = {}, env = {}, onRead = null } = {}) {
+async function boot({ hostCode = code, submoduleOverrides = {}, noticeFactory = createNoticeStore, noticeOptions = {}, fsOverride = null, sweepImpl = null, profile = profileDir, restartId = 'restart-once', authThrows = false, connectionAdmit = null, connectionLifecycle = null, deferredImports = null, sweepResult = { scanned: 0, candidates: [], preview: { files: 0, bytes: 0 }, skipped: [], partial: false, prefiltered: 0, removed: [], failed: [], error: null }, processList = [], processQueryFails = false, clock = Date, delivery = null, wakeAvailable = true, commandsEnabled = false, agentsList = () => [], jobsList = () => [], turnBoundaryOf = null, sessionTitle = null, knownTasks = true, fakeHelper = false, spawnError = null, deadLockPid = null, unprobeablePid = null, killProbe = null, webPort = 19387, entryConfig = {}, env = {}, onRead = null } = {}) {
   let processQueryCalls = 0
   let settingsReads = 0
   let spawned = 0
@@ -181,7 +181,30 @@ async function boot({ hostCode = code, noticeFactory = createNoticeStore, notice
       throw new Error(`unexpected dynamic import ${specifier}`)
     },
   })
-  await module.link(async (specifier) => makeModule(nodeModules[specifier]))
+  const hostSubmodules = new Map()
+  const loadHostSubmodule = async (specifier) => {
+    if (hostSubmodules.has(specifier)) return hostSubmodules.get(specifier)
+    const subUrl = new URL(specifier, sourcePath)
+    const subCode = Object.hasOwn(submoduleOverrides, specifier)
+      ? submoduleOverrides[specifier]
+      : nativeFs.readFileSync(subUrl, 'utf8')
+    const subMod = new vm.SourceTextModule(subCode, {
+      context,
+      identifier: subUrl.href,
+      initializeImportMeta(meta) { meta.url = subUrl.href },
+    })
+    hostSubmodules.set(specifier, subMod)
+    await subMod.link(async (dep) => {
+      if (dep.startsWith('./host/')) return loadHostSubmodule(dep)
+      return makeModule(nodeModules[dep])
+    })
+    await subMod.evaluate()
+    return subMod
+  }
+  await module.link(async (specifier) => {
+    if (specifier.startsWith('./host/')) return loadHostSubmodule(specifier)
+    return makeModule(nodeModules[specifier])
+  })
   await module.evaluate()
   const webServer = { port: webPort, register(spec) { routes.set(spec.path, spec); return () => routes.delete(spec.path) } }
   const ctx = {
@@ -3005,10 +3028,12 @@ console.log('PASS RELIABILITY: F5 no clock or periodic reads until enabled, one 
 
 {
   // 用测试夹具在排程与请求之间复制对象，模拟相同的计划经序列化后再交接。
-  const copied = code.replace('async function scheduleOnce(options = {}) {',
+  const restartServicePath = new URL('./host/restart-service.js', sourcePath)
+  const restartServiceCode = nativeFs.readFileSync(restartServicePath, 'utf8')
+  const copied = restartServiceCode.replace('async function scheduleOnce(options = {}) {',
     '$&\n    if (options.scheduled) options.scheduled = { ...options.scheduled }')
-  assert.notEqual(copied, code, 'fixture copied the scheduled argument')
-  const h = await scheduleFixture({ schedRestartAt: '09:00' }, { hostCode: copied, spawnError: 'EACCES' })
+  assert.notEqual(copied, restartServiceCode, 'fixture copied the scheduled argument')
+  const h = await scheduleFixture({ schedRestartAt: '09:00' }, { submoduleOverrides: { './host/restart-service.js': copied }, spawnError: 'EACCES' })
   await h.tick(scheduleStart + 61_000)
   assert.equal(h.spawnCount(), 1)
   assert.equal((await h.status()).restartRequest.state, 'terminal')

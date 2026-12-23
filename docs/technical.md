@@ -177,6 +177,262 @@ DSH 做改动对比时会在系统临时目录留下快照副本，异常退出�
 `hideNodeInspectorStored`）；打开时先扫一遍现有节点，再用 MutationObserver 盯后续挂载（按钮可能比插件晚出现），
 关闭时只恢复带我们标记的节点。**只隐藏这个悬浮按钮**，不改它的功能，`Ctrl+Shift+.` 仍可打开开发者工具。
 
+#### 与 Claude 风格主题（dsh-claude-style）共存（2026-12-20）
+
+Claude 风格主题（本机 0.23.4）的「页脚接管」（`body[data-dsh-claude-footer-takeover]`）会重新排侧栏底部：
+`.wtg9ga_footArea > .wtg9ga_footerActions` 被设成 `0×0`、字号 0；`sidebar.footer.action` 里的入口被主题的 JS 打上
+`data-dsh-claude-footer-entry` + `data-dsh-claude-footer-hidden`（`display:none !important`），再 clone 一份静态副本
+放进左下角账号弹层（`.dsh-claude-account-inject` → `button.dsh-claude-popover-item`）。
+
+**最终做法（用户 2026-12-20 傍晚「进账号菜单太麻烦」、随后「账号菜单的点击不要进面板，想用账号菜单重启按钮的人也要能用」后定稿）：**
+
+1. 侧栏底部的入口留在原地（CSS 恢复显示，和默认主题一样点两次确认）。
+2. 账号弹层里不再用主题那份静态镜像，换成我们自己的**实时**重启项（同样两步确认、文字跟着状态变）。
+
+- **底部入口恢复显示**（`lib/client.js` 的 `CSS` 数组末尾两条，均以 `html body[data-dsh-claude-style][data-dsh-claude-footer-takeover]` 开头，
+  默认主题不可能命中；选择器前加 `html` 是为了在同为 `!important` 时压过主题规则的特异度）：
+  - `… [data-dsh-claude-part~="foot-area"]>[data-dsh-claude-part~="footer-actions"]{display:flex;align-items:center;flex-wrap:wrap;gap:4px;position:static;width:auto;height:auto;margin:0;padding:0;font-size:14px;line-height:normal;overflow:visible}`
+    把主题清零的 footer-actions 恢复成普通横排容器（用的是主题自己写在节点上的 part 标记，不依赖宿主 CSS Modules 散列类名）。
+  - `… .dshdr-foot[data-dsh-claude-footer-hidden]{display:flex !important}` 让带主题 hidden 标记的 `.dshdr-foot` 仍然显示（属性保留）。
+    细轨（`data-rail="1"`）下照旧是 36×36 圆形图标、隐藏文字。
+  - 主题若升级改了这套标记/机制：规则不命中 → 回到主题隐藏的状态，此时下面的账号弹层兜底仍有效。
+- **账号弹层里的实时重启项**（`probeClaudeMenu(trigger, menu)`；`probe()` 里 `skinRedrawsMenu(menu)` 为真时走它）：
+  主题的静态镜像 `button.dsh-claude-popover-item[data-action-index]` 的 `__dshActivator` 指向 `.dshdr-foot` 里的按钮 →
+  用这个引用认出它并 `display:none` + `aria-hidden`。然后在 `.dsh-claude-account-inject` 的账号名头部
+  `.dsh-claude-account-popover-header` 之后插入 `createAccountRestartItem(seed.className)`（与默认主题账号菜单同一个工厂：
+  `role=menuitem`、沿用宿主「设置」项的 class、订阅 `restartStore`、点击 `press()`）。idle「重启应用」→ 第一次点 `phase=warn`
+  「稍等…」900ms（`WARN_ARM_MS`）→「仍要重启？」红色可点 → 超时回 idle；无任务时 `confirm`「确认重启？」。
+  菜单不关（我们自己的按钮 `stopPropagation`，不经过主题那个「先 close 再 click」的监听）。
+  菜单关闭（aria-expanded=false / 节点被移走）时 `cleanup`：取消订阅、移除节点、恢复镜像的 `display` 并 `disconnect` observer。
+  注入失败/中途失效时镜像仍在（可见）→ 它的点击走兜底 `footerClickFromClaudeMirror()`（主题接管且
+  `.dsh-claude-account-inject` 在 DOM 里 → `openPanelByLayout()` 开重启面板，总比看不见的两步确认强）。
+- 底部按钮直接点（弹层没开）→ `action.press()`：第一次变红（`--dsw-alias-state-error-primary`，Claude 主题下是 #f25a5a），再点才执行。
+- 其它外观不用特例：主色、警告色、成功色、卡片底色、字号都走官方 token（Claude 主题把主色改成 #d97757，我们自动跟随）。
+  设置页文案不变（入口还在底部，「点两次直接重启」仍准确）。
+
+#### 解耦重构：ClaudeTheme 逻辑模块 + 共用外观函数（2026-12-21 晚）
+
+单文件约束：宿主只下发一个 client.js，没有构建步骤，boot-regression.mjs 断言 lib/ 只有 client.js / helper.cjs / index.js / sweep.js 四个文件，smoke.mjs 断言 client.js 只注册 1 个 factory —— 所以主题适配不能做成独立文件，而是做成**同一文件内的逻辑模块**。
+
+- **第一刀**（lib/client.js §5.5，ClaudeTheme IIFE）：私有常量（TAKEOVER_ATTR / STYLE_SCOPE / PART_ATTR / 各主题选择器 / 两条 STYLE_RULES）、buildItemDecorator(seed)（从原生项提取包裹层、图标、文字的类名与 part，返回装饰回调）；对外窄接口 { styleRules, isActive, footerClickFromMirror, ownsMenu, probeMenu }。通用代码只通过接口调用：CSS 数组 ...ClaudeTheme.styleRules()、SidebarRestartAction.onClick 调 ClaudeTheme.footerClickFromMirror()、probe() 调 ClaudeTheme.ownsMenu(menu) / ClaudeTheme.probeMenu(trigger, menu, hooks)；active.claude 改为通用字段 active.themed。createAccountRestartItem(baseClass, decorate) 不再感知主题（去掉 themeOptions 与 data-dsh-claude-part 硬编码），Claude 的包裹层/类名由 decorate 回调组装；默认主题不传 decorate 时 DOM 与返回值不变。ClaudeTheme 之外的运行时代码没有 Claude 专属选择器或名字（仅保留历史说明注释）。
+- **第二刀**（共用外观）：DANGER_COLOR、entryLabelOf(action, entry)、entryAppearanceOf(action, entry) 返回 {label, phase, disabled, busy, danger, color, title}（entry ∈ account / footer / header）；HeaderRestartButton、SidebarRestartAction、createAccountRestartItem 三个入口都改用这个纯函数，只负责挂位置与绑点击。footer 的 label 仍走 footerLabelOf(action)（默认主题与 Claude 主题同样切字）。
+- 测试接缝：client-harness.mjs 暴露 entryAppearanceOf（window.__testEntryAppearanceOf）；issue3-regression.mjs A2 从源码文本 grep 改为行为断言（account/footer/header 的 confirm/warn danger=true、color 匹配 state-error-primary、idle 不染；并真实点击账号菜单注入项验证染色）。
+- 验证：lint 0 错；npm test 全过（客户端 307、issue3 5、label-order 2 等）；无头 Chrome 真机冒烟：底部入口与账号菜单注入项的外观/点击/两步确认与解耦前一致（注入项包裹层、菜单行等距 32、点击后「稍等…」→「仍要重启？」）。
+
+#### 全量结构重构（2026-12-21 深夜，Antigravity He）
+
+目标：继续把通用逻辑按「逻辑模块 + 窄接口」抽离，降低后续开发维护成本；**不改对外行为**。仍受单文件限制：客户端只能同文件内 IIFE 模块；宿主 index.js（ESM）与 helper.cjs（CJS）是真文件。
+
+**客户端 lib/client.js（8130 行）**：
+- §3 `I18n` IIFE（L196–1213）：冻结的 zh/en 字典 + `t()`；文案逐字未改。
+- §4 纯文案/判定 helper 按域分组 4.1–4.5（守卫解析 / 状态与交互 / 无障碍与播报 / 时间与定时 / 等待与结果），只归位。
+- §5 `Prefs` IIFE（L2023–2468）：入口开关缓存/一次迁移 + `hideContact`、`hideInspector` 两套 DOM hider。
+- §5.5 `ClaudeTheme`（保留原样）。
+- §6 `Styles` IIFE（L2681–3179）：`CSS_TAG_ID`、CSS 表（含 `...ClaudeTheme.styleRules()` 拼接）、幂等注入。
+- §7 `HostApi` IIFE（L3180–3553）：fetch / status / prefs / restart / ack 等请求层。
+- §8 `createRestartStore` 状态机核心保持原样（按其自述：风险最高，不动）。
+- §10：`Views` 命名空间（actions / header / footer / panel / settings / overlay）；`createAccountMenu(deps)`（L7640 起，通用账号菜单模块，含原生注入 + 主题分支衔接，返回 `{start, setTraceEnabled}`）；`createEntryRegistry(deps)`（L7933 起，入口注册/开关/对账/清理，返回 `{switches, stored, applyEntries, clearEntries, safeInject, reconcileStatus, dispose}`）；claude 之外的 `footerLabelOf` / `entryAppearanceOf` 仍通用。
+
+**宿主 lib/index.js（4923 → 4004 行）**：新增 `lib/host/` 四个 ESM 子模块（`boot-regression` 白名单精确列出这 4 个文件）：
+- `lib/host/schedule-core.js`（250 行）：SCHED_* / WAIT_MAX_MS、localDateOf / localTimeOf / scheduleConfigOf / scheduleDecision / schedulePlan / nextSchedule* / waitingDecision 等定时与等待纯函数。
+- `lib/host/platform.js`（239 行）：pickCookieDatabasePath / platformUnsupported / trustRequest / admitFence / rejectionFence / createPlatformFence / describeFenceRefusal / describeProcess / describeFileError / lockAgeMs / staleLockDecision 等平台与安全栅栏。
+- `lib/host/records.js`（150 行）：RESTART_RECEIPT_WINDOW_MS / OP_SCHEMA / OP_STAGES、restartReceipt / writeJsonAtomic / isRecoveryEligible / interruptedSummaryOf / opSummary / sweepSummaryOf / appendCappedLog。
+- `lib/host/settings.js`（51 行）：ENTRY_KEYS / readEntries / persistedEntriesOf / readSettingsFromFile / writeSettingsCheckedToFile。
+- `lib/index.js` 保留全部导出：`__test`、`apply`、`inject`（`__test` 58 个键不变）；`apply()` 内部的闭包状态机（waiting/countdown/paused/executing、定时轮询、sweep 控制等）**没有**工厂化，仍是一个闭包（约 2707 行）——这是刻意保留的风险边界。
+
+**lib/helper.cjs**：只加了 8 行分区注释（G1–G8：常量与平台约定 / 监听端口解析 / 进程身份与树 / 窗口探测与系统通知 / 认证 Cookie / 操作记录校验 / 脱敏与确认 / 启动主流程），逻辑未动。**lib/sweep.js** 原样未动。
+
+**测试/守卫改动**：`scripts/boot-regression.mjs` 白名单放宽为 `lib/` = `client.js, helper.cjs, host, index.js, sweep.js` 且 `lib/host/` 必须恰好是那 4 个文件（仍是严格白名单）；`scripts/host-regression.mjs` 与 `scripts/wallclock-countdown.mjs` 的 VM 加载器加 `loadHostSubmodule` 真实加载 `./host/*.js`（不是桩）；其余测试文件未改（client-regression / issue3 / label-order / opt02 / account-menu-dom / client-harness 保持）。
+
+**验收（主会话独立执行）**：`node --check` 全部文件 OK；`npm run lint` 0 错；`npm test` 退出码 0（smoke 142、client 307 含 ok 305/306/307、issue3 5、label-order 2、boot 6、opt02 7、withinBudget true；日志 `%TEMP%/dshdr-npm-test-20261221-full-refactor.log`）；`node --input-type=module -e "import('./lib/index.js')"` 在真实 Node 解析成功（exports: __test, apply, inject；__test 58 键）。无头 Chrome 真机冒烟（GUI 56277，Claude 主题）：底部入口 268×42 idle「重启应用」→ 点一次「稍等…」→「仍要重启？」红色；重载后账号菜单注入项 wrapper `i9XceG_itemWrap` / `menu-item`、h32、pad 2px 7px、radius 6、图标 i9XceG_itemIcon 灰色、文字 i9XceG_itemLabel，三行 top 993/1025/1057 等距 32；点注入项菜单保持打开「稍等…」→「仍要重启？」。已重载恢复 idle。
+- 仍未提交、版本 0.6.4、未发版；无头 Chrome 已关闭。
+
+#### 第二阶段结构重构：宿主 apply() 工厂化 + helper 拆模块（2026-12-21 深夜，Antigravity He）
+
+目标：把上一轮保留的两块硬骨头做掉——宿主 lib/index.js 的 apply() 大闭包、lib/helper.cjs 拆成真实模块；**不改对外行为**。
+
+**宿主 `lib/index.js`（4004 → 1916 行）**，apply() 从 2707 行缩到约 614 行，新增 5 个 `lib/host/` 子模块（`boot-regression` 白名单新增并精确列出）：
+- `lib/host/diagnostics.js`（190 行）：`createDiagnosticsService(deps)` → `{diagnosticsText}`。
+- `lib/host/sweep-service.js`（291 行）：`createSweepService(deps)` → `{sweepDeleteEnabled, sweepEnabled, runSweep, runDeleteSweep, getLast, isRunning, cancelActive, onDeleteToggle, clearBatch, startStartupScan, dispose}`（sweep 状态：sweepLast、sweeping、sweepingKind、sweepControl、sweepActiveBatch、sweepDeleteEpoch）。
+- `lib/host/restart-service.js`（597 行）：`createRestartService(deps)` → `{getRequest, setRequest, getPriority, enterPriority, leavePriority, isRestartPreempting, probePid, restartLockPid, restartLockState, lockReclaimable, syncEffectiveOpState, restartState, restartBusy, preparing, hasActiveRequest, clearWaiting, finishRequest, requestSnapshot, armRequest, pauseRequest, waitingRestart, captureInterrupted, scheduleOnce, cancelRequest}`；持有 `restartRequest` / `requestTimer` / `restartPriority` 等状态，重置回调由 index.js 传入。
+- `lib/host/schedule-service.js`（417 行）：`createScheduleService(deps)` → `{getState, isUnavailable, isRollbackFailed, getOfferedOccurrences, schedLog, readScheduleSettings, saveSchedState, postponeMatches, scheduleClockContext, rememberOfferedOccurrences, occurrenceOf, scheduleNextView, scheduleRecord, scheduleOutcome, reconcilePendingSchedule, scheduleTick, syncScheduleTimer, restorePendingWait, dispose}`（sched_* 状态与 schedule 定时器）。
+- `lib/host/routes.js`（832 行）：`createHostRoutes(deps)` → `{admitSettingsWrite, registerRoutes, registerCommands}`；含 `diagnosticsHandler` / `statusHandler` / `settingsHandler` / `scheduleHandler` / `historyHandler` / `restartHandler` / 更新/重启等处理函数与 7 组 `ctx.webServer.register`、命令注册。
+- `lib/index.js` 保留：常量、`export const inject`、`apply()`（创建服务并接线、注册路由、返回清理）与 `__test`（58 键，导出名与含义不变）。
+- 刻意保留在 index.js 原处的：`authCookieHealth`（`prune: settings.authCookiePrune === true`）、`executionRefusal`、`scheduleExecution`（`options.force === true` 与 `pruneState` 语义与 authCookieHealth.prune 耦合）、以及 pendingCountdown 等少量共享状态（`syncScheduleTimer`、`restartReceipt` 捕获、`ctx.effect` dispose 收尾等）。
+
+**`lib/helper.cjs`（3069 → 1316 行）+ `lib/helper/`（5 个 CJS 子模块）**：主流程 `performRestart`、`start`、`module.exports`（41 个导出，与拆分前逐字一致）保留在 helper.cjs；子模块：
+- `relaunch.cjs`（285 行）：normalizePath / tokenizeCommandLine / tokenizePosix / readSystemProxy / readSystemProxyDarwin / applyProxyPolicy / launchEnvFrom / relaunchArgs* / leftoverPids。
+- `process.cjs`（480 行）：parseNetstatListeners / parseLsofListeners / processStartMs / descendantProcesses / sameProcessIdentity / missingProcessIdentityFields / processIdentityComplete / parseIntOrNaN / collectIncompleteStats / processIdentityState / identityConflictsOf / inspectSingleTargetProcess / processOf / hostTreeOf / queryApplicationProcesses(Detailed) / verifyTargetProcessForShutdown / queryProcessesPosix(Detailed)。
+- `window.cjs`（480 行）：waitForWindowShown* / probeRelaunchWindow* / NOTICE_REASONS / toastScript / sendWindowsNotice / sendMacNotice / platformNoticeSender / createNoticeStore。
+- `cookies.cjs`（223 行）：AUTH_COOKIE_KEEP / PRUNE_RETRY_MS / authCookieSample / pruneStaleAuthCookies / checkAuthCookies / writeAuthCookieResult / checkAuthCookiesInWindow / pickCookieDatabasePath。其中 checkAuthCookiesInWindow 的 Worker 入口从 `__filename` 改为 `path.join(path.dirname(__filename), '..', 'helper.cjs')`，确保仍走 `lib/helper.cjs`（那里的 workerData.authCookieCheck 分支在 helper.cjs 主入口里）。
+- `records.cjs`（418 行）：TERMINAL_OP_RESULTS / validateOpRecord / parseOpRecordRaw / validateAckRecord / parseAckRecord / validIsoMs / mergeOpUpdate / buildHostAckRecord / projectOpWithAck / redactHandoffFile。
+- helper 子模块之间依赖方向：process ← relaunch ← window；cookies → records（无循环）。清理了已迁出的 3 个未使用变量。
+
+**测试/守卫**：`scripts/boot-regression.mjs` 白名单更新为 `lib/` = `client.js, helper, helper.cjs, host, index.js, sweep.js` 且 `lib/host/` = 9 个文件、`lib/helper/` = 5 个文件（仍严格）；`scripts/engine-regression.mjs` 增加 `makeLocalCjsLoader`，fakeRequire 遇到 `./helper/*.cjs` 在 VM 沙箱内解析真实文件；`scripts/host-regression.mjs` 增加 `submoduleOverrides` 以便用例仍能把「复制 schedule 参数」的夹具注入 `lib/host/restart-service.js`，并把 3 个纯函数用例改为对抽取后模块做等价断言；`scripts/wallclock-countdown.mjs` 加载器上一轮已支持 `./host/*.js`。`lib/client.js`、`lib/sweep.js`、`lib/host/{platform,records,schedule-core,settings}.js` 本轮未动。
+
+**主会话独立验收（2026-12-21 23:56–）**：全部改动源文件 `node --check` OK；`npm run lint` 0；`npm test` 退出码 0（日志 `%TEMP%/dshdr-npm-test-20261222-phase2.log`：smoke 142、client 307 含 ok 305/306/307、issue3 5、label-order 2、boot 6、opt02 7、withinBudget true）；真实 Node：`import('./lib/index.js')` → exports `__test,apply,inject`，`__test` 58 键；`require('./lib/helper.cjs')` 导出 41 键，与 HEAD 原版逐项相同（无 missing/added）。`lib/client.js` 本轮未改（无头真机冒烟沿用上一轮结果：本轮不重复）。
+
+#### 第三阶段结构重构（收尾）+ 标题栏等待/取消 UI 修复（2026-12-22 凌晨）
+
+**第三阶段重构（Antigravity He，主会话独立验收通过）**：
+- 客户端 `lib/client.js`（8130 → 7970 行）：§8 拆为 §8.1 `RestartStateCore`（纯状态形状/迁移/轮询判定，无 DOM/网络/定时器）与 §8.2 `createRestartStore`（副作用层：轮询、定时器、请求、toast、恢复回执），store 对外 API/字段不变。§10 组件拆出 `RestartPanelCore` / `BehaviorFormCore` / `SweepCore` / `SettingsCore` 等纯逻辑 Core 模块 + 薄视图组件；`Views` 导出名不变。
+- 宿主：`lib/index.js` 1916 → 1741 行；`lib/host/routes.js` 832 → 431 行；新增 `lib/host/settings-write.js`（`createSettingsWriter(deps)`，接走 `admitSettingsWrite`）与 `lib/host/execution-service.js`（`createExecutionService(deps)` + `adoptLegacySettings` / `recordStartupHostAck`，接走 apply() 残留的 `executionRefusal` / `scheduleExecution` / authCookieHealth 等）。`lib/host/` 现 11 个文件；`lib/helper/` 新增 `flow.cjs`（1026 行，`performRestartCore` 按阶段拆分），`lib/helper.cjs` 1316 → 187 行（薄壳 + 41 个导出不变）。
+- `scripts/boot-regression.mjs` 白名单更新：`lib/host/` 11 个文件、`lib/helper/` 6 个文件（仍严格精确）。其它测试脚本本轮未改。
+- 验证：node --check 全部通过；lint 0；npm test 退出 0（smoke 142、client 281、issue3 5、label-order 2、boot 6、opt02 7、withinBudget true）；真实 Node import：exports `__test,apply,inject`、`__test` 58 键；`require('./lib/helper.cjs')` 41 键。
+
+**标题栏等待态「取消」UI 修复（2026-12-22 01:0x，主会话直接修改）**：
+- 用户反馈：标题栏里一个孤立的「×」和「等待中」看不出关联，不知道 × 是取消这次重启等待。
+- `lib/client.js` `HeaderRestartButton`：可取消态（waiting/countdown/paused）把主状态按钮与取消按钮包进同一个 `div.dshdr-header-wait` 药丸（`data-waiting="1"`，1px 内边距、9px 圆角、warn 色 14% 混合底），顺序改为「状态在前、取消在后」；取消按钮不再纯图标，显示 `CancelGlyph(12)` + 可见文字「取消」/「Cancel」（新 i18n 键 `cancelWaitingShort`；`title`/`aria-label` 仍为「取消等待」/「Cancel waiting」，点击语义不变）；等待态可见文案 `labelWaiting` 改为「重启等待中」/「Waiting to restart」（`ariaWaiting` 仍保持「等待中」/「Waiting」4 字以内，避免被皮肤当行标题拉长——smoke 4 字约束）。
+- CSS：`.dshdr-header-wait` 药丸规则、`.dshdr-header-wait>.dshdr-trigger--cancel` 文字按钮规则、`.dshdr-cancel-label`；`.dshdr-header-state` max-width 由 72px 放宽到 120px（窄容器 48→84px）以容纳「Waiting to restart」，仍保持有界截断（H6 断言同步更新）。
+- `scripts/client-regression.mjs`：更新 H6 宽度断言；新增 H7（等待态主按钮与取消按钮同处 `.dshdr-header-wait` 分组、取消带可见文字、等待文案点明重启；中英文各验一遍；idle 无分组）。客户端回归 280 → 281 条。
+- 真机验证（新宿主 pid 19844 + 新客户端，无头 Chrome 连 GUI 61560）：等待态标题栏药丸为琥珀色胶囊「↻ 重启等待中 | ✕ 取消」（主按钮 88×24、取消按钮 53×24、组内间距 1px、同色 rgb(245,158,11)）；真实点击「取消」→ 宿主返回 `waiting:false, state:terminal, reason:cancelled, executed:false`，标题栏恢复 idle「重启」。
+
+#### 标题栏等待态定稿：「悬停变取消」（2026-12-22 上午，主会话直接修改；取代同日的药丸方案）
+
+- 用户反馈与选型：先说「× 与 等待中 没关联」，药丸方案被评「有些违和」；对比候选后用户提出——就在原来那个按钮的基础上，鼠标移上去变成「取消」。
+- `lib/client.js` `HeaderRestartButton`：可取消态（waiting / countdown / paused）标题栏只渲染**一个**按钮（原来的主状态按钮，`data-header-main="1"`），并带 `data-cancel-on-hover="1"`。平时显示状态词（`重启等待中` / `5s` / `已暂停`，英文 `Waiting to restart`）；鼠标悬停或键盘聚焦（`:focus-visible`）时原地换成「✕ 取消」（英文 `✕ Cancel`）并出现淡琥珀底。`disabled` 在可取消态改为 false；`onClick` 指向 `action.cancelWait`（paused 带 ask 时走既有 `choice=cancel` 语义）；`aria-label` = 取消等待；`title` = 原详细提示 + ` · 点击取消这次重启等待`（新 i18n 键 `headerCancelWaitHint`）。执行中/不可撤回态仍 disabled，普通态仍走 `action.press` 两步确认。面板与侧栏底部主按钮的锁定语义不变。
+- CSS：`.dshdr-trigger[data-cancel-on-hover="1"]` 用 `display:inline-grid` 把「图标+状态」与「✕ 取消」两层叠在同一个格子里（取消层 `grid-column:1 / span 2`），按钮宽度取两者较宽者——悬停时宽度不变（实测 88→88px），不会缩宽导致指针掉出而闪跳。悬停/聚焦时状态层 `visibility:hidden;opacity:0`、取消层显示；`color`/`background` 保持琥珀色。`.dshdr-hc-cancel-label` 是可见文字。旧的 `.dshdr-header-wait` / `.dshdr-trigger--cancel` / `.dshdr-cancel-label` 药丸规则已删除。`ariaWaiting` 仍「等待中」四字以内（smoke 约束）；`labelWaiting` = 重启等待中 / Waiting to restart；`cancelWaitingShort` = 取消 / Cancel。
+- 测试（`scripts/client-regression.mjs`）：H1 锁定态断言改为 `data-cancel-on-hover === "1"` 且 enabled；H7 重写为：等待态标题栏只有一个 `.dshdr-trigger`、是原主按钮、带悬停标记且可点、aria-label 是取消语义、内层有可见取消文字、点击只发一次 `cancelWait=1`、空闲态无该标记无取消层；W1/W4 改断言标题栏按钮可点且发取消（paused 带 ask 走 `choice=cancel`），面板/侧栏仍 disabled；W3 改为点标题栏等待按钮发一次取消请求且不进入 confirm。H4/H5 仍通过（headerCancelButton 通过 aria-label 命中主按钮）。
+- 验证：node --check OK；`npm run lint` 0；`npm test` 退出 0（日志 `%TEMP%/dshdr-npm-test-20261222-hover.log`：smoke 142、client 281 等）。真机（GUI 54326，Claude 主题，无头 Chrome）：常态按钮 88×26 琥珀色文字「↻ 重启等待中」；真实 mouseMoved 悬停后：状态层 visibility hidden / opacity 0，取消层显示为「✕ 取消」+ 淡琥珀底（12%），按钮仍 88×26（无位移、无闪跳），aria-label「取消等待」；真实点击 → 宿主 `waiting:false, state:terminal, reason:cancelled, executed:false`，按钮回 idle（52×26、灰色「重启」）。截图：`E:\AgentWork\dsh-desktop-restart\claude-skin-20261220\crop\hover-normal-crop.png`（常态）/ `hover-hover-crop.png`（悬停）；选型示意 `header-options.png`。
+
+#### 取消等待体验二轮打磨（2026-12-22 上午，用户选定「全部都可以试试」）
+
+在「悬停变取消」基础上一次做完：取消反馈 + 防误触冷却 + 淡入淡出动效 + 首现提示 + 文案/无障碍补全 + 侧栏底部入口一致化 + 触屏兜底。
+
+- **取消成功后的短暂反馈与冷却**（store 层）：`RestartStateCore.INITIAL_STATE.cancelFlash=false`；`reduceSendResult` 在 `cancelled === true` 时 patch `cancelFlash:true` 并返回 `cancelFlash:true` → `createRestartStore().send()` 调 `startCancelFlash()`：置 `cancelFlash=true` 并用 `window.setTimeout` 在 `CANCEL_FLASH_MS`（1500ms）后复位（`stop()` 清理计时器；`send()` 起始与 `cancelled:false` 均复位为 false）。`getSnapshot()` 暴露 `cancelFlash`。标题栏与侧栏底部在 `cancelFlash===true` 时渲染「✓ 已取消」（`CheckGlyph` + `headerCancelled` 文案，绿色 `state-success-primary`，`data-cancel-flash="1"`，`aria-label=已取消`、`aria-disabled="true"`），不挂 `onClick` → 1.5 秒内连点无效（防误触：避免刚取消、鼠标还在原处又点成重启确认）。
+- **悬停文案 / 无障碍**：悬停层由「取消」改为「取消等待 / Cancel waiting」（复用 `cancelWaiting`，删掉不再用的 `cancelWaitingShort`）；可取消态 `aria-label = 取消等待 · <状态>`（如「取消等待 · 等待中」「取消等待 · 倒计时 5s」「Cancel waiting · Paused」），原来只剩动作、听不到状态的问题补上；`title` 仍为详细提示末尾追加「· 点击取消这次重启等待」（`headerCancelWaitHint`）。
+- **动效**：状态层/取消层由 visibility 硬切改为 opacity 淡入淡出（.12s），悬停/聚焦时加 90ms 延迟（鼠标路过不闪），悬停底色由 12% 降到 10% 琥珀并带 90ms 延迟 + .14s 淡入；按钮宽度仍用 inline-grid 叠层取较宽者（实测 88→88px 不抖）。`prefers-reduced-motion:reduce` 下新过渡全部关掉。
+- **首现提示（可发现性）**：`HeaderRestartButton` 用 `React.useState/useEffect` 监听 `cancellable` 由 false→true：挂 `data-cancel-peek="1"` 约 `HEADER_PEEK_MS`（1400ms），期间 CSS 显示「✕ 取消等待」+ 10% 琥珀底并淡出状态词；到点移除属性后淡回「重启等待中」。空闲/非可取消态无 peek。
+- **侧栏底部入口一致化**：`SidebarRestartAction` 在可取消态不再 disabled（`data-cancel-on-hover="1"`）；`entryLabelOf("footer")` 在可取消态返回 `labelWaiting`（「重启等待中 / Waiting to restart」）——与标题栏一致；悬停/聚焦时 CSS 隐藏 `.dshdr-glyph-wrap`+`.dshdr-foot-label` 显示「✕ 取消等待」层（宽版带文字；细轨模式 `[data-rail="1"]` 隐藏文字只留图标）；点击走 `action.cancelWait`（paused 带 ask → `choice=cancel`，既有语义）；取消后同样显示「✓ 已取消」（1.5s 冷却）；`aria-label`/`title` 同样带上动作+状态与提示。新增纯函数 `isCancellable(action)` 供标题栏/侧栏/`entryLabelOf` 共用。
+- **触屏兜底 / 减淡背景**：`@media (hover:none)` 下可取消态标题栏常显取消层（opacity:1、状态层 opacity:0）；悬停底色 12%→10%。
+- **测试**：`scripts/client-regression.mjs` — `visibleStatusTexts` 跳过 `.dshdr-hc-cancel` 动作层（不再被当成状态词重复计数）；H7 仍验悬停变取消；新增 H8 验 peek 属性 1.4s 后消失、点击取消后 `data-cancel-flash` +「已取消」+ `onClick===undefined`（冷却）+ aria 宣布已取消 + 1.5s 后恢复可点、并验 aria-label 含动作与状态、侧栏底部入口 `data-cancel-on-hover`/文案/点击发取消。R5/W1/W4 跟随侧栏底部新行为更新（不再断言其 disabled；W1 增点侧栏底栏发 `cancelWait=1`）。客户端回归 281→282 条。
+- **验证**：`node --check`/`npm run lint` 0；`npm test` 退出 0（日志 `%TEMP%/dshdr-npm-test-20261222-opt.log`：smoke 142、client 282、issue3 5、label-order 2、boot 6、opt02 7、withinBudget true）。真机（GUI 54326，Claude 主题，无头 Chrome；真实 API 造等待态）：(1) 进入等待态 ~58ms 时 `data-cancel-peek=1`，取消层 opacity→1、底色淡入到 10% 琥珀；~1417ms 后 peek 移除并淡回状态词；(2) 悬停：60ms 时无变化（延迟生效），360ms 时状态层 opacity 0 / 取消层 opacity 1、底色 10%、宽仍 88px、aria-label「取消等待 · 等待中」；(3) 侧栏底部入口等待态文字「重启等待中」琥珀色，悬停后取消层显示带 10% 底；(4) 真实点击 → 180ms 内显示绿色「✓ 已取消」（`data-cancel-flash=1`、aria-label 已取消、aria-disabled true），冷却期内第二次真实点击无效；~1.5s 后回普通「重启」（52×26 灰）。宿主状态：`waiting:false, state:terminal, reason:cancelled, executed:false`，无遗留等待。截图：`crop/opt-normal.png`、`opt-hover-crop.png`、`opt-flash-crop.png`、`opt-footer-normal.png`、`opt-footer-hover-crop.png`、`opt-after.png`。
+
+#### 字号修正：取消层文字跟随各自入口（2026-12-22 中午，用户反馈）
+
+用户反馈「取消等待」的字号不一致，尤其是侧栏底部入口。根因：`.dshdr-hc-cancel-label{font-size:12px;line-height:18px}` 全局写死 12px —— 标题栏按钮本来就是 12px/18px 没问题，但侧栏底部按钮是 14px/22px，悬停后的「取消等待」小了 2px。
+修法：改为 `.dshdr-hc-cancel-label{font-size:inherit;line-height:inherit;white-space:nowrap}`，字号/行高跟随所在入口按钮（标题栏 12px/18px、侧栏底部 14px/22px）。H8 增加 CSS 断言防止回退（不再硬编码 font-size）。真机复测（GUI 54326）：header state 12px/18px、header cancel label 12px/18px；footer label 14px/22px、footer cancel label 14px/22px（悬停实测文字尺寸 56×22、按钮仍 268 宽）。npm test 全过（client 282）。截图：crop/font-footer-hover-crop.png、font-header-hover-crop.png。
+
+#### 悬停提示精简（2026-12-23 上午，用户反馈「提示文字有点长」）
+
+- 现象：可取消态（等待/倒计时/已暂停）标题栏/侧栏底部按钮的 title（原生 tooltip）是「等待中：自 … 已等 N 秒（最长 30 分钟…） 正在等：… · 最晚 … 自动取消（30 分钟总期限） · 点击取消这次重启等待」，三行太长。
+- 修法：`HeaderRestartButton` 与 `SidebarRestartAction` 在可取消态的 `title` 只留一句 `t("headerCancelWaitHint")`（「点击取消这次重启等待」/「Click to cancel this restart wait」，中文 10 字）；不再拼等待详情/在等谁/最晚取消。等待详情仍在面板里（waitingLine），读屏仍可通过 aria-label（「取消等待 · 状态」）与 aria-describedby 拿到状态与守卫信息；非可取消态的 title 不变。
+- 测试：H1 锁定态 title 断言改为「可取消态短提示（英文 33 字符以内）」；R5 countdown/paused 的 title 断言改为短提示，倒计时秒数/暂停状态改由 aria-label 断言（仍保留在 aria-label）；其它不动。客户端回归 282 条全过；npm test 退出 0（日志 `%TEMP%/dshdr-npm-test-20261223-tooltip.log`）。真机（无头 Chrome，等待态）：footerBadge title=「点击取消这次重启等待」10 字，aria-label=「取消等待 · 等待中」。
+
+#### 账号菜单等待态也改为「取消等待」（2026-12-23 上午，用户反馈「为什么这里是锁定的？」）
+
+- 根因：账号菜单注入项走 `entryAppearanceOf(action,"account")` → `entryLabelOf` 的 account 分支仍用旧 `labelOf(action)`（等待/倒计时/暂停态返回 `labelLocked`「已锁定」），且 `createAccountRestartItem` 里 `button.disabled = view.disabled`（`isDisabled` 在可取消态为 true）、点击固定 `press()` → 显示为禁用的「已锁定」。
+- 修法：`entryLabelOf` 的 account 分支在 `isCancellable(action)` 时返回 `t("cancelWaiting")`（「取消等待 / Cancel waiting」）；`createAccountRestartItem` 的 `render()` 中 `button.disabled = cancellable ? false : view.disabled`、`button.title = cancellable ? t("headerCancelWaitHint") : view.title`；click 监听里 `isCancellable(snapshot)` → `snapshot.cancelWait()`，否则 `press()`。账号菜单是动作列表（不是常驻入口），所以直接显示动作「取消等待」而不是悬停变取消；面板主按钮仍是「已锁定」+ 独立取消按钮，标题栏/侧栏底部仍是悬停变取消。
+- 测试：新增 H9（accountMenuDOM 夹具：等待态注入项文字为「取消等待」、disabled 不为 true、title 为短提示、点击只发一次 `cancelWait=1`）。client 回归 282→283；`npm run lint` 0；`npm test` 退出 0（日志 %TEMP%/dshdr-npm-test-20261223-account.log：smoke 142、client 283 等）。
+- 真机（GUI 64377，Claude 主题，无头 Chrome）：打开账号菜单，注入项显示「↻ 取消等待」白色可点（h32、cursor pointer、title「点击取消这次重启等待」）；真实点击 → 宿主 `waiting:false, state:terminal, reason:cancelled, executed:false`，菜单保持打开、项回到「重启应用」。截图：crop/account-cancel-crop.png。
+
+#### 修复：取消后立刻点重启，标题栏显示成「重启 已取消」（2026-12-23 上午，用户截图）
+
+- 现象：取消等待的绿色「✓ 已取消」闪示结束后，按钮回「重启」；这时点一下进入确认态（红），标题栏却显示「重启 已取消」两个词并排（截图），悬停提示仍是「确认重启：5 秒内再点一次立即生效」。
+- 根因（两处叠加，旧代码就有的状态残留，被新的取消流程暴露）：① 取消成功后 store 的 `message` 保留为「已取消请求；没有执行重启。」；`press()` 进入 confirm 只写 `{phase:"confirm", confirmAt}`，没清 `message`。② `RestartStateCore.reduceStatus` 每次状态轮询都会把宿主报的上一轮终态 `request.message` 写回 `message`（`if (request?.state==="terminal" && request.executed===false) message = request.message`），确认态期间照样覆盖。③ `entryLabelOf("header")` 在 `action.message !== "" && action.phase !== "warn"` 时把 message 当结果词（「已取消」），且 `HeaderRestartButton` 在该条件下同时渲染 header-name「重启」→ 两个词并排。
+- 修法：`press()` 进入 confirm 时 `update({ phase: "confirm", confirmAt, message: "" })`；`reduceStatus` 的终态 message 回填加上条件 `!["confirm","warn","restarting"].includes(phase)` —— 本轮交互（确认/警告/重启中）期间不用上一轮的终态 message 覆盖。空闲/结果态行为不变（取消后仍显示「已取消」闪示，面板仍显示终态说明）。
+- 测试：新增 H10（离线夹具：等待 → 取消 → 闪示结束回「重启」→ 首击进入 confirm 显示「确认重启？」→ 触发一次 `refresh()`（宿主仍报 terminal/cancelled + 旧 message）→ 标题栏仍是「确认重启？」，不含「已取消」，store message 为空，title 为确认提示）。client 回归 283→284；lint 0；npm test 退出 0（日志 `%TEMP%/dshdr-npm-test-20261223-stale.log`）。
+- 真机（无头 Chrome，GUI 64377，等待态）：悬停点取消 → 「已取消」闪示 → 1.5s 后回「重启」→ 再点一下（有任务在跑，走 warn 分支）→「稍等…」→「仍要重启？」；期间 `window focus` 刷新 + 自然轮询回来，标题栏都保持「仍要重启？」，不再出现「重启 已取消」；warn 过期后自动回 idle「重启」，宿主 `waiting:false, state:terminal, reason:cancelled, executed:false`。无任务的 confirm 分支由 H10 覆盖。截图：crop/stale-1-cancelled.png、stale-2-confirm.png、stale-3-after-refresh.png。
+
+#### 状态残留同类问题全面扫描与修复（2026-12-23 下午）
+
+由「取消后点重启 → 重启 已取消」扩散排查 `RestartStateCore` 与各入口文案逻辑，找出并修复 4 个同类点（均在 `lib/client.js` `reduceStatus` / `entryLabelOf`）：
+
+1. **error 态被旧终态 message 覆盖**：send 失败（500/409 等）后 phase=error、message=本次错误文案；若宿主此时仍报上一轮 `restartRequest` 为 terminal/cancelled，`reduceStatus` 的终态 message 回填会把「已取消请求；没有执行重启。」写回 message（错误信息丢失）。修：回填排除列表加入 `"error"`（`!["confirm","warn","restarting","error"].includes(phase)`）。另：`entryLabelOf("header")` 的短词「已取消」只認 `message === t("waitingCancelled")`（或空闲态的过期取消请求），不再因旧 `request.reason === "cancelled"` 把本轮错误消息标成「已取消」（错误时显示「操作结果」，tooltip 是真实错误文案）。
+2. **warn 态守卫文案被轮询清掉**：第一击进入 warn 时 message=守卫说明（「有任务正在运行…连点两次即强制执行…」）；轮询若带上一轮 terminal op（如上次重启的 result=ok 长期留在 status.restartOp），`if (TERMINAL_OP_RESULTS.includes(op.result)) message = ""` 会清空 message，面板 `warnConfirmLineOf` 的守卫原因随之消失；`state.request terminal→idle` 那条也会清 message。修：reduceStatus 开头判 `interactivePhase = ["confirm","warn","restarting"].includes(phase)`，上述清 message 条件加 `!interactivePhase`。
+3. **取消闪示盖住新等待**：取消成功后的 1.5s「✓ 已取消」闪示（`cancelFlash`）期间，若宿主侧又来了新的等待请求（定时到点 / 另一窗口发起），按钮仍显示「已取消」且 onClick 被冷却屏蔽。修：`reduceStatus` patch 带 `cancelFlash`：`available && (preExecution || status.waiting === true)` 时清假；否则保持 `state.cancelFlash`。计时器照旧。
+4. **宿主侧等待出现时本地 confirm/warn/done 相位残留**：本地已武装「确认重启？」(5s) 或「仍要重启？」(15s) 期间，宿主出现 waiting/countdown/paused/executing 请求（定时开始 / 另一窗口），phase 仍为 confirm/warn（红色 danger），标题栏会红着显示「重启等待中」；done 相位也会保留绿色。修：`reduceStatus` 里 `resetWarn = available && phase === "warn" && (!guardStillActive || preExecution)`，并新增 `resetConfirm = available && (phase === "confirm" || phase === "done") && preExecution`；`resetWarn || resetConfirm` 时 phase→idle、message→""（同时 patch `armed:false, warnAt:0`，resetConfirm 时 `confirmAt:0`）。
+
+排查过、确认无同类问题的：`armed/warnAt/confirmAt` 生命周期、`pauseOwner/forceOwner` 的 patch 归零、账号菜单（isCancellable → 取消等待/可点）、面板 `labelOf` 的 transient 相位优先、`submissionUncertain` 的过期回收、定时/历史/Cookie/清理等其它模块无此状态耦合。
+
+测试：新增 S1–S4 四条回归（`DSHDR_STALE_CASE`）覆盖上述 4 点（错误文案保留 / warn 文案保留 / 新等待撤下闪示 / 等待撤销 confirm+warn 相位）。client 回归 284→288；`npm run lint` 0；`npm test` 退出 0（日志 `%TEMP%/dshdr-npm-test-20261223-scan2.log`：smoke 142、client 288 等）。真机冒烟（无头 Chrome，GUI 64377）：API 造等待态 → 标题栏「重启等待中」+ 悬停可取消、aria-label「取消等待 · 等待中」、title「点击取消这次重启等待」；点取消 → 闪示「已取消」、宿主 terminal/cancelled/executed:false；测完无挂起。
+
+#### 账号菜单注入项与 Claude 主题原生菜单项对齐（2026-12-21）
+
+用户 2026-12-21 截图（红框圈出账号弹层三条「重启应用 / 设置 / 退出登录」）指出还是没弄好。实测差异（无头 Chrome 量 DOM）：
+Claude 主题只给它认得的原生菜单结构套样式 —— `body[data-dsh-claude-style] :is([data-dsh-claude-account-menu],…) .i9XceG_itemWrap:where(…) > [role="menuitem"]`
+（min-height 32px、padding 2px 7px、gap 8px、border-radius 6px、font-size 13px/20px）以及带类名 `i9XceG_itemIcon`（16×16、颜色 `--dsw-alias-label-secondary`=rgb(190,182,184)）、
+`i9XceG_itemLabel` 的子元素。我们上一版把 `button.i9XceG_item` 直接插在 `.dsh-claude-account-inject` 里：没有 `.i9XceG_itemWrap` 包裹层、图标/文字也没有类名 →
+吃的是宿主旧规则（行高 34px、padding 6px 8px、gap 6px、border-radius 12px、图标 14×14 白色 rgb(253,253,253)），看起来比「设置」「退出登录」高一截、图标偏亮偏小、圆角也大。
+另外主题把我们页脚里的两段 sr-only 文字（`PhaseAnnouncement` 的 aria-live 和 `aria-describedby` 的 hint）也镜像成了两个 `.dsh-claude-popover-embed` 占位块（各约 4px 高 + 4px margin），
+夹在「重启应用」和「设置」之间，多出约 12px 的空隙 —— 截图里「重启应用」与「设置」间距明显大于「设置」与「退出登录」。
+
+修法（`lib/client.js`）：
+
+- `createAccountRestartItem(baseClass, options)` 加可选第二参数：`{wrap:true, wrapClass, wrapPart, iconClass, iconPart, labelClass, labelPart}`。
+  传了就建一个 `div` 包裹层（`wrap.className = wrapClass`、`data-dsh-claude-part = wrapPart`），把 `button` 放进去，图标/文字分别加 `iconClass`/`labelClass` 与对应 part；返回 `{root, button, dispose}`（`root` 是包裹层或裸按钮）。
+  **默认主题不传 options → 结构、类名、返回值与原来逐字节一致**（仍是裸 `button.i9XceG_item` 直接进 viewport）。
+- `probeClaudeMenu`：从原生菜单项 `seed`（设置）取 `seed.className`、`seed.parentElement.className`（`i9XceG_itemWrap`）及其 `data-dsh-claude-part`（`menu-item`），
+  从 `seed` 里取图标/文字节点的类名与 part（`i9XceG_itemIcon`/`menu-item-icon`、`i9XceG_itemLabel`/`menu-item-label`），传给工厂；
+  注入的是 `item.root`（包裹层），位置仍在 header 之后。
+- 主题镜像的两个 sr-only embed：`probeClaudeMenu` 里 `hideEmbeds()` 把「内部含 `.dshdr-sr-only`」的 `.dsh-claude-popover-embed` 设 `display:none` + `aria-hidden=true`（记进 `hidden`，关闭时恢复）；
+  observer 除了 body 还观察 `inject`（childList, subtree），主题若重新生成 embed 也会被重新隐藏。我们自己的 sr-only 原文仍在页脚按钮旁（aria-live / aria-describedby 的 id 都在原节点上），读屏不受影响。
+- 没有改主题插件；没有动默认主题的菜单结构。
+
+验证（无头 Chrome + 真实 Claude Style 0.23.4，1920×1240 视口 / 截图 1898×1142）：
+
+- 修复前：`ours {h:34, pad:"6px 8px", gap:"6px", radius:"12px", icon:"14×14 rgb(253,253,253)"}`；`settings {h:32, pad:"2px 7px", gap:"8px", radius:"6px", icon:"16×16 rgb(190,182,184)"}`；
+  rows top：重启应用 971→1005、设置 1025→1057、退出登录 1057→1089（中间两个 embed 在 1007 和 1017）。放大截图 `crop/live-bottom-left-2x.png`（与用户截图同区域）。
+- 修复后：`ours {h:32, pad:"2px 7px", gap:"8px", radius:"6px", icon:"16×16 rgb(190,182,184)", label:"13px/20px rgb(253,253,253)"}` 与 settings 完全一致；
+  rows top：993→1025、1025→1057、1057→1089（三条等距 32px，embeds display:none）。截图 `crop/fixed-bottom-left-2x.png`（idle，三条对齐）、`crop/fixed-menu-warn-2x.png`（点一次后「仍要重启？」红色、有 hover 底、行高仍 32、菜单未关）。
+  真实鼠标点注入项一次 → `稍等…`（disabled）→ 约 0.9s 后 `仍要重启？` 红色可点；随后已重载清掉待确认状态（底部 idle）。
+- 回归：`CLAUDEMENU20261220` 断言新结构（root 在 header 之后、`wrapClass === seed.parentElement.className`、`data-dsh-claude-part="menu-item"`、图标/文字类名与 part、两个 embed 被隐藏、点击后 warn→仍要重启？、关闭后恢复镜像与 embed 且 observer/订阅清理）。
+  `issue3-regression.mjs` B1 改为断言包裹层挂在皮肤容器里且类名为宿主菜单包裹层类名。夹具 `account-menu-dom.mjs` 的 claude 场景补上原生项的主题类名/part 与带 sr-only 的 embed；`matches` 支持 `~=` 属性选择器。
+  `npm run lint` 0 错；`npm test` 退出码 0（2026-12-21 19:0x：冒烟 142、客户端 307、boot 6、issue3 5、label-order 2、十条链全过；日志 `%TEMP%/dshdr-npm-test-20261221.log`）。
+- 仍未提交、版本仍 0.6.4、未发版。
+
+#### 与 Claude 主题相关改动的边界（2026-12-21 用户问「退出主题会有什么影响」）
+
+| 改动 | 作用域 | 退出 Claude 主题后 |
+| --- | --- | --- |
+| CSS 末尾两条恢复页脚显示（footer-actions 恢复 flex、.dshdr-foot 去掉 hidden 效果） | 仅 `html body[data-dsh-claude-style][data-dsh-claude-footer-takeover]` 下命中 | 规则不再匹配，零影响 |
+| `probeClaudeMenu`（账号弹层注入实时重启项、隐藏主题镜像与 sr-only embed） | 仅当菜单里存在 `.dsh-claude-account-inject`（主题重绘时才有） | 不触发；原生菜单走原 `probe()`，账号菜单回归用例覆盖 |
+| `createAccountRestartItem` 的 wrap/icon/label 选项 | 只有 Claude 分支传 options；默认不传 → 结构与改动前一致 | 无影响 |
+| `footerClickFromClaudeMirror` 兜底（弹层开着时点底部按钮→开面板） | 需 takeover 属性 + `.dsh-claude-account-inject` 存在 | 不触发，仍 `action.press` |
+| `footerLabelOf` 确认态改字 | **两种主题都生效**（入口自身的通用行为；用户 2026-12-21 澄清「一开始设计就是这样」） | 照样改字（默认主题与 Claude 主题一致） |
+| `account-menu-dom.mjs` / `client-harness.mjs` / `issue3-regression.mjs` | 仅测试夹具与用例 | 不影响运行 |
+
+结论：所有主题专属逻辑都以「Claude 主题的 DOM 标记存在」为前提；退出主题后我们的代码路径与 0.6.4 相同（只多一个无害的判空检查）。
+
+#### 会话标题栏「后台任务 N」按钮（2026-12-21 排查，不是重启插件）
+
+用户截图问「这块地方有后台任务时会把左边的东西往右挤、过渡不够流畅，是哪个插件带来的」。查证：
+
+- **来源：DSH 宿主自带**（`@deepseek-ai/dsh-client-ui-session-panel`，源码 `SessionPanelToggle.tsx` + `.module.css`，类名散列 `bHt3XG_*`）。
+  `button.bHt3XG_trigger[data-session-panel-toggle]` 是「会话面板」开关；`data-running` 时显示流光描边；面板收起时把各活动源的
+  `island`（图标 + 标题 + 计数）展开显示 —— 其中 `data-plugin="@deepseek-ai/dsh-client-ui-jobs"` 那一段就是「后台任务 2」。
+  宿主包不在 profile node_modules（内嵌在 app.asar 的 dsh/node_modules/@deepseek-ai/ 下），也不是任何第三方插件注入的。
+- Claude 主题（dsh-claude-style 0.23.4）确实接管了这排视图标签：`[data-dsh-view-tabs-taken="inline"] [data-dsh-view-tabs]`
+  被设成 `position:absolute; right: var(--dsh-view-tabs-inline-right)`，变量由主题 JS 在每次 `schedule` 测量后写成内联样式
+  （`--dsh-view-tabs-inline-right / top / space`），没有 CSS transition。宿主按钮自己的宽度动画是 `grid-template-columns 0fr→1fr`
+  `--motion: 400ms cubic-bezier(.2,0,0,1)`（`.bHt3XG_collapse`），所以按钮本身平滑变宽；但主题的视图标签是绝对定位靠 JS 重算 right，
+  两步不是同一帧：实测点击后 0~80ms 标签不动（x=1438/1511 视阶段），~120ms 主题把 right 从 203px 改成 130px 时标签整组瞬移
+  （1511→1438 或反向），按钮 28→101px 却在 100~250ms 平滑展开。这就是「左边的东西被往右挤、过渡不流畅」的观感。
+- 对照：临时摘掉主题 body 标记（模拟默认主题）后，视图标签是普通流式布局，按钮变宽时标签在同一 flex 行里跟随，没有绝对定位跳变；
+  所以这个观感是 Claude 主题的 view-tabs 定位方式造成，不是重启插件、也不是宿主按钮。
+- 建议：这是主题（dsh-claude-style）的领域，我们不改主题插件；可反馈主题作者让 `--dsh-view-tabs-inline-right` 带过渡或改用流式布局。
+  重启插件与本次改动无关。
+
+#### 侧栏底部入口的二次确认文案（2026-12-20 晚）
+
+用户反馈：底部入口在二次确认时「只是变颜色而已」。**2026-12-21 用户澄清：这个改字「本来就是要在默认下的啊，我一开始设计的时候就是这样」**
+—— 这是入口自身的通用行为，不是 Claude 主题特例。`footerLabelOf(action)` **不判断主题**，默认主题与 Claude 主题同样切文字：
+确认相关的瞬时态：`warn` → `armed ? 仍要重启？ : 稍等…`，`confirm` → `确认重启？`，`restarting` → `重启中…`；
+空闲、等待/倒计时/暂停与终态（done/error/unknown…）仍固定「重启应用」。英文同源（Confirm? / Anyway? / Hold on… / Restarting…）。
+`FOOTLABEL20261220` 回归（ok 307）对**两种主题**（默认 / Claude 页脚接管）各断言一遍：idle 名不变、空闲首击 `confirm` 显示「确认重启？」、
+忙碌首击 `warn` 先「稍等…」再「仍要重启？」、英文 `Confirm?`。
+
+验证：`CLAUDE20261220`（ok 305）断言两条 CSS 规则只在 Claude 接管作用域内、底部按钮在主题下仍 `action.press`（`confirm`）、默认主题不变；
+`CLAUDEMENU20261220`（ok 306，夹具 `accountMenuDOM('claude')` 复刻主题弹层结构：header + embed + 带 `__dshActivator` 的镜像 + 原生菜单项）
+断言：注入 1 项且在 header 之后、主题镜像 `display:none`+`aria-hidden`、class 与设置项一致、点击后 `warn` 且共享冷却、
+900ms 后「仍要重启？」、关闭后节点/observer/订阅清理且镜像 `display` 恢复。无头 Chrome（9333，真实 Web GUI + Claude Style 0.23.4，1698×1102）实测：
+重载后未做任何注入，`.dshdr-foot` 即 `display:flex` 268×42；CDP 真实鼠标点底部按钮 → `phase=warn`、颜色 rgb(242,90,90)、不弹面板；
+打开账号菜单 → 主题静态镜像 `display:none`，我们的实时项「重启应用」在账号名下方（`claude-menu-live-idle.png`）；
+点它 → 菜单保持打开、项变红「稍等…」→ 约 900ms 后「仍要重启？」（`claude-menu-live-armed.png`）→ 超时回 idle；Esc 关闭后再开仍注入一次、无残留；
+收起侧栏 → 36×36 圆形图标。证据：`E:\AgentWork\dsh-desktop-restart\claude-skin-20261220\fixed-footer-real.png`、`fixed-footer-warn.png`、`fixed-footer-rail.png`、`claude-menu-live-idle.png`、`claude-menu-live-armed.png`。
+（更早一版只把副本点击改成开面板、设置页加「收进账号菜单」说明——已被取代；默认主题自始至终未改。）
+旧契约 `scripts/issue3-regression.mjs` 的 B1 原为「皮肤正在重绘菜单时不得注入按钮」，2026-12-20 晚改为「实时项注入皮肤容器内部、不抢 viewport 首位、仍 role=menuitem」；B1b（皮肤在但没重绘→照常注入原生菜单）与 B2（无皮肤）不变。
+
 ---
 
 ### 常见问题
@@ -673,7 +929,7 @@ DSH 附带这个实验性 bundle（默认关闭，可在「插件 → 更多 →
 - **0.6.4 的优化（二）**（rc.4，2026-12-18 晚实现，0.6.4 收录）：① **被打断清单** —— 重启真正执行的那一刻把正在生成的会话标题 / id、后台任务名与计数写进 op 的 `interrupted`，重启回来后（面板）显示「这次重启时被打断的工作：…」，并说明不会自动恢复；会话名可点回原会话。② **等空闲更明白** —— 等待行列出正在等的会话 / 后台任务名；新增「这轮答完就重启」按钮（只等发起时正在生成的轮次结束，不等排队消息和后台任务；对应 `waitTurn=1`）。③ **轻提示加「查看详情」** —— 重启完成的轻提示带按钮，点一下收起并切到重启面板，停留 6 秒（原来 3 秒）。④ **守卫提示里的会话名可点** —— 经官方 `uiWorkspace.openSession` 跳回该会话。顺带修正：任务快照按 job id 去重（`jobs.list(caller)` 会把未归属任务同时列在全局与各会话列表里，以前会重复计数）。**这些新界面与新等待模式都还没有真机验证**。
 - **0.6.4 的第三批**（2026-12-19~20，rc.4）：设置 → 重启桌面应用 → 附带功能 新增「隐藏右下角的『NodeJS 诊断』按钮」开关（`hideNodeInspector`，默认关；按内置 inspector 的 8 种语言 aria-label 或 `*_launcher` 类名识别 `shell.overlay` 里的圆形悬浮按钮并隐藏，只藏按钮、`Ctrl+Shift+.` 仍可打开开发者工具；MutationObserver 跟踪晚挂载节点）。2026-12-20 用户真机截图已看到该开关显示「已隐藏」。另按用户要求把「插件重启历史」一行从「附带功能」组挪到「重启行为」组末尾（纯显示顺序）。其余新开关行为只有离线用例。
 - **此前的 Windows 候选版本**已验证倒计时取消、任务结束后只重启一次、定时推迟与规则变更提示、21 项快照预览和清理、历史趋势与诊断摘要。macOS 的完整重启链路在早期版本上验证过。
-- **离线冒烟测试（142 项，其中 5 项仅 Windows）**：与宿主、客户端、helper（进程/快照行为）等十条回归测试链一起覆盖 `helper` 探活三态（含 `EPERM`/`EACCES` 保锁防双启动）、关停前目标身份局部复核（明确身份冲突优先拒绝且不重查、无关行缺字段不连坐、纯缺字段单次瞬态 `unknown` 重试、其余查询维持严格整表）、无回执期间监听表失败有界退避探测、`op`/`ack` 单写者与严格时间/身份校验、新协议防误选 `9230`、一次性 `previewId` 与 6 秒确认/撤销闭环、真白名单枚举诊断、取消与绑定、失败回滚、重试、多语言（含运行中与仅排队消息区分及排队等待引导、快照预览/删除无矛盾与撤权失败不误报、并发预览/扫描防卡死、超 20 项候选精确剩余计数、`windowMs`/`readyWaitMs`/阶段累计与诊断 3 条抽样口径统一、趋势仅绘制有效成功样本及全 `0ms` 最低可见高度、`rule-changed` 取消与持平中位数表达）、跨实例隔离、锁接管与预览保护；2026-12-18 新增守卫明细名字用例（会话标题 / 后台任务名、重复 label 去重、`sessionTitle` 缺失或抛错不拖垮计数）与「这一轮」判据 / 被打断清单收口用例（`turnWaitPending`、`interruptedSummaryOf`、`runningSessions` 的 id 与 `turnSeq`）。客户端回归 304 条（脚本逐条输出 `ok 1` 到 `ok 304`；中间那句 `all 280 client regression checks passed` 是脚本里早先的里程碑打印，不是总数）另覆盖：面板开/关的守卫轮询档位、窗口隐藏暂停与切回恢复、`/status` 与 409 两种来源的名字展示与中英文案、Toast 只弹一次 / 缺组件不崩、执行态不重复弹「正在重启…」、快捷键默认键位 / 只开面板 / 缺 layout 时 blocked / 注册冲突不拖垮挂载；以及第二批的会话名点击跳转（中英、无 id 不出死链接、缺服务不抛）、被打断清单的中英文案与点击回会话、等待行名单 / 「这轮答完」专用文案、只等这一轮的按钮出现条件与请求参数、轻提示「查看详情」按钮 / 6 秒停留 / 「正在重启…」不带按钮；2026-12-19 的「隐藏 NodeJS 诊断按钮」四条（默认不藏 / 写失败不隐藏 / 成功后隐藏并跟踪后来挂载的节点 / 关掉恢复 / 无关按钮不碰、缓存启动即生效、宿主权威覆盖、内置 8 种语言 aria-label 与中英文开关文案）；2026-12-20 `LAYOUT20261220`（「插件重启历史」已移到「重启行为」组末尾，仍在「附带功能」下的只有 Cookie 健康、遗留快照预览和两个隐藏开关）。宿主回归新增 `QUICKWAIT-20261218` 三条（只等捕获的轮次、排队消息与后台任务不耽误；倒计时期间新开的轮次不打断；`waitTurn` 与 `now` 互斥 400）与 `/status guard.details.sessions`、`restartOp.interrupted` 的落盘/透传断言，以及 `hideNodeInspector` 的保存 / 回读 / 非法值 400 / 混写 400 断言。CI 在 Ubuntu Node 20/22/24 与 Windows Node 24 上跑这些检查。
+- **离线冒烟测试（142 项，其中 5 项仅 Windows）**：与宿主、客户端、helper（进程/快照行为）等十条回归测试链一起覆盖 `helper` 探活三态（含 `EPERM`/`EACCES` 保锁防双启动）、关停前目标身份局部复核（明确身份冲突优先拒绝且不重查、无关行缺字段不连坐、纯缺字段单次瞬态 `unknown` 重试、其余查询维持严格整表）、无回执期间监听表失败有界退避探测、`op`/`ack` 单写者与严格时间/身份校验、新协议防误选 `9230`、一次性 `previewId` 与 6 秒确认/撤销闭环、真白名单枚举诊断、取消与绑定、失败回滚、重试、多语言（含运行中与仅排队消息区分及排队等待引导、快照预览/删除无矛盾与撤权失败不误报、并发预览/扫描防卡死、超 20 项候选精确剩余计数、`windowMs`/`readyWaitMs`/阶段累计与诊断 3 条抽样口径统一、趋势仅绘制有效成功样本及全 `0ms` 最低可见高度、`rule-changed` 取消与持平中位数表达）、跨实例隔离、锁接管与预览保护；2026-12-18 新增守卫明细名字用例（会话标题 / 后台任务名、重复 label 去重、`sessionTitle` 缺失或抛错不拖垮计数）与「这一轮」判据 / 被打断清单收口用例（`turnWaitPending`、`interruptedSummaryOf`、`runningSessions` 的 id 与 `turnSeq`）。客户端回归 307 条（脚本逐条输出 `ok 1` 到 `ok 307`；中间那句 `all 280 client regression checks passed` 是脚本里早先的里程碑打印，不是总数）另覆盖：面板开/关的守卫轮询档位、窗口隐藏暂停与切回恢复、`/status` 与 409 两种来源的名字展示与中英文案、Toast 只弹一次 / 缺组件不崩、执行态不重复弹「正在重启…」、快捷键默认键位 / 只开面板 / 缺 layout 时 blocked / 注册冲突不拖垮挂载；以及第二批的会话名点击跳转（中英、无 id 不出死链接、缺服务不抛）、被打断清单的中英文案与点击回会话、等待行名单 / 「这轮答完」专用文案、只等这一轮的按钮出现条件与请求参数、轻提示「查看详情」按钮 / 6 秒停留 / 「正在重启…」不带按钮；2026-12-19 的「隐藏 NodeJS 诊断按钮」四条（默认不藏 / 写失败不隐藏 / 成功后隐藏并跟踪后来挂载的节点 / 关掉恢复 / 无关按钮不碰、缓存启动即生效、宿主权威覆盖、内置 8 种语言 aria-label 与中英文开关文案）；2026-12-20 `LAYOUT20261220`（「插件重启历史」已移到「重启行为」组末尾，仍在「附带功能」下的只有 Cookie 健康、遗留快照预览和两个隐藏开关）；同日 `CLAUDE20261220`（Claude 风格主题页脚接管时，用只在该主题生效的 CSS 把侧栏底部入口恢复显示、仍走 `action.press` 两步确认；账号弹层里主题镜像的副本点一下改为打开重启面板、`phase` 不被静默武装；默认主题不受影响、设置页文案不变）；`CLAUDEMENU20261220`（Claude 账号弹层里注入实时重启项、藏起主题静态镜像、关闭时清理并恢复）；`FOOTLABEL20261220`（底部入口二次确认时文字跟着切换：确认重启？/稍等…→仍要重启？，空闲与终态仍为「重启应用」）。宿主回归新增 `QUICKWAIT-20261218` 三条（只等捕获的轮次、排队消息与后台任务不耽误；倒计时期间新开的轮次不打断；`waitTurn` 与 `now` 互斥 400）与 `/status guard.details.sessions`、`restartOp.interrupted` 的落盘/透传断言，以及 `hideNodeInspector` 的保存 / 回读 / 非法值 400 / 混写 400 断言。CI 在 Ubuntu Node 20/22/24 与 Windows Node 24 上跑这些检查。
 - **本轮未充分验证**的场景包括 macOS 真机、仅有排队消息时的提示、部分候选删除失败、读屏软件、逐帧视觉稳定性、菜单键盘导航和各主题的窄屏布局。离线测试与桌面端实测分开统计。
 - 核心重启要求 Node.js ≥ 20；Cookie 健康检查要求 Node.js ≥ 22.16（`node:sqlite`），
   低版本自动跳过该功能。

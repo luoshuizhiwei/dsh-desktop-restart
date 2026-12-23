@@ -16,9 +16,15 @@ export function accountMenuDOM(scenario = 'normal') {
       const owned = String(node.className ?? '').split(/\s+/u).filter(Boolean)
       if (!owned.includes(cls[1])) return false
     }
-    for (const match of selector.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/gu)) {
-      if (!node.attributes.has(match[1])) return false
-      if (match[2] !== undefined && node.getAttribute(match[1]) !== match[2]) return false
+    // 2026-12-21：支持 ~= （主题/插件用 data-dsh-claude-part~="menu-item-icon" 这类空格分隔 token 选择器）。
+    for (const match of selector.matchAll(/\[([^\]=~*^$|]+)(?:([~*^$|]?=)"([^"]*)")?\]/gu)) {
+      const name = match[1], op = match[2], expected = match[3]
+      if (!node.attributes.has(name)) return false
+      if (expected === undefined) continue
+      const actual = String(node.getAttribute(name) ?? '')
+      if (op === '~=') { if (!actual.split(/\s+/u).includes(expected)) return false }
+      else if (op === '*=') { if (!actual.includes(expected)) return false }
+      else if (actual !== expected) return false
     }
     return true
   }
@@ -42,6 +48,7 @@ export function accountMenuDOM(scenario = 'normal') {
     }
     remove() { if (this.parentElement) { this.parentElement.children = this.parentElement.children.filter(n => n !== this); this.parentElement = null } }
     get firstElementChild() { return this.children[0] ?? null }
+    get nextSibling() { if (!this.parentElement) return null; const i = this.parentElement.children.indexOf(this); return this.parentElement.children[i + 1] ?? null }
     contains(node) { return node === this || this.children.some(child => child.contains(node)) }
     get isConnected() { return this === body || this.parentElement?.isConnected === true }
     get textContent() { return this.ownText + this.children.map(n => n.textContent).join('') }
@@ -120,6 +127,38 @@ export function accountMenuDOM(scenario = 'normal') {
   if (scenario === 'staged') { itemWrap.remove(); contactWrap.remove() }
   if (scenario === 'footer-only') { for (const child of [...viewport.children]) child.remove() }
   if (scenario === 'no-presentation') viewport.removeAttribute('role')
+  // 2026-12-20：Claude 风格主题「重绘账户区」时的账号弹层形态（v0.23.4 实测结构）：
+  // 主题在 viewport 最前面插入 .dsh-claude-account-inject，里面依次是账号名头部、
+  // 我们的 sr-only 文本镜像（embed）、一份静态的「重启应用」镜像按钮（点击先关菜单、
+  // 再把点击转给 __dshActivator 指向的页脚原按钮），以及另一段 sr-only 镜像。
+  // 原生菜单项（Settings / Sign out…）仍由宿主渲染在容器后面。
+  let claudeInject = null
+  let claudeHeader = null
+  let claudeMirror = null
+  let claudeBadge = null
+  let claudeEmbed0 = null
+  let claudeEmbed2 = null
+  if (scenario === 'claude') {
+    // 2026-12-21：按真实主题 DOM 补齐原生项的结构（主题样式只认 .i9XceG_itemWrap > [role=menuitem]
+    // 以及带 data-dsh-claude-part 的图标/文字类名）；embed 里装的是我们页脚的 sr-only 文本。
+    seed.className = 'i9XceG_item'
+    itemWrap.className = 'i9XceG_itemWrap'; itemWrap.setAttribute('data-dsh-claude-part', 'menu-item')
+    const seedIcon = new Node('span'); seedIcon.className = 'i9XceG_itemIcon'; seedIcon.setAttribute('data-dsh-claude-part', 'menu-item-icon'); seedIcon.setAttribute('aria-hidden', 'true')
+    const seedLabel = new Node('span'); seedLabel.className = 'i9XceG_itemLabel'; seedLabel.setAttribute('data-dsh-claude-part', 'menu-item-label'); seedLabel.textContent = '设置'
+    seed.ownText = ''; seed.appendChild(seedIcon); seed.appendChild(seedLabel)
+    claudeInject = new Node('div'); claudeInject.className = 'dsh-claude-account-inject'
+    claudeHeader = new Node('div'); claudeHeader.className = 'dsh-claude-account-popover-header'; claudeHeader.textContent = '23254'
+    claudeEmbed0 = new Node('div'); claudeEmbed0.className = 'dsh-claude-popover-embed'; claudeEmbed0.setAttribute('data-embed-index', '0')
+    const sr0 = new Node('span'); sr0.className = 'dshdr-sr-only'; sr0.textContent = '有任务正在运行'; claudeEmbed0.appendChild(sr0)
+    claudeMirror = new Node('button'); claudeMirror.className = 'dsh-claude-popover-item'; claudeMirror.setAttribute('data-action-index', '1'); claudeMirror.textContent = '重启应用'
+    const foot = new Node('div'); foot.className = 'dshdr-foot'
+    claudeBadge = new Node('button'); claudeBadge.className = 'dshdr-foot-badge'; foot.appendChild(claudeBadge)
+    claudeMirror.__dshActivator = claudeBadge
+    claudeEmbed2 = new Node('div'); claudeEmbed2.className = 'dsh-claude-popover-embed'; claudeEmbed2.setAttribute('data-embed-index', '2')
+    const sr2 = new Node('span'); sr2.className = 'dshdr-sr-only'; sr2.textContent = '有任务正在运行（1 项）；点两次仍可重启'; claudeEmbed2.appendChild(sr2)
+    claudeInject.appendChild(claudeHeader); claudeInject.appendChild(claudeEmbed0); claudeInject.appendChild(claudeMirror); claudeInject.appendChild(claudeEmbed2)
+    viewport.insertBefore(claudeInject, viewport.firstElementChild)
+  }
   const document = {
     head, body,
     createElement: tag => new Node(tag),
@@ -138,6 +177,7 @@ export function accountMenuDOM(scenario = 'normal') {
   function clickTrigger() { for (const fn of docListeners.get('click') ?? []) fn({target:trigger}) }
   return {
     document, MutationObserver, menu, material, viewport, itemWrap, footer, separator, seed, trigger, backing,
+    claudeInject, claudeHeader, claudeMirror, claudeBadge, claudeEmbed0, claudeEmbed2,
     clickTrigger, notify, insertEvents,
     dispatchKey(event) { for(const fn of docListeners.get('keydown') ?? []) fn(event) },
     prependHostItem({beforeInjected=false, deliver=true} = {}) {

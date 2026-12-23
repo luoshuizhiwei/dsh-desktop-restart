@@ -45,7 +45,11 @@ for (const root of new Set(packageRoots.map((path) => realpathSync(path)))) {
   assert.ok(existsSync(join(selected, pkg.exports['./client'].default)), `客户端产物不存在：${root}`)
   // 2026-10-23 事故：lib/ 里多一份 package.json 会让 "./lib/client.js" 被解析成 lib/lib/client.js
   const libEntries = readdirSync(join(root, 'lib')).sort()
-  assert.deepEqual(libEntries, ['client.js', 'helper.cjs', 'index.js', 'sweep.js'], `lib/ 目录必须只含 4 个运行文件；实际：${libEntries.join(', ')}`)
+  assert.deepEqual(libEntries, ['client.js', 'helper', 'helper.cjs', 'host', 'index.js', 'sweep.js'], `lib/ 目录必须只含允许的运行文件、host/ 与 helper/；实际：${libEntries.join(', ')}`)
+  const helperEntries = readdirSync(join(root, 'lib', 'helper')).sort()
+  assert.deepEqual(helperEntries, ['cookies.cjs', 'flow.cjs', 'process.cjs', 'records.cjs', 'relaunch.cjs', 'window.cjs'], `lib/helper/ 目录必须只含允许的助手子模块；实际：${helperEntries.join(', ')}`)
+  const hostEntries = readdirSync(join(root, 'lib', 'host')).sort()
+  assert.deepEqual(hostEntries, ['diagnostics.js', 'execution-service.js', 'platform.js', 'records.js', 'restart-service.js', 'routes.js', 'schedule-core.js', 'schedule-service.js', 'settings-write.js', 'settings.js', 'sweep-service.js'], `lib/host/ 目录必须只含允许的宿主子模块；实际：${hostEntries.join(', ')}`)
   console.log(`  ok    包布局：${root}`)
 }
 

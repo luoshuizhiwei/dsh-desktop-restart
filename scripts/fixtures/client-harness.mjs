@@ -44,10 +44,12 @@ function makeHarness(fetchHandler, options = {}) {
   // 2026-12-18：页面可见性（最小化 / 切到别的应用）。默认可见；用例用 setVisibility 切换。
   const env = { visibility: options.visibility ?? 'visible' }
   const document = options.dom?.document ?? {
-    querySelector: () => options.existingStyle ? style : null,
+    querySelector: (selector) => selector === ".dsh-claude-account-inject"
+      ? (options.claudeAccountInject === true ? {} : null)
+      : (options.existingStyle ? style : null),
     createElement: () => style,
     head: { appendChild() {} },
-    body: { querySelectorAll: () => options.menuItems ?? [] },
+    body: { querySelectorAll: () => options.menuItems ?? [], hasAttribute: (name) => options.claudeFooterTakeover === true && name === "data-dsh-claude-footer-takeover" },
     querySelectorAll: () => (options.menuItems ?? []).filter(item => item.attributes.has('data-dshdr-hidden')),
     get visibilityState() { return env.visibility },
   }
@@ -104,7 +106,9 @@ function makeHarness(fetchHandler, options = {}) {
   const fetch = (url, options = {}) => String(url).includes('recoveryOnly=1')
     ? recoveryHandler(url, options)
     : fetchHandler(url, options)
-  vm.runInNewContext((options.source ?? source).replace("const restartStore = createRestartStore();", "const restartStore = createRestartStore(); window.__testRestartStore = restartStore; window.__testUseRestart = useRestart;"), {
+  vm.runInNewContext((options.source ?? source)
+    .replace("const restartStore = createRestartStore();", "const restartStore = createRestartStore(); window.__testRestartStore = restartStore; window.__testUseRestart = useRestart;")
+    .replace("openPanelByLayout = () => {", "window.__testEntryAppearanceOf = entryAppearanceOf; openPanelByLayout = () => {"), {
     window,
     document,
     MutationObserver: options.dom?.MutationObserver,
@@ -193,6 +197,7 @@ function makeHarness(fetchHandler, options = {}) {
     dispose() { for (const cleanup of pluginCleanups.reverse()) cleanup() },
     store: window.__testRestartStore,
     useRestart: window.__testUseRestart,
+    entryAppearanceOf: window.__testEntryAppearanceOf,
     settingsComponent: settingsSection,
     authCookieComponent: walk(section.tree, node => node.type?.name === 'AuthCookieHealth').type,
     hideContactComponent: walk(section.tree, node => node.type?.name === 'HideContactRow').type,

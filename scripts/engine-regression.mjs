@@ -13,6 +13,22 @@ const helperPath = join(root, '..', 'lib', 'helper.cjs')
 const helperSource = readFileSync(helperPath, 'utf8')
 const targetExe = 'C:\\DSH\\app.exe'
 
+function makeLocalCjsLoader(entryFile, baseRequire, makeGlobals) {
+  const cache = new Map()
+  const load = (specifier, fromFile = entryFile) => {
+    if (!specifier.startsWith('./') && !specifier.startsWith('../')) return baseRequire(specifier)
+    const resolved = join(dirname(fromFile), specifier)
+    if (cache.has(resolved)) return cache.get(resolved).exports
+    const subMod = { exports: {} }
+    cache.set(resolved, subMod)
+    const subRequire = Object.assign((dep) => load(dep, resolved), { main: baseRequire.main })
+    const subSource = readFileSync(resolved, 'utf8')
+    vm.runInNewContext(subSource, makeGlobals(subMod, subRequire, resolved), { filename: resolved })
+    return subMod.exports
+  }
+  return load
+}
+
 function makeProcess(pid, parentPid, path, createdAt, commandLine = 'app.exe') {
   return { pid, parentPid, path, createdAt: new Date(createdAt).toISOString(), commandLine }
 }
@@ -294,11 +310,11 @@ const taskkillCalls = []
   }
   const module = { exports: {} }
   fakeRequire.main = {}
-  vm.runInNewContext(helperSource, {
-    require: fakeRequire,
-    __filename: helperPath,
-    module,
-    exports: module.exports,
+  const makeSandboxGlobals = (mod, req, filename) => ({
+    require: req,
+    __filename: filename,
+    module: mod,
+    exports: mod.exports,
     process: fakeProcess,
     Buffer,
     Date: fakeDate,
@@ -306,7 +322,9 @@ const taskkillCalls = []
     setTimeout(callback, ms) { if(ms===8000){if(authCookieFailure==='timeout'||authCookieFailure==='terminate-fails')queueMicrotask(callback);return {unref(){}}}; clock += ms; callback(); return { unref() {} } },
     clearTimeout() {},
     queueMicrotask,
-  }, { filename: helperPath })
+  })
+  const sandboxRequire = Object.assign(makeLocalCjsLoader(helperPath, fakeRequire, makeSandboxGlobals), { main: fakeRequire.main })
+  vm.runInNewContext(helperSource, makeSandboxGlobals(module, sandboxRequire, helperPath), { filename: helperPath })
   const helperApi = module.exports
   const handoff = {
     mainPid: 100,
@@ -1305,11 +1323,13 @@ console.log('PASS V5-R1-async-window-error')
         mainPid: 100, hostPid: 101, exe: 'C:\\DSH\\app.exe', restartId: 'err-1', profileId: 'p1', opPath, logPath,
         get restartLock() { throw new Error('boom-after-terminal') },
       }
-      vm.runInNewContext(helperSource, {
-        require: fakeRequire, __filename: helperPath, module: mod, exports: mod.exports,
+      const makeCatchGlobals = (targetMod, req, filename) => ({
+        require: req, __filename: filename, module: targetMod, exports: targetMod.exports,
         process: fakeProc, Buffer, Date, Promise, setTimeout, clearTimeout, queueMicrotask,
         JSON: { parse: (s) => (s === files.get(handoffPath) ? poison : JSON.parse(s)), stringify: JSON.stringify },
       })
+      const sandboxRequire = Object.assign(makeLocalCjsLoader(helperPath, fakeRequire, makeCatchGlobals), { main: fakeRequire.main })
+      vm.runInNewContext(helperSource, makeCatchGlobals(mod, sandboxRequire, helperPath))
       return new Promise((resolve) => setTimeout(() => resolve({ opRaw: files.get(opPath), exitCode: fakeProc.exitCode }), 30))
     } finally {
       rmSync(dir, { recursive: true, force: true })
