@@ -8004,11 +8004,13 @@ console.log(`all ${passed} client regression checks passed`)
 if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'UI20261218') {
   const h = makeHarness(async () => reply(200, statusBody('off')))
   const css = h.cssText()
-  // 1) 面板内容区可滚动：body 自身 flex:1 + overflow-y:auto，宽屏居中 720px
-  assert.ok(/\.dshdr-panel-body\{[^}]*overflow-y:auto/u.test(css), 'UI20261218: panel body scrolls')
-  assert.ok(/\.dshdr-panel-body\{[^}]*overscroll-behavior:contain/u.test(css), 'UI20261218: panel body contains overscroll')
-  assert.ok(/\.dshdr-panel-body\{[^}]*flex:1 1 auto/u.test(css), 'UI20261218: panel body fills the remaining height')
-  assert.ok(/\.dshdr-panel-body\{[^}]*max-width:720px[^}]*margin:0 auto/u.test(css), 'UI20261218: panel body is centred on wide screens')
+  // 1) 面板内容区可滚动（issue #9 后改为整块居中）：滚动条在 .dshdr-panel 根上，
+  //    标题 + 内容由 .dshdr-panel-inner 作为整体在视口高度内垂直居中（margin:auto），
+  //    内容超出时自动边距退化为 0、从顶部滚动，不裁切。
+  assert.ok(/\.dshdr-panel\{[^}]*overflow-y:auto/u.test(css), 'UI20261218: panel root scrolls')
+  assert.ok(/\.dshdr-panel\{[^}]*overscroll-behavior:contain/u.test(css), 'UI20261218: panel root contains overscroll')
+  assert.ok(/\.dshdr-panel-inner\{[^}]*max-width:720px[^}]*margin:auto/u.test(css), 'UI20261218: panel inner block is centred horizontally')
+  assert.ok(/\.dshdr-panel-inner\{[^}]*margin:auto/u.test(css), 'UI20261218: panel inner block is vertically centred when content is short')
   assert.ok(/\.dshdr-panel-header\{[^}]*max-width:720px[^}]*margin:0 auto/u.test(css), 'UI20261218: panel header aligns with the centred body')
   // 2) 标题旁状态词出错时用错误红
   assert.ok(/\.dshdr-panel-status\[data-tone=error\]\{[^}]*state-error-primary/u.test(css), 'UI20261218: error tone has its own colour rule')
@@ -8324,7 +8326,7 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'OPT20261218') {
     passed++; console.log(`ok ${passed} - OPT20261218 entering execution toasts once and staying there does not repeat`)
   }
 
-  // 5) 快捷键：可选服务，缺了 / 注册抛错都不拖垮插件；默认 Ctrl+Shift+R 只打开面板；缺 layout 时 blocked 有可读原因
+  // 5) 快捷键：可选服务，缺了 / 注册抛错都不拖垮插件；默认 primary+Shift+R 只打开面板（primary 在 Windows 是 Ctrl、macOS 是 Cmd）；缺 layout 时 blocked 有可读原因
   {
     const specs = []
     let disposed = 0

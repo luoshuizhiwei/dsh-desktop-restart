@@ -10,7 +10,7 @@ English | [简体中文](README.md)
 
 ## Why this exists
 
-DSH Desktop ships no restart entry point. Closing the window and reopening it can leave background processes behind; ending a process in Task Manager can hit the wrong one of several identically named processes, or tear a session log mid-write.
+DSH Desktop ships no restart entry point. Closing the window and reopening it can leave background processes behind; ending a process in the system process manager (Task Manager on Windows, Activity Monitor on macOS) can hit the wrong one of several identically named processes, or tear a session log mid-write.
 
 This plugin turns "restart" into a button. It ends **only the Electron main process**, so the host exits gracefully and flushes session logs to disk. A reply being generated is interrupted and will not resume automatically — the plugin does not send messages to sessions and does not replay work for you.
 

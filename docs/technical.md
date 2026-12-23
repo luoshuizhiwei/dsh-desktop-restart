@@ -347,6 +347,25 @@ Claude 风格主题（本机 0.23.4）的「页脚接管」（`body[data-dsh-cla
 
 测试：新增 S1–S4 四条回归（`DSHDR_STALE_CASE`）覆盖上述 4 点（错误文案保留 / warn 文案保留 / 新等待撤下闪示 / 等待撤销 confirm+warn 相位）。client 回归 284→288；`npm run lint` 0；`npm test` 退出 0（日志 `%TEMP%/dshdr-npm-test-20261223-scan2.log`：smoke 142、client 288 等）。真机冒烟（无头 Chrome，GUI 64377）：API 造等待态 → 标题栏「重启等待中」+ 悬停可取消、aria-label「取消等待 · 等待中」、title「点击取消这次重启等待」；点取消 → 闪示「已取消」、宿主 terminal/cancelled/executed:false；测完无挂起。
 
+#### 面板内容垂直居中（issue #9，2026-12-23 晚，适配 macOS）
+
+- 问题：重启面板内容贴顶排列，内容短于视口时底部大片留白（作者在 0.6.4 + macOS arm64 上报）。
+- 修法：新增 `.dshdr-panel-inner`（`max-width:720px; margin:auto`）包住标题行与内容区，整块在面板高度内垂直居中；滚动容器从 `.dshdr-panel-body` 移到 `.dshdr-panel` 根（`overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch`），`.dshdr-panel-body` 恢复自然高度。**用 `margin:auto` 而非 `justify-content:center`**：内容短则居中，内容超高时自动边距退化为 0，整块从顶部开始滚动，顶部不裁切。
+- macOS 适配：`.dshdr-panel` 加 `::-webkit-scrollbar` 8px、thumb 走官方 `--dsw-alias-border-l3`、track 透明，悬停才显、不占布局（macOS 覆盖式滚动条观感），并保留 `-webkit-overflow-scrolling:touch` 支持触控板惯性滚动；不依赖 Windows 滚动条占位。
+- 测试：UI20261218 三条布局断言更新为新布局；client 回归 288 条全过，lint 0，`npm test` 退出 0（日志 `%TEMP%/dshdr-npm-test-20261223-issue9.log`）。真机（无头 Chrome，GUI 64377）：1002×900 时内层顶部留白 90px / 底部 92px（对称，留白消除）；1002×500 内容超出时 inner 从顶部 14px 起、`scrollHeight 749 > clientHeight 500`、scrollTop 可滚动、首块可见。截图：`crop/issue9-centered-crop.png`。
+
+#### macOS 全量适配审计（2026-12-23 晚，用户要求全功能照顾 macOS）
+
+用户要求**全部代码与功能都照顾 macOS**（而本人不使用 macOS，无法真机）。本次为**静态审计 + 单元/离线验证**，未在 macOS 真机运行；结论以代码逻辑、DSH 官方文档、既有 macOS 真机样本为准。
+
+- **已正确、无需改动的**：helper 侧 macOS 分支齐全且经真机验证（`ps` 进程查询、`kill -9` 主进程、`lsof` 端口、`scutil --proxy` 系统代理、`ls`/`ps` 启动参数还原、`waitForWindowShown` 用渲染进程判据、`probeRelaunchWindow` 不抢前台、通知 `toast-unavailable` 诚实降级、Cookie 双布局探测、`relaunchArgsFromPosix` 处理 macOS 空格路径）；客户端快捷键用 `"primary"` 修饰键（macOS=Cmd、Windows=Ctrl，测试已覆盖 `desktop:macos`/`web:macos`）；剪贴板用 `navigator.clipboard`（跨平台）；通知文案按 `toast-unavailable` 区分「本平台不支持」；面板滚动条用 webkit 覆盖式样式（macOS 观感）；字体走官方 `--dsw-font-family` token（macOS 继承系统字体）。
+- **本次修正的 3 处**：
+  1. `hideInspectorOn` 文案写死「Ctrl+Shift+.」；按 DSH 官方文档改为**平台中立**「Ctrl/Cmd+Shift+.」（zh+en）。
+  2. README「任务管理器」是 Windows 专属词 → 改为「系统自带的进程管理工具（Windows 任务管理器、macOS 活动监视器）」（zh+en）。
+  3. 快捷键测试注释「默认 Ctrl+Shift+R」→ 改为准确表述「primary+Shift+R（primary 在 Windows 是 Ctrl、macOS 是 Cmd）」。
+- **验证**：lint 0；npm test 退出 0（日志 `%TEMP%/dshdr-npm-test-20261223-mac.log`：smoke 142、client 288、opt02 7、boot 6、issue3 5、label-order 2、withinBudget true）。字典扫描确认用户可见文案已无 Windows 专属词（唯一命中是修正后的「Ctrl/Cmd+Shift+.」，为有意的平台中立表述）。
+- **未做（需 macOS 真机才能确认）**：macOS 真机上的滚动条渲染、窗口抢前台行为、通知实际弹窗、触控板惯性滚动等视觉/交互表现。代码逻辑已按 macOS 处理，但**未在 macOS 上真机跑过**，此为明确的验证缺口。
+
 #### 账号菜单注入项与 Claude 主题原生菜单项对齐（2026-12-21）
 
 用户 2026-12-21 截图（红框圈出账号弹层三条「重启应用 / 设置 / 退出登录」）指出还是没弄好。实测差异（无头 Chrome 量 DOM）：
