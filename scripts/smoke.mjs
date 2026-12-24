@@ -1653,7 +1653,10 @@ await ok('client bundle：主区面板按同座位（任务看板）的页面版
   // 是：铺满高度 + bg-base + 14/16 内边距 + 标题 16px/700 与右侧工具同一行。
   sourceTextChecks.match("T033", source, /\.dshdr-panel\{[^}]*height:100%[^}]*\}/u, '面板要铺满主区高度')
   sourceTextChecks.match("T034", source, /\.dshdr-panel\{[^}]*background:var\(--dsw-alias-bg-base/u, '面板要自带 bg-base，别让底色透出')
-  sourceTextChecks.match("T035", source, /\.dshdr-panel\{[^}]*padding:14px 16px 16px/u, '内边距要与任务看板一致（14/16）')
+  // 2026-12-24：用户要求「看 DSH 官方和别的插件怎么排」。实测 DSH 官方插件管理页：
+  // 顶部 28px + macOS `--dsh-frame-top-clearance`（48px）清障、左右 clamp(24px,4vw,48px)、
+  // 底部 48px；内容列 max-width 960 居中、整块顶部对齐（不垂直居中）。T035 随之对齐官方。
+  sourceTextChecks.match("T035", source, /\.dshdr-panel\{[^}]*padding:calc\(28px \+ var\(--dsh-frame-top-clearance,0px\)\) clamp\(24px,4vw,48px\) 48px/u, '内边距对齐 DSH 官方主区页面（顶部 28px + macOS 清障变量、左右 clamp(24px,4vw,48px)、底部 48px）')
   sourceTextChecks.doesNotMatch("T036", source, /\.dshdr-panel\{[^}]*max-width:560px/u, '不该再用 560px 窄栏')
   sourceTextChecks.doesNotMatch("T037", source, /\.dshdr-panel\{[^}]*margin:0 auto/u, '窄栏居中会让内容浮在页面中间')
   sourceTextChecks.match("T038", source, /\.dshdr-panel-title\{[^}]*font-weight:700/u, '标题字重照原生（700，不是 500）')

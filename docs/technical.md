@@ -347,7 +347,79 @@ Claude 风格主题（本机 0.23.4）的「页脚接管」（`body[data-dsh-cla
 
 测试：新增 S1–S4 四条回归（`DSHDR_STALE_CASE`）覆盖上述 4 点（错误文案保留 / warn 文案保留 / 新等待撤下闪示 / 等待撤销 confirm+warn 相位）。client 回归 284→288；`npm run lint` 0；`npm test` 退出 0（日志 `%TEMP%/dshdr-npm-test-20261223-scan2.log`：smoke 142、client 288 等）。真机冒烟（无头 Chrome，GUI 64377）：API 造等待态 → 标题栏「重启等待中」+ 悬停可取消、aria-label「取消等待 · 等待中」、title「点击取消这次重启等待」；点取消 → 闪示「已取消」、宿主 terminal/cancelled/executed:false；测完无挂起。
 
-#### 面板内容垂直居中（issue #9，2026-12-23 晚，适配 macOS）
+#### 重启历史默认全部展开（去掉 176px 限高，2026-12-24）
+
+- 用户选项②：「让内容自己长高、把留白吃掉」——仍是官方式顶部对齐，但历史列表默认展开更多行。
+- 改动：`.dshdr-history-list` 去掉 `max-height:176px;overflow-y:auto;padding-right:4px;overscroll-behavior:contain` → 仅 `display:flex;flex-direction:column;gap:2px`。最多 10 条（宿主 `HISTORY_LIMIT=10`）全部展开、不再内滚；内容超高时由面板根 `.dshdr-panel` 滚动（已有）。
+- 背景：176px 限高是 2026-11-27 为设置页定的（当时明细挂在设置页里会把它撑长）；明细已搬进面板，面板根自己是滚动容器，限高已无必要，还造成「只露 6 行还要内滚 + 下方留白多」。
+- 测试：H10 断言从「必须 max-height:176px / overflow-y:auto」改为「不得 max-height / 不得 overflow-y:auto」。lint 0；`npm test` 全过（`%TEMP%/dshdr-npm-test-20261224-opencount.log`）。
+- 真机（无头 Chrome，1378×902）：历史列表 10 行全可见，列表高 176→265、scrollH==clientH（无内滚）；innerH 641→740，bottomGap **233→134px**。1002×1000：bottomGap 210px（0.6.4 实测 267px）；1002×820：bottomGap 30px、panelScroll=true（面板根滚动，不裁切）。截图 `crop/panel-history-expanded.png`。
+
+#### 面板版式切换开关已移除（2026-12-24 晚，用户「不需要开关了」）
+
+- 用户确认：不需要「顶部对齐 / 垂直居中」切换开关。
+- 已移除：`.dshdr-align-switch` / `.dshdr-align-opt` 样式、`panelAlignCenter` / `panelAlignListeners` / `setPanelAlignCenter` / `PANEL_ALIGN_STORE_KEY`、`data-align`、`panelAlignLabel/Top/Center` 文案（zh+en）、`ALIGN20261224` 回归、`UI20261218` 的 opt-in 断言、hover-flicker 的 `.dshdr-align-opt` 排除逻辑（恢复原样）。
+- 保留：顶部对齐（960 列、官方 padding、macOS 清障）+ 历史列表 10 行全展开（`.dshdr-history-list` 无 max-height/内滚）+ 重启回执轻提示卡。
+- 真机复核（无头 Chrome，1378×902）：无 `.dshdr-align-switch`、`data-align` 为 null、`innerTop=28`、`innerW=960`、历史 rows=10、list scrollH==clientH；lint 0、`npm test` 全过（`%TEMP%/dshdr-npm-test-20261224-notoggle.log`）。
+
+#### 面板版式可切换：顶部对齐 / 垂直居中（2026-12-24，用户要求「让用户自己选择」）——已移除
+
+> 2026-12-24 晚：用户「不需要开关了」，已移除。见上方小节。
+
+- 背景：issue #9 要「垂直居中」，DSH 官方页面是「顶部对齐」——两者冲突。用户拍板做成可切换，让用户自己选。
+- 控件：重启面板标题行右侧两段式小胶囊（`.dshdr-align-switch`，`role=group aria-label=面板版式`），两个 `button.dshdr-align-opt`：**顶部对齐**（默认，`aria-pressed=true`）/ **垂直居中**；选中段 `data-active="1"`（bg-layer-3 + 一级字色 + 500），另一段三级灰；`:focus-visible` 走官方焦点环。文案键 `panelAlignLabel/panelAlignTop/panelAlignCenter`（zh+en）。
+- 状态：`lib/client.js` 模块级 `panelAlignCenter`（初始 `readPanelAlignCenter()`）+ `panelAlignListeners` 订阅；`setPanelAlignCenter(bool)` 写 `localStorage["dsh-desktop-restart.panel-align"]`（`"center"` / `"top"`）并通知面板重绘。未设过/读不到 → 顶部对齐。
+- 渲染：`RestartPanel` 用 `useState` + `useEffect` 订阅 `panelAlignListeners`；根元素 `data-align="center"|"top"`；CSS `.dshdr-panel[data-align=center] .dshdr-panel-inner{margin:auto}` 才垂直居中（内容超高时 auto 边距退化为 0、不裁切）。默认规则仍 `margin:0 auto`。
+- 测试：新增 `ALIGN20261224` 三条（默认 top + 两个选项 aria-pressed + 点击切换 + localStorage + 重载读取 + 英文文案；CSS opt-in 规则存在）；`UI20261218` 断言改为「默认规则必须 margin:0 auto、仅 data-align=center 才 margin:auto」；`hover-flicker-regression.mjs` 的 `actionNodes` 排除 `.dshdr-align-opt`（它们是设置控件，不是动作按钮，旧断言「4 个动作按钮」不变）。
+- 真机（无头 Chrome，1378×902）：默认 top（innerTop 28）；点「垂直居中」→ data-align=center、innerTop 116、localStorage=center；刷新页面后仍 center；点回「顶部对齐」→ top、innerTop 28、stored=top；再刷新仍 top。截图 `crop/panel-align-switch-top.png`、`crop/panel-align-switch-center.png`。
+- 全量：lint 0；`npm test` 退出 0（`%TEMP%/dshdr-npm-test-20261224-align.log`：smoke 142、client 288 等）。
+
+#### 面板版式对齐 DSH 官方主区页面（2026-12-24 补充实测）
+
+用户要求「看 DSH 官方怎么弄、看其他插件怎么弄」。实测（无头 Chrome，1378×902，DSH 0.3.0-rc.4）：
+
+| 页面 | 顶对齐 | 内容列 | 顶部 | 左右 | 滚动 |
+| --- | --- | --- | --- | --- | --- |
+| DSH 官方「插件」页 (V7pFBG_page) | 顶部对齐、不垂直居中 | 960px 居中（`pageBody > * {max-width:960px}`，`align-items:center`） | 28px（macOS `+ var(--dsh-frame-top-clearance)`=76） | `clamp(24px,4vw,48px)`（此宽 48） | `pageBody` overflow auto |
+| DSH 官方「自动化任务」页 | 顶部 | 1056px 居中（`margin:0 16.5px`） | 28px | 48px | pageScroll overflow auto |
+| DSH 官方「上下文洞察」页 | 顶部、近左缘 x=290 | — | ~29 | — | — |
+| 插件 dsh-free-search（`main` 槽） | 顶部 | 全宽（无 max-width） | 16px | 150/24 不对称 | `.dshfs-page` 高 100% overflow auto |
+| 插件 dsh-providers-hub（`main` 槽） | 顶部 | 全宽 | 28px + macOS `--dsh-frame-top-clearance` | 24px（底 24） | 子组件内滚动 |
+| 本插件重启面板（12-24 首改后） | 顶部 | 720px 居中 | 14px | 16px | 根滚动 |
+
+结论：**没有一个把内容垂直居中**；官方主区页面都是顶部对齐 + 限宽列水平居中（960/1056）+ 较大 padding；DSH 文档明确要求「主面板入口页（plugin manager 之类）顶部按 `--dsh-frame-top-clearance` 下沉」（macOS 48px、Windows 标题栏高），否则会顶到红绿灯/窗口控件。两插件同样顶部对齐，providers-hub 也吃这个变量。
+
+因此本轮（对齐官方「插件」页参数）：
+- `.dshdr-panel` padding：`14px 16px 16px` → `calc(28px + var(--dsh-frame-top-clearance,0px)) clamp(24px,4vw,48px) 48px`。
+- `.dshdr-panel-inner` / `.dshdr-panel-header` max-width：720 → 960（同官方插件页内容列）。
+- 仍顶部对齐（inner `margin:0 auto`，不断言垂直居中），根滚动 + macOS 覆盖式滚动条保留。
+- 测试：UI20261218 断言改为 max-width:960 + 新 padding（含清障变量）；smoke T035（原「与任务看板一致 14/16」）同步改为官方主区页面参数，source-text-checks.json 条目同步。
+- 真机实测（1378×902）：innerTop=28、innerLeft=349、innerW=960、padTop=28、padLeft=48、padBottom=48 —— 与官方插件页标题 x=349 y=28 完全对齐；把 `html[data-platform]` 设为 darwin 后 paddingTop 自动变 76px（var 48px 生效）。lint 0；`npm test` 全过（`%TEMP%/dshdr-npm-test-20261224-layout2.log`：smoke 142、client 288 等）。截图 `crop/panel-official-layout.png`。
+
+#### 重做「重启回执」轻提示 + 面板回到顶部对齐（2026-12-24，用户反馈）
+
+用户两点反馈：① 重启完成的轻提示「不合、不适配重启插件」，要「美观、好看、简洁、合适」；② 上一轮 issue #9 的「面板内容在中间」与 DSH 整体不符。
+
+**① 轻提示改版（`RestartToastOverlay`，lib/client.js）**
+- 不再借用官方 `UI.Toast`（灰色胶囊 + 内联蓝字链接，观感像宿主报错/系统提示）；改为插件自己的「重启回执」卡片：
+  `[✓] 重启完成　查看详情 ›` / `窗口恢复耗时 29.0 秒`，底部 2px 倒计时细线（`transform:scaleX` 走完即淡出）。
+- 结构：`.dshdr-toast[data-tone=success|info]` → `button.dshdr-toast-hit`（整卡可点、可键盘聚焦；info 调的「正在重启…」用 div 不可点）→ `.dshdr-toast-icon`（成功=官方 `IconCheckCircleOutlineRegular` in 14% 绿底圆；info=转圈）+ `.dshdr-toast-text`（`.dshdr-toast-title` 14px/600 + `.dshdr-toast-meta` 12px 三级灰 tabular-nums）+ `.dshdr-toast-action`（品牌色「查看详情」+ 官方 `IconChevronRightOutlineRegular`）。
+- 颜色全部走 `--dsw-*` token（bg-layer-2 底、border-l2 边、radius 14、shadow-lv3、success-primary / state-business-primary），默认主题与 Claude 主题都成立；`:has()` 悬停时换 bg-layer-3 + border-l3；`prefers-reduced-motion` 下只保留淡出。
+- 停留时长：完成卡 `TOAST_DETAILS_HOLD_MS=6000` + `TOAST_EXIT_MS=300` 后自动 dismiss（页面内 `setTimeout`，卸载清理）；「正在重启…」`TOAST_PLAIN_HOLD_MS=3000` + 300。
+- 数据：`RestartStateCore.buildToastEntry(seq,text,tone,action,detail)` 新增 `windowMs`；`pushToast(text,tone,action,detail)` 透传；`toastRecovery` 带 `{windowMs}`。文案键新增 `toastDoneTitle` / `toastDoneMeta` / `toastDoneMetaPlain`（zh+en），原 `toastRestartDoneSec` 仍作 `text` 供无障碍与旧断言。
+- 挂载：`require("react-dom")` → `createPortal(card, document.body)`（绕开 shell.overlay 的 z-index:20 上下文；与官方 Toast 同层 z-index:1100、top:24 居中）；拿不到 react-dom 时原位渲染。图标拿不到时内联 SVG 兜底。**不再依赖 `UI.Toast`**（已移除 OfficialToast 引用）。
+- 测试：重写/toast 相关 3 组断言（卡片结构、整卡点击→面板、6.3s 自动收起、无 windowMs 回退、无官方组件仍渲染、info 调无按钮+3s），client 回归通过（`OPT20261218` / `FLOW20261218`）。
+
+**② 面板回到顶部对齐**
+- `.dshdr-panel-inner` 的 `margin:auto` 改回 `margin:0 auto`：只保留 720px 限宽与水平居中，纵向从顶部排。DSH 自己的插件页/设置页都是顶部对齐（已截图核对），中间悬浮与整体不符。
+- **撤销 issue #9 的垂直居中**；滚动仍由 `.dshdr-panel` 根承担（overflow-y:auto、overscroll-behavior:contain、webkit 覆盖式滚动条），长内容不裁切。
+- `UI20261218` 断言同步：inner 必须 `margin:0 auto`，且不得含 `margin:auto`（禁止垂直居中回归）。
+
+**验证**：lint 0；`npm test` 全过（日志 `%TEMP%/dshdr-npm-test-20261224-toast-final.log`：smoke 142、client 288、opt02 7、boot 6、issue3 5、label-order 2）。真机（无头 Chrome，GUI 50808，0.6.6 界面加载新客户端）：面板 innerTop=14px、bottomGap=225px（顶部对齐）；新 Toast 渲染于 BODY：rect 360×65 @top=24 居中，bg rgb(40,40,40)、radius 14px；「正在重启…」info 卡 144×58、无按钮；等待 6s+ 自动消失；点击卡片后 toast 消失且面板打开（layout 切到 dsh-desktop-restart）。截图 `crop/panel-topaligned.png`、`crop/toast-new-real-crop.png`、`crop/toast-new-info-crop.png`。验证用临时调试钩子已还原（最终文件无 `__dshdrDebugToast`），还原后重跑 lint+test 全过。
+
+#### 面板内容垂直居中（issue #9，2026-12-23 晚，适配 macOS）——已撤销
+
+> 2026-12-24：用户反馈垂直居中与 DSH 整体不符，已改回顶部对齐（见上方 12-24 小节）。滚动容器与 macOS 滚动条样式保留。
 
 - 问题：重启面板内容贴顶排列，内容短于视口时底部大片留白（作者在 0.6.4 + macOS arm64 上报）。
 - 修法：新增 `.dshdr-panel-inner`（`max-width:720px; margin:auto`）包住标题行与内容区，整块在面板高度内垂直居中；滚动容器从 `.dshdr-panel-body` 移到 `.dshdr-panel` 根（`overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch`），`.dshdr-panel-body` 恢复自然高度。**用 `margin:auto` 而非 `justify-content:center`**：内容短则居中，内容超高时自动边距退化为 0，整块从顶部开始滚动，顶部不裁切。

@@ -6045,16 +6045,17 @@ if (!process.env.DSHDR_TREND_CASE || process.env.DSHDR_TREND_CASE === 'H17') {
 
 // H10（2026-11-27 第三轮定稿，方案 C）：主按钮固定 100px、两态同宽 ——
 // 点一下不会把旁边的按钮推走；内边距收到 10，确认/warn 文案缩短到三个字以内。
-// 历史明细列表限高滚动。
+// 历史明细列表：2026-12-24 起不再限高滚动，默认全部展开（最多 10 行）。
 if (!process.env.DSHDR_BTNHUG_CASE || process.env.DSHDR_BTNHUG_CASE === 'H10') {
   const harness = makeHarness(async () => reply(200, statusBody('off')))
   const css = harness.cssText()
   assert.ok(/\.dshdr-main-btn\{[^}]*width:100px/u.test(css), 'H10: the primary button is a fixed 100px in every phase')
   assert.ok(!/min-width:1[24][48]px/u.test(css), 'H10: the old 124/148px minimum widths are gone')
-  assert.ok(/\.dshdr-history-list\{[^}]*max-height:176px/u.test(css), 'H10: the history list must cap its height instead of stretching the settings page')
-  assert.ok(/\.dshdr-history-list\{[^}]*overflow-y:auto/u.test(css), 'H10: the capped history list must scroll')
+  // 2026-12-24：历史明细不再限高、不再内部滚动（默认全部展开，最多 10 行）—— 内容长高，面板下方留白变小。
+  assert.equal(/\.dshdr-history-list\{[^}]*max-height/u.test(css), false, 'H10: the history list is no longer height-capped')
+  assert.equal(/\.dshdr-history-list\{[^}]*overflow-y:auto/u.test(css), false, 'H10: the history list no longer scrolls inside itself (the panel root scrolls)')
   harness.dispose()
-  passed++;console.log(`ok ${passed} - H10 primary button is a fixed 100px and the history list is height-capped`)
+  passed++;console.log(`ok ${passed} - H10 primary button is a fixed 100px and the history list shows all rows without an inner scroll`)
 }
 
 const {menuFirstOpen2Checks}=await import('./menu-firstopen2-regression.mjs')
@@ -8004,14 +8005,15 @@ console.log(`all ${passed} client regression checks passed`)
 if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'UI20261218') {
   const h = makeHarness(async () => reply(200, statusBody('off')))
   const css = h.cssText()
-  // 1) 面板内容区可滚动（issue #9 后改为整块居中）：滚动条在 .dshdr-panel 根上，
-  //    标题 + 内容由 .dshdr-panel-inner 作为整体在视口高度内垂直居中（margin:auto），
-  //    内容超出时自动边距退化为 0、从顶部滚动，不裁切。
+  // 1) 面板内容区可滚动：滚动条在 .dshdr-panel 根上；标题 + 内容由 .dshdr-panel-inner 统一限宽
+  //    720px 并水平居中（margin:0 auto）。2026-12-24 按用户反馈撤销 issue #9 的垂直居中 ——
+  //    DSH 自己的插件页 / 设置页都是顶部对齐，这里与之一致（不再用 margin:auto 纵向居中）。
   assert.ok(/\.dshdr-panel\{[^}]*overflow-y:auto/u.test(css), 'UI20261218: panel root scrolls')
   assert.ok(/\.dshdr-panel\{[^}]*overscroll-behavior:contain/u.test(css), 'UI20261218: panel root contains overscroll')
-  assert.ok(/\.dshdr-panel-inner\{[^}]*max-width:720px[^}]*margin:auto/u.test(css), 'UI20261218: panel inner block is centred horizontally')
-  assert.ok(/\.dshdr-panel-inner\{[^}]*margin:auto/u.test(css), 'UI20261218: panel inner block is vertically centred when content is short')
-  assert.ok(/\.dshdr-panel-header\{[^}]*max-width:720px[^}]*margin:0 auto/u.test(css), 'UI20261218: panel header aligns with the centred body')
+  assert.ok(/\.dshdr-panel-inner\{[^}]*max-width:960px[^}]*margin:0 auto/u.test(css), 'UI20261218: panel inner block is capped at 960px (same as the official plugin page) and centred horizontally')
+  assert.ok(/\.dshdr-panel\{[^}]*padding:calc\(28px \+ var\(--dsh-frame-top-clearance,0px\)\) clamp\(24px,4vw,48px\) 48px/u.test(css), 'UI20261218: panel padding matches the official main-area page (28px top + macOS frame clearance, clamp(24px,4vw,48px) sides, 48px bottom)')
+  assert.equal(/\.dshdr-panel-inner\{[^}]*margin:auto/u.test(css), false, 'UI20261218: panel inner block is top-aligned (no vertical centring), matching DSH pages')
+  assert.ok(/\.dshdr-panel-header\{[^}]*max-width:960px[^}]*margin:0 auto/u.test(css), 'UI20261218: panel header aligns with the centred body')
   // 2) 标题旁状态词出错时用错误红
   assert.ok(/\.dshdr-panel-status\[data-tone=error\]\{[^}]*state-error-primary/u.test(css), 'UI20261218: error tone has its own colour rule')
   // 7) 两个废弃类已移除
@@ -8243,67 +8245,80 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'OPT20261218') {
     passed++; console.log(`ok ${passed} - OPT20261218 guard details name the running sessions and jobs from both /status and 409 responses`)
   }
 
-  // 3) 重启完成轻提示：回执成功后弹一次（带耗时），不重复；官方 Toast 结束后清掉；没组件也不崩
+  // 3) 重启完成轻提示（2026-12-24 改版：插件自己的「重启回执」卡片，不再用官方 Toast 灰胶囊）：
+  //    回执成功后弹一次（带耗时），不重复；标题 + 次行两级文字；整张卡是按钮，点一下收起并打开重启面板。
   {
-    const prim = { Toast: function Toast(props) { return { type: 'div', props: { className: 'toast' }, children: props.text } } }
     const op = { id: 'r-toast-1', result: 'ok', phase: 'done', reason: 'ready-without-port', busy: false, windowMs: 2345, stages: {} }
     const h = makeHarness(async (url, options) => {
       if (options.method === 'POST') return reply(200, { ok: true })
       return reply(200, statusBody('off', { recoveryId: 'r-toast-1', restartOp: op }))
-    }, { language: 'zh-CN', primitives: prim, recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-1' }) })
+    }, { language: 'zh-CN', recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-1' }) })
     await flush()
     h.fireFrame()
     await flush()
     const overlay = h.render(h.toastComponent)
     await flush()
     let tree = h.render(h.toastComponent, overlay.hook).tree
-    assert.equal(tree.type, prim.Toast, 'OPT20261218: one official toast after the recovery receipt is accepted')
-    assert.equal(tree.props.tone, 'success', 'OPT20261218: the completion toast uses the success tone')
-    assert.match(tree.props.text, /重启完成 · 窗口恢复耗时 2\.3 秒/u, 'OPT20261218: the toast carries the window restore time')
+    assert.equal(tree.type, 'div', 'OPT20261218: the completion toast is the plugin\'s own card')
+    assert.equal(tree.props.className, 'dshdr-toast')
+    assert.equal(tree.props['data-tone'], 'success', 'OPT20261218: the completion toast uses the success tone')
+    assert.equal(tree.props['aria-live'], 'polite', 'OPT20261218: the toast is announced politely')
+    assert.equal(tree.props.style['--dshdr-toast-hold'], '6000ms', 'OPT20261218: the completion toast stays long enough to click')
+    assert.match(textContent(tree), /重启完成/u, 'OPT20261218: the toast has a short title')
+    assert.match(textContent(tree), /窗口恢复耗时 2\.3 秒/u, 'OPT20261218: the toast carries the window restore time as its second line')
+    assert.match(textContent(tree), /查看详情/u, 'OPT20261218: the toast offers the details action')
+    assert.equal(h.store.getToast().windowMs, 2345, 'OPT20261218: the store keeps the raw windowMs for the card')
+    const hit = buttons(tree).find(b => b.props.className === 'dshdr-toast-hit')
+    assert.ok(hit, 'OPT20261218: the whole card is one button')
     h.store.noteRecovery('r-toast-1')
     await flush()
     const again = h.render(h.toastComponent, overlay.hook).tree
-    assert.equal(again.props.key, tree.props.key, 'OPT20261218: the same recovery never toasts twice')
-    tree.props.onDone()
+    assert.equal(textContent(again), textContent(tree), 'OPT20261218: the same recovery never toasts twice')
+    hit.props.onClick()
+    assert.equal(h.store.getToast(), null, 'OPT20261218: clicking the card dismisses the toast')
+    assert.deepEqual(h.layoutCalls(), ['dsh-desktop-restart'], 'OPT20261218: clicking the card opens the restart panel')
     const after = h.render(h.toastComponent, overlay.hook).tree
-    assert.equal(textContent(after), '', 'OPT20261218: finishing the official toast clears it')
-    assert.equal(h.store.getToast(), null)
+    assert.equal(textContent(after), '', 'OPT20261218: nothing left on screen after clicking the card')
     h.unmount(overlay.hook); h.dispose()
-    passed++; console.log(`ok ${passed} - OPT20261218 the completion toast fires once with the restore time and clears when dismissed`)
+    passed++; console.log(`ok ${passed} - OPT20261218 the completion card fires once with the restore time and opens the panel when clicked`)
   }
   {
-    // 没有耗时字段 → 退回一句「已恢复」；没有官方 Toast 组件 → 安静地什么都不画
-    const prim = { Toast: function Toast(props) { return { type: 'div', props: {}, children: props.text } } }
+    // 停留 6 秒 + 淡出 300ms 后自己收起；不点它也不会一直挂着
+    const op = { id: 'r-toast-1b', result: 'ok', phase: 'done', reason: 'ready-without-port', busy: false, windowMs: 2345, stages: {} }
+    const h = makeHarness(async (url, options) => {
+      if (options.method === 'POST') return reply(200, { ok: true })
+      return reply(200, statusBody('off', { recoveryId: 'r-toast-1b', restartOp: op }))
+    }, { language: 'zh-CN', recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-1b' }) })
+    await flush(); h.fireFrame(); await flush()
+    const overlay = h.render(h.toastComponent); await flush()
+    h.render(h.toastComponent, overlay.hook)
+    assert.ok(h.timerDelays().includes(6300), 'OPT20261218: an auto-dismiss timer is armed for hold (6s) + fade (300ms)')
+    h.fireTimer(6300)
+    assert.equal(h.store.getToast(), null, 'OPT20261218: the toast dismisses itself after the hold time')
+    assert.equal(textContent(h.render(h.toastComponent, overlay.hook).tree), '', 'OPT20261218: the card is gone after auto-dismiss')
+    h.unmount(overlay.hook); h.dispose()
+    passed++; console.log(`ok ${passed} - OPT20261218 the completion card dismisses itself after 6s + 300ms fade`)
+  }
+  {
+    // 没有耗时字段 → 次行退回「应用已恢复」；宿主没给官方 UI 组件库（拿不到图标）→ 内联 SVG 兜底，照常渲染不崩
     const op = { id: 'r-toast-2', result: 'ok', phase: 'done', reason: 'ready-without-port', busy: false, stages: {} }
     const h = makeHarness(async (url, options) => {
       if (options.method === 'POST') return reply(200, { ok: true })
       return reply(200, statusBody('off', { recoveryId: 'r-toast-2', restartOp: op }))
-    }, { language: 'zh-CN', primitives: prim, recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-2' }) })
+    }, { language: 'zh-CN', recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-2' }) })
     await flush()
     h.fireFrame()
     await flush()
     const overlay = h.render(h.toastComponent)
     const tree = h.render(h.toastComponent, overlay.hook).tree
-    assert.equal(tree.type, prim.Toast)
-    assert.equal(tree.props.text, '重启完成，应用已恢复。', 'OPT20261218: without windowMs the toast falls back to the plain message')
+    assert.equal(tree.props['data-tone'], 'success')
+    assert.match(textContent(tree), /重启完成/u)
+    assert.match(textContent(tree), /应用已恢复/u, 'OPT20261218: without windowMs the second line falls back to the plain message')
+    assert.doesNotMatch(textContent(tree), /窗口恢复耗时/u, 'OPT20261218: no fabricated timing when windowMs is missing')
+    assert.ok(walk(tree, n => n.type === 'svg'), 'OPT20261218: no official icon → inline SVG fallback still draws the check')
     h.unmount(overlay.hook); h.dispose()
-
-    const plain = makeHarness(async (url, options) => {
-      if (options.method === 'POST') return reply(200, { ok: true })
-      return reply(200, statusBody('off', { recoveryId: 'r-toast-3', restartOp: { ...op, id: 'r-toast-3' } }))
-    }, { language: 'zh-CN', recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-3' }) })
-    await flush()
-    plain.fireFrame()
-    await flush()
-    let threw = false
-    let plainTree = null
-    try { plainTree = plain.render(plain.toastComponent).tree } catch { threw = true }
-    assert.equal(threw, false, 'OPT20261218: a missing official Toast component never throws')
-    assert.equal(textContent(plainTree), '', 'OPT20261218: without the component the overlay renders nothing')
-    plain.dispose()
-    passed++; console.log(`ok ${passed} - OPT20261218 the toast falls back to plain copy and stays silent without the official component`)
+    passed++; console.log(`ok ${passed} - OPT20261218 the toast falls back to a plain second line and inline icons without official primitives`)
   }
-
   // 4) 等待结束、真正开始执行的那一刻弹一次「正在重启…」，停留执行态不重复弹
   {
     let req = { state: 'idle', countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
@@ -8322,6 +8337,16 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'OPT20261218') {
     h.store.getSnapshot(null).refresh()
     await flush()
     assert.equal(h.store.getToast().key, key, 'OPT20261218: staying in execution does not re-toast')
+    // 2026-12-24：渲染出来是同一套回执卡片（info 调）：转圈图标 + 「正在重启…」+ 没有按钮 + 短停留 3 秒
+    const overlay = h.render(h.toastComponent)
+    const card = h.render(h.toastComponent, overlay.hook).tree
+    assert.equal(card.props.className, 'dshdr-toast')
+    assert.equal(card.props['data-tone'], 'info', 'OPT20261218: the starting toast uses the info tone')
+    assert.match(textContent(card), /正在重启…/u)
+    assert.equal(buttons(card).length, 0, 'OPT20261218: the starting toast has no action button')
+    assert.ok(walk(card, n => n.props?.className === 'dshdr-toast-spin'), 'OPT20261218: the starting toast shows a spinner')
+    assert.equal(card.props.style['--dshdr-toast-hold'], '3000ms', 'OPT20261218: the starting toast keeps the short hold time')
+    h.unmount(overlay.hook)
     h.unmount(mount.hook); h.dispose()
     passed++; console.log(`ok ${passed} - OPT20261218 entering execution toasts once and staying there does not repeat`)
   }
@@ -8509,47 +8534,47 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'FLOW20261218') {
     passed++; console.log(`ok ${passed} - FLOW20261218 the after-this-turn button appears only when turns run and sends waitTurn=1`)
   }
 
-  // 5) 重启完成的轻提示带「查看详情」：点一下收起提示并切到重启面板；提示多停 6 秒
+  // 5) 重启完成的轻提示（2026-12-24 改版：插件自己的「回执」卡片）：整卡是按钮，点一下收起提示并切到重启面板；
+  //    卡片带 6 秒停留（--dshdr-toast-hold:6000ms）+ 底部倒计时细线；6.3 秒后自动收起。
   {
-    const prim = { Toast: function Toast(props) { return { type: 'div', props: {}, children: props.text } } }
     const op = { id: 'r-toast-act', result: 'ok', phase: 'done', reason: 'ready-without-port', busy: false, windowMs: 2345, stages: {} }
     const h = makeHarness(async (url, options) => {
       if (options.method === 'POST') return reply(200, { ok: true })
       return reply(200, statusBody('off', { recoveryId: 'r-toast-act', restartOp: op }))
-    }, { language: 'zh-CN', primitives: prim, recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-act' }) })
+    }, { language: 'zh-CN', recoveryHandler: () => reply(200, { ok: true, recoveryId: 'r-toast-act' }) })
     await flush(); h.fireFrame(); await flush()
     const overlay = h.render(h.toastComponent); await flush()
     let tree = h.render(h.toastComponent, overlay.hook).tree
-    assert.equal(tree.type, prim.Toast)
-    assert.equal(tree.props.holdMs, 6000, 'FLOW: the completion toast stays long enough to click')
-    assert.ok(Array.isArray(tree.props.actions) && tree.props.actions.length === 1, 'FLOW: the completion toast has one action')
-    assert.equal(tree.props.actions[0].label, '查看详情')
-    tree.props.actions[0].onClick()
-    assert.equal(h.store.getToast(), null, 'FLOW: clicking the action dismisses the toast')
-    assert.deepEqual(h.layoutCalls(), ['dsh-desktop-restart'], 'FLOW: clicking the action opens the restart panel')
+    assert.equal(tree.props.className, 'dshdr-toast')
+    assert.equal(tree.props.style['--dshdr-toast-hold'], '6000ms', 'FLOW: the completion toast stays long enough to click')
+    assert.ok(walk(tree, n => n.props?.className === 'dshdr-toast-progress'), 'FLOW: the toast shows a countdown line')
+    const hit = buttons(tree).find(b => b.props.className === 'dshdr-toast-hit')
+    assert.ok(hit, 'FLOW: the whole card is the click target')
+    hit.props.onClick()
+    assert.equal(h.store.getToast(), null, 'FLOW: clicking the card dismisses the toast')
+    assert.deepEqual(h.layoutCalls(), ['dsh-desktop-restart'], 'FLOW: clicking the card opens the restart panel')
     tree = h.render(h.toastComponent, overlay.hook).tree
-    assert.equal(textContent(tree), '', 'FLOW: nothing left on screen after clicking the action')
+    assert.equal(textContent(tree), '', 'FLOW: nothing left on screen after clicking the card')
     h.unmount(overlay.hook); h.dispose()
-    passed++; console.log(`ok ${passed} - FLOW20261218 the completion toast offers View details which opens the restart panel`)
+    passed++; console.log(`ok ${passed} - FLOW20261218 the completion card opens the restart panel when clicked`)
   }
   {
     // 「正在重启…」的提示不带按钮，也不延长停留
     let req = { state: 'idle', countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
-    const prim = { Toast: function Toast(props) { return { type: 'div', props: {}, children: props.text } } }
-    const h = makeHarness(async () => reply(200, statusBody('off', { restartRequest: req, waiting: null })), { language: 'zh-CN', primitives: prim })
+    const h = makeHarness(async () => reply(200, statusBody('off', { restartRequest: req, waiting: null })), { language: 'zh-CN' })
     const mount = h.render(h.panelComponent); await flush()
     req = { id: 'req-opt2', state: 'executing', executed: true, countdownUntil: null, countdownRemainingMs: null, deadlineAt: null, pausedReason: null, ask: null }
     h.store.getSnapshot(null).refresh(); await flush()
     const overlay = h.render(h.toastComponent)
     const tree = h.render(h.toastComponent, overlay.hook).tree
-    assert.equal(tree.type, prim.Toast)
-    assert.equal(tree.props.actions, undefined, 'FLOW: the starting toast has no action button')
-    assert.equal(tree.props.holdMs, undefined, 'FLOW: the starting toast keeps the default hold time')
+    assert.equal(tree.props.className, 'dshdr-toast')
+    assert.equal(tree.props['data-tone'], 'info')
+    assert.equal(buttons(tree).length, 0, 'FLOW: the starting toast has no action button')
+    assert.equal(tree.props.style['--dshdr-toast-hold'], '3000ms', 'FLOW: the starting toast keeps the short hold time')
     h.unmount(overlay.hook); h.unmount(mount.hook); h.dispose()
     passed++; console.log(`ok ${passed} - FLOW20261218 the starting toast stays plain without an action`)
   }
 }
-
 // ── 2026-12-19：隐藏右下角的「NodeJS 诊断」悬浮按钮（HIDEINSP20261219）──────────────
 if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'HIDEINSP20261219') {
   const makeButton = (attrs = {}) => {
