@@ -147,7 +147,7 @@ export function accountMenuDOM(scenario = 'normal') {
     const seedLabel = new Node('span'); seedLabel.className = 'i9XceG_itemLabel'; seedLabel.setAttribute('data-dsh-claude-part', 'menu-item-label'); seedLabel.textContent = '设置'
     seed.ownText = ''; seed.appendChild(seedIcon); seed.appendChild(seedLabel)
     claudeInject = new Node('div'); claudeInject.className = 'dsh-claude-account-inject'
-    claudeHeader = new Node('div'); claudeHeader.className = 'dsh-claude-account-popover-header'; claudeHeader.textContent = '23254'
+    claudeHeader = new Node('div'); claudeHeader.className = 'dsh-claude-account-popover-header'; claudeHeader.textContent = '测试账号'
     claudeEmbed0 = new Node('div'); claudeEmbed0.className = 'dsh-claude-popover-embed'; claudeEmbed0.setAttribute('data-embed-index', '0')
     const sr0 = new Node('span'); sr0.className = 'dshdr-sr-only'; sr0.textContent = '有任务正在运行'; claudeEmbed0.appendChild(sr0)
     claudeMirror = new Node('button'); claudeMirror.className = 'dsh-claude-popover-item'; claudeMirror.setAttribute('data-action-index', '1'); claudeMirror.textContent = '重启应用'
