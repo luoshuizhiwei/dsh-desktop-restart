@@ -520,6 +520,48 @@ await ok('守卫：带上在跑的是谁 —— 会话标题与后台任务名�
   assert.deepEqual(absent.jobNames, [])
 })
 
+await ok('守卫：ignoreSubagents 开关按 origin === subagent 过滤且不影响普通会话与全局任务', async () => {
+  const ctx = guardCtx({
+    agents: [
+      { id: 'memu-maintenance-1', status: 'running', session: { id: 'memu-maintenance-1', header: { origin: 'subagent' } }, inbox: { nextTurn: ['m'], nextStep: [] } },
+      { id: 'root-idle', status: 'idle', session: { id: 'root-idle', header: {} }, inbox: { nextTurn: [], nextStep: [] } },
+    ],
+    jobs: {
+      'memu-maintenance-1': [{ id: 'j-sub', status: 'running', label: '记忆整理任务' }],
+      global: [],
+    },
+  })
+  assert.equal(__test.ignoreSubagentsOf({}), true, 'default is ON')
+  assert.equal(__test.ignoreSubagentsOf({ ignoreSubagents: false }), false)
+  const ignored = __test.taskSnapshot(ctx, { ignoreSubagents: true })
+  assert.equal(ignored.known, true)
+  assert.equal(ignored.active, false, 'subagent running/queued/subagent-job ignored when ON')
+  assert.equal(ignored.turns, 0)
+  assert.equal(ignored.queued, 0)
+  assert.equal(ignored.jobs, 0)
+  assert.equal(ignored.sessions, 1)
+  const kept = __test.taskSnapshot(ctx, { ignoreSubagents: false })
+  assert.equal(kept.known, true)
+  assert.equal(kept.active, true, 'subagent counted when OFF')
+  assert.equal(kept.turns, 1)
+  assert.equal(kept.queued, 1)
+  assert.equal(kept.jobs, 1)
+  assert.equal(kept.sessions, 2)
+  const withGlobalAndRoot = guardCtx({
+    agents: [
+      { id: 'memu-maintenance-2', status: 'running', session: { id: 'memu-maintenance-2', header: { origin: 'subagent' } }, inbox: { nextTurn: [], nextStep: [] } },
+      { id: 'root-busy', status: 'idle', session: { id: 'root-busy', header: {} }, inbox: { nextTurn: ['u'], nextStep: [] } },
+    ],
+    jobs: { global: [{ id: 'j-global', status: 'running', label: '构建任务' }] },
+  })
+  const mixed = __test.taskSnapshot(withGlobalAndRoot, { ignoreSubagents: true })
+  assert.equal(mixed.active, true)
+  assert.equal(mixed.turns, 0)
+  assert.equal(mixed.queued, 1, 'root queued message still counts')
+  assert.equal(mixed.jobs, 1, 'global background job still counts')
+  assert.deepEqual(mixed.jobNames, ['构建任务'])
+})
+
 await ok('守卫：只等「当前这一轮」的判据 + 被打断清单的收口（2026-12-18 晚）', async () => {
   // 有 turnBoundaryOf 时把这一轮的起始序号带上（只认整数，其它一律 null）。
   const withTurns = __test.taskSnapshot(guardCtx({
@@ -1451,20 +1493,20 @@ await ok('client bundle：字典 zh/en 两表键一致，代码引用的键全�
   assert.ok(entryKeys.length === 12, `ENTRY_LABELS 应有 6 行 × 2 键（现在 ${String(entryKeys.length)}）`)
   const entryMissing = entryKeys.filter((k) => !zhSet.has(k))
   assert.deepEqual(entryMissing, [], `ENTRY_LABELS 引用了不存在的键：${entryMissing.join(', ')}`)
-  for (const key of ['defaultHint', 'blockedFallback', 'guardFallback', 'sweepLastPrefix', 'sweepJustNow', 'extrasSubtitle']) {
+  for (const key of ['defaultHint', 'blockedFallback', 'guardFallback', 'sweepLastPrefix', 'sweepJustNow', 'entriesGroup', 'manualGroup', 'scheduleGroup', 'historyGroup', 'diagnosticsGroup', 'declutterGroup']) {
     assert.ok(zhSet.has(key), `间接引用的键必须存在：${key}`)
   }
-  // 设置分区里两件「与重启无关」的顺手功能合并进同一个分类（2026-10-20 用户
-  // 要求合并；同日第二次要求：标题只写「附带功能」，不特意标明与重启的关系）。
-  sourceTextChecks.match("T007", source, /t\("extrasSubtitle"\)/u, '两件附带功能应共用同一个分类标题')
+  // 2026-12-25 方向 C：设置页拆为「常规 / 定时 / 维护与其它」三页签 + 独立圆角分组卡，
+  // 废除旧的杂物桶标题「附带功能」。
+  sourceTextChecks.match("T007", source, /t\("declutterGroup"\)/u, '界面精简开关应归入独立分类')
   sourceTextChecks.doesNotMatch("T008", source, /sweepSubtitle|tidySubtitle/u, '旧的分开小标题应已移除')
   sourceTextChecks.ok(
-    "T102", /extrasSubtitle: "附带功能",/u.test(source),
-    '中文标题应就是「附带功能」四个字（不带括号说明）',
+    "T102", /declutterGroup: "界面精简",/u.test(source),
+    '中文标题应明确为「界面精简」，不再叫笼统的「附带功能」',
   )
   sourceTextChecks.ok(
-    "T103", /extrasSubtitle: "Bundled extras",/u.test(source),
-    '英文标题不带 "unrelated to restarting" 括号说明',
+    "T103", /declutterGroup: "Interface cleanup",/u.test(source),
+    '英文标题应明确为 "Interface cleanup"',
   )
 })
 
@@ -1660,15 +1702,15 @@ await ok('client bundle：主区面板按同座位（任务看板）的页面版
   sourceTextChecks.doesNotMatch("T036", source, /\.dshdr-panel\{[^}]*max-width:560px/u, '不该再用 560px 窄栏')
   sourceTextChecks.doesNotMatch("T037", source, /\.dshdr-panel\{[^}]*margin:0 auto/u, '窄栏居中会让内容浮在页面中间')
   sourceTextChecks.match("T038", source, /\.dshdr-panel-title\{[^}]*font-weight:700/u, '标题字重照原生（700，不是 500）')
-  // 标题与状态同一行
-  sourceTextChecks.match("T039", source, /\.dshdr-panel-header\{[^}]*align-items:center/u, '标题行要横向排列')
+  // 标题区与右上操作按钮横向排布（2026-12-25 面板 4 层改版：左侧标题+状态+说明，右上固定刷新+主按钮）
+  sourceTextChecks.match("T039", source, /\.dshdr-panel-header\{[^}]*display:flex;align-items:flex-start;justify-content:space-between/u, '标题行要横向排列并左右分布')
   // 2026-12-08 真机：状态词原本 margin-left:auto 推到最右，面板铺满主区时像孤立标签；
   // 改成紧贴标题（重复文案另见 N12 去重）。
   sourceTextChecks.doesNotMatch("T040", source, /\.dshdr-panel-status\{[^}]*margin-left:auto/u, '状态词紧贴标题，不再推到最右')
   sourceTextChecks.match("T041", source, /function statusOf\(action\)/u, '要有状态词函数')
-  // 说明 / 警告 / 结果都是卡片，而不是一行灰字
-  sourceTextChecks.match("T042", source, /\.dshdr-panel-warn\{[^}]*border:1px solid[^}]*border-radius:(?:12px|var\(--dsw-radius-md,12px\))/u, '警告块要卡片化')
-  sourceTextChecks.match("T043", source, /\.dshdr-panel-note\{[^}]*border:1px solid[^}]*border-radius:(?:12px|var\(--dsw-radius-md,12px\))/u, '结果块要卡片化')
+  // 说明 / 警告 / 结果都是卡片，而不是一行灰字（2026-12-25 警告条加 3px 左竖条）
+  sourceTextChecks.match("T042", source, /\.dshdr-panel-warn\{[^}]*border:\.5px solid[^}]*border-left:3px solid[^}]*border-radius:(?:12px|var\(--dsw-radius-md,12px\))/u, '警告块要卡片化')
+  sourceTextChecks.match("T043", source, /\.dshdr-panel-note\{[^}]*border:\.5px solid[^}]*border-radius:(?:12px|var\(--dsw-radius-md,12px\))/u, '结果块要卡片化')
   // 守卫提示单独成块，不再拼进说明里
   sourceTextChecks.match("T044", source, /const guardWarn = action\.guardHint === ""/u, '守卫提示要单独成一块')
 })
@@ -1680,8 +1722,8 @@ await ok('client bundle：重启完成回执接进界面（2026-10-21）', async
   sourceTextChecks.match("T046", source, /function restartReceiptText/u, '要有回执文案函数')
   sourceTextChecks.match("T047", source, /restartReceipt: "宿主已于 \{time\} 恢复（交接 \{sec\} 秒）/u, '回执只证明Host恢复，耗时为交接时间')
   sourceTextChecks.match("T048", source, /restart,\s*op,/u, 'useRestart 要 expose restart 与操作状态；额外状态字段不改变这个契约')
-  // 主区面板里显示一行
-  sourceTextChecks.match("T049", source, /action\.restart !== null && React\.createElement\("p", \{ className: "dshdr-panel-note" \}, restartReceiptText/u, '面板要显示回执行')
+  // 主区面板里显示一行（或并入概览卡第 3 格，缺时间戳时退回提示条）
+  sourceTextChecks.match("T049", source, /action\.restart !== null \? React\.createElement\("span", null, restartReceiptText\(action\.restart\)\) : null/u, '面板要显示回执行')
   // 设置行：没有别的提示时优先显示回执，而不是干巴巴的默认说明
   sourceTextChecks.match("T050", source, /action\.restart !== null \? restartReceiptText\(action\.restart\) : t\(DEFAULT_HINT_KEY\)/u, '设置行优先显示回执')
 })

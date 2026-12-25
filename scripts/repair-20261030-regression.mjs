@@ -53,17 +53,17 @@ for(const kind of ['cookie','countdown','warn'])for(const stuck of ['transport',
     input.props.onChange({target:{value:next}})
     await flush();tree=h.render(component,ui.hook).tree
   }
-  // 2026-11-17：Cookie 详情默认折叠，按钮与开关都在详情里；先展开再找控件。
+  // 2026-12-25：Cookie 详情默认折叠，改为箭头披露按钮（aria-expanded）；先展开再找操作按钮。
   if(kind==='cookie'){
-    const tg=walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Show Cookie details')
-    if(tg&&tg.props.checked!==true){tg.props.onChange({target:{checked:true}});await flush();tree=h.render(component,ui.hook).tree}
+    const tg=walk(tree,n=>n.type==='button'&&n.props['aria-label']==='Show Cookie details')
+    if(tg&&tg.props['aria-expanded']!==true){tg.props.onClick();await flush();tree=h.render(component,ui.hook).tree}
   }
-  const control=kind==='cookie'?buttons(tree).find(b=>b.props.onClick):walk(tree,n=>n.props?.['data-action']==='save')
+  const control=kind==='cookie'?buttons(tree).find(b=>b.props.className!=='dshdr-health-head'&&b.props.onClick):walk(tree,n=>n.props?.['data-action']==='save')
   assert.equal(control.props.disabled,false);control.props.onClick();await flush()
   h.fireTimer(10000);await flush()
   tree=h.render(component,ui.hook).tree
   if(kind==='cookie'){
-    assert.equal(buttons(tree).find(b=>b.props.onClick).props.disabled,false,'timeout releases busy state after bounded read-back')
+    assert.equal(buttons(tree).find(b=>b.props.className!=='dshdr-health-head'&&b.props.onClick).props.disabled,false,'timeout releases busy state after bounded read-back')
     assert.match(textContent(tree),/Save outcome is unconfirmed/)
     assert.equal(walk(tree,n=>n.type==='input' && /back.?up/i.test(n.props['aria-label']??'')).props.checked,true)
   }else{
@@ -82,13 +82,13 @@ for(const kind of ['cookie','countdown','warn'])for(const stuck of ['transport',
     return Promise.resolve(reply(200,statusBody('off',{authCookie:{backup:false,warn:true,limitBytes:16384,last:null}})))
   })
   const ui=h.render(h.authCookieComponent);await flush()
-// 2026-11-17：Cookie 详情默认折叠，先展开再找按钮与文本。
-const tg=walk(h.render(h.authCookieComponent,ui.hook).tree,n=>n.type==='input'&&n.props['aria-label']==='Show Cookie details')
-if(tg&&tg.props.checked!==true){tg.props.onChange({target:{checked:true}});await flush()}
-  buttons(h.render(h.authCookieComponent,ui.hook).tree).find(b=>b.props.onClick).props.onClick()
+// 2026-12-25：Cookie 详情默认折叠，改为箭头披露按钮（aria-expanded）；先展开再找操作按钮。
+const tg=walk(h.render(h.authCookieComponent,ui.hook).tree,n=>n.type==='button'&&n.props['aria-label']==='Show Cookie details')
+if(tg&&tg.props['aria-expanded']!==true){tg.props.onClick();await flush()}
+  buttons(h.render(h.authCookieComponent,ui.hook).tree).find(b=>b.props.className!=='dshdr-health-head'&&b.props.onClick).props.onClick()
   await flush();h.fireTimer(10000);await flush();h.fireTimer(10000);await flush()
   const tree=h.render(h.authCookieComponent,ui.hook).tree
-  assert.equal(buttons(tree).find(b=>b.props.onClick).props.disabled,false,'failed reconciliation still allows a retry')
+  assert.equal(buttons(tree).find(b=>b.props.className!=='dshdr-health-head'&&b.props.onClick).props.disabled,false,'failed reconciliation still allows a retry')
   assert.match(textContent(tree),/Save outcome is unconfirmed/)
   h.unmount(ui.hook);h.dispose();repairChecks++;console.log('PASS REPAIR F4: write and read-back both time out; unknown result shown, no permanent disabled state')
 }

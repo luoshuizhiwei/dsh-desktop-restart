@@ -37,7 +37,9 @@ for (const language of ['en-US', 'zh-CN']) for (const official of [false, true])
   assert.equal(nodes.length, 4, 'guarded panel has restart, refresh, wait and after-turn actions')
   const baseline = visibleState(nodes)
   const timers = h.timerDelays()
-  for (const index of [0, 2]) {
+  const hoverIndices = nodes.map((node, i) => typeof node.props.onMouseEnter === 'function' ? i : -1).filter(i => i >= 0)
+  assert.equal(hoverIndices.length, 3, 'guarded panel keeps intent-refresh on restart, wait, and after-turn actions')
+  for (const index of hoverIndices) {
     hold = true
     const beforeGets = gets
     nodes[index].props.onMouseEnter()
@@ -94,8 +96,10 @@ for (const scenario of ['executing', 'status-error']) {
   const panelBefore = visibleState(actionNodes(h.render(h.panelComponent, panel.hook).tree))
   const settingsBefore = visibleState(actionNodes(h.render(h.settingsRestartComponent, settings.hook).tree))
   if (scenario === 'executing') {
-    assert.equal(panelBefore[0].disabled, true)
-    assert.equal(panelBefore[0].busy, 'true', 'execution busy accessibility is preserved')
+    const primaryBefore = panelBefore.find(node => node.dataVariant === 'primary' || node.variant === 'primary')
+    assert.ok(primaryBefore, 'executing panel keeps its primary action button')
+    assert.equal(primaryBefore.disabled, true)
+    assert.equal(primaryBefore.busy, 'true', 'execution busy accessibility is preserved')
   }
   hold = true
   const trigger = actionNodes(h.render(h.panelComponent, panel.hook).tree).find(node => node.props.onMouseEnter)

@@ -525,6 +525,88 @@ assert.equal(inspectorMixed.status, 400, 'hideNodeInspector cannot be mixed with
 assert.equal((await entryStore.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body.hideNodeInspector, true, 'a rejected mixed write changes nothing')
 results.push({ case: 'entry-switches-persist-to-profile-settings-file', passed: true })
 
+// 2026-12-25：ignoreSubagents 开关（默认开、落盘、/status 回读、非法/混写 400、守卫与等待/interrupted 一致）。
+{
+  files.delete(profileSettingsPath)
+  let rootBusy = false
+  let subagentBusy = true
+  let globalJob = false
+  const subHost = await boot({
+    restartId: null,
+    fakeHelper: true,
+    agentsList: () => [
+      ...(subagentBusy ? [{ id: 'memu-maintenance-1', status: 'running', session: { id: 'memu-maintenance-1', header: { origin: 'subagent' } }, inbox: { nextTurn: ['m'], nextStep: [] } }] : []),
+      { id: 'root-1', status: rootBusy ? 'running' : 'idle', session: { id: 'root-1', header: {} }, inbox: { nextTurn: [], nextStep: [] } },
+    ],
+    jobsList: (agentId) => (agentId === undefined && globalJob ? [{ id: 'j-global', status: 'running', label: '构建任务' }] : []),
+  })
+  const stDefault = (await subHost.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(stDefault.ignoreSubagents, true, 'ignoreSubagents defaults ON')
+  assert.equal(stDefault.ignoreSubagentsStored, false, 'ignoreSubagentsStored is false before first write')
+  assert.equal(stDefault.guard.active, false, 'default ON ignores hidden subagent')
+  assert.equal(stDefault.guard.tasks.turns, 0)
+  // 普通会话或全局任务不受影响
+  rootBusy = true; globalJob = true
+  const stMixed = (await subHost.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(stMixed.guard.active, true)
+  assert.equal(stMixed.guard.tasks.turns, 1, 'only root session counted when ignoreSubagents is ON')
+  assert.equal(stMixed.guard.tasks.jobs, 1, 'global job still counted when ignoreSubagents is ON')
+  rootBusy = false; globalJob = false
+  // 非法值与混写一律 400 且不改文件
+  assert.equal((await subHost.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?ignoreSubagents=2')).status, 400)
+  assert.equal((await subHost.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?ignoreSubagents=0&hideContact=0')).status, 400)
+  assert.equal((await subHost.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?hideNodeInspector=0&ignoreSubagents=0')).status, 400)
+  assert.equal((await subHost.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?entry-panel=1&ignoreSubagents=0')).status, 400)
+  assert.equal((await subHost.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?ignoreSubagents=0&countdown=10')).status, 400, 'mixed write with countdown must not silently drop countdown')
+  assert.equal((await subHost.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?hideNodeInspector=1&enabled=0')).status, 400, 'mixed write with enabled must be rejected')
+  assert.equal((await subHost.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?hideContact=1&warnExpire=20')).status, 400, 'mixed write with warnExpire must be rejected')
+  assert.equal((await subHost.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?entry-panel=1&countdown=5')).status, 400, 'mixed entry + countdown must be rejected')
+  assert.equal((await subHost.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?ignoreSubagents=0&ignoreSubagents=1')).status, 400, 'duplicate ignoreSubagents param must be rejected')
+  assert.equal((await subHost.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body.ignoreSubagents, true)
+  // 关闭后立即落盘并在 /status 和非强制 /restart 守卫生效
+  const offPost = await subHost.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?ignoreSubagents=0')
+  assert.equal(offPost.status, 200)
+  assert.equal(offPost.body.ignoreSubagents, false)
+  assert.equal(offPost.body.ignoreSubagentsStored, true)
+  assert.equal(JSON.parse(files.get(profileSettingsPath)).ignoreSubagents, false)
+  const diagOff = await subHost.request('/dsh-desktop-restart/api/diagnostics', 'GET', '/dsh-desktop-restart/api/diagnostics')
+  assert.match(String(diagOff.body.text ?? ''), /忽略隐藏后台子代理: 关/u, 'diagnostics summary reports ignoreSubagents=false')
+  const stOff = (await subHost.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(stOff.ignoreSubagents, false)
+  assert.equal(stOff.ignoreSubagentsStored, true)
+  assert.equal(stOff.guard.active, true, 'OFF counts hidden subagent')
+  assert.equal(stOff.guard.tasks.turns, 1)
+  assert.equal(stOff.guard.tasks.queued, 1)
+  const waitOff = (await subHost.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart')).body
+  assert.equal(waitOff.waiting, true, 'OFF enters waiting on hidden subagent')
+  await subHost.request('/dsh-desktop-restart/api/restart', 'POST', `/dsh-desktop-restart/api/restart?cancelWait=1&request=${encodeURIComponent(waitOff.restartRequest.id)}`)
+  // 强制重启时 captureInterrupted() 按开关记录或忽略 subagent
+  const opBeforeOff = new Set([...files.keys()].filter(k => k.includes('\\op-')))
+  const forceOff = await subHost.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1')
+  assert.equal(forceOff.status, 202)
+  const opFileOff = [...files.keys()].find(k => k.includes('\\op-') && !opBeforeOff.has(k))
+  assert.ok(opFileOff, 'force restart writes op record')
+  assert.equal(JSON.parse(files.get(opFileOff)).interrupted?.turns, 1, 'OFF records subagent in interrupted summary')
+  for (const d of subHost.disposers) d()
+  // 重新开启后不再拦人、也不计入 interrupted
+  const subHostOn = await boot({
+    restartId: null,
+    fakeHelper: true,
+    agentsList: () => [{ id: 'memu-maintenance-2', status: 'running', session: { id: 'memu-maintenance-2', header: { origin: 'subagent' } }, inbox: { nextTurn: ['m'], nextStep: [] } }],
+  })
+  const onPost = await subHostOn.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?ignoreSubagents=1')
+  assert.equal(onPost.status, 200)
+  assert.equal(onPost.body.ignoreSubagents, true)
+  const opBeforeOn = new Set([...files.keys()].filter(k => k.includes('\\op-')))
+  const forceOn = await subHostOn.request('/dsh-desktop-restart/api/restart', 'POST', '/dsh-desktop-restart/api/restart?force=1&now=1')
+  assert.equal(forceOn.status, 202)
+  const opFileOn = [...files.keys()].find(k => k.includes('\\op-') && !opBeforeOn.has(k))
+  assert.ok(opFileOn, 'force restart writes op record when ON')
+  assert.equal(JSON.parse(files.get(opFileOn)).interrupted ?? null, null, 'ON omits hidden subagent from interrupted summary')
+  for (const d of subHostOn.disposers) d()
+  results.push({ case: 'ignore-subagents-toggle-and-guard-consistency', passed: true })
+}
+
 // 2026-11-15 B3：prefs 写入合同收紧 —— 未知键/entry-command/混合请求/坏 JSON 一律 400；
 // entriesImport 只填宿主尚未保存的键（重复导入安全）；hideContactImport 在已存时被忽略。
 files.delete(profileSettingsPath)

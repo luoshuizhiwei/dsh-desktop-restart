@@ -52,8 +52,8 @@
     "line": 1151,
     "method": "match",
     "subject": "source",
-    "assertion": "sourceTextChecks.match(\"T007\", source, /t\\(\"extrasSubtitle\"\\)/u, '两件附带功能应共用同一个分类标题')",
-    "reason": "两件附带功能应共用同一个分类标题；静态集成/结构兼容检查，保留原约束防止遗漏；不作为行为证据，当前运行行为由客户端/宿主回归另行验证。"
+    "assertion": "sourceTextChecks.match(\"T007\", source, /t\\(\"declutterGroup\"\\)/u, '界面精简开关应归入独立分类')",
+    "reason": "界面精简开关应归入独立分类；静态集成/结构兼容检查，保留原约束防止遗漏；不作为行为证据，当前运行行为由客户端/宿主回归另行验证。"
   },
   {
     "id": "T008",
@@ -308,8 +308,8 @@
     "line": 1317,
     "method": "match",
     "subject": "source",
-    "assertion": "sourceTextChecks.match(\"T039\", source, /\\.dshdr-panel-header\\{[^}]*align-items:center/u, '标题行要横向排列')",
-    "reason": "标题行要横向排列；静态样式或图形契约；文本检查不能证明浏览器布局。"
+    "assertion": "sourceTextChecks.match(\"T039\", source, /\\.dshdr-panel-header\\{[^}]*display:flex;align-items:flex-start;justify-content:space-between/u, '标题行要横向排列并左右分布')",
+    "reason": "标题行要横向排列并左右分布；静态样式或图形契约；文本检查不能证明浏览器布局。"
   },
   {
     "id": "T040",
@@ -332,7 +332,7 @@
     "line": 1321,
     "method": "match",
     "subject": "source",
-    "assertion": "sourceTextChecks.match(\"T042\", source, /\\.dshdr-panel-warn\\{[^}]*border:1px solid[^}]*border-radius:12px/u, '警告块要卡片化')",
+    "assertion": "sourceTextChecks.match(\"T042\", source, /\\.dshdr-panel-warn\\{[^}]*border:\\.5px solid[^}]*border-left:3px solid[^}]*border-radius:(?:12px|var\\(--dsw-radius-md,12px\\))/u, '警告块要卡片化')",
     "reason": "警告块要卡片化；静态样式或图形契约；文本检查不能证明浏览器布局。"
   },
   {
@@ -340,7 +340,7 @@
     "line": 1322,
     "method": "match",
     "subject": "source",
-    "assertion": "sourceTextChecks.match(\"T043\", source, /\\.dshdr-panel-note\\{[^}]*border:1px solid[^}]*border-radius:12px/u, '结果块要卡片化')",
+    "assertion": "sourceTextChecks.match(\"T043\", source, /\\.dshdr-panel-note\\{[^}]*border:\\.5px solid[^}]*border-radius:(?:12px|var\\(--dsw-radius-md,12px\\))/u, '结果块要卡片化')",
     "reason": "结果块要卡片化；静态样式或图形契约；文本检查不能证明浏览器布局。"
   },
   {
@@ -388,7 +388,7 @@
     "line": 1335,
     "method": "match",
     "subject": "source",
-    "assertion": "sourceTextChecks.match(\"T049\", source, /action\\.restart !== null && React\\.createElement\\(\"p\", \\{ className: \"dshdr-panel-note\" \\}, restartReceiptText/u, '面板要显示回执行')",
+    "assertion": "sourceTextChecks.match(\"T049\", source, /action\\.restart !== null \\? React\\.createElement\\(\"span\", null, restartReceiptText\\(action\\.restart\\)\\) : null/u, '面板要显示回执行')",
     "reason": "面板要显示回执行；静态集成/结构兼容检查，保留原约束防止遗漏；不作为行为证据，当前运行行为由客户端/宿主回归另行验证。"
   },
   {
@@ -812,16 +812,16 @@
     "line": 1153,
     "method": "ok",
     "subject": "derived source structure",
-    "assertion": "sourceTextChecks.ok(\r\n    \"T102\", /extrasSubtitle: \"附带功能\",/u.test(source),\r\n    '中文标题应就是「附带功能」四个字（不带括号说明）',\r\n  )",
-    "reason": "中文标题应就是「附带功能」四个字（不带括号说明）；保留为静态结构/常量兼容约束，不计为执行行为证据。"
+    "assertion": "sourceTextChecks.ok(\r\n    \"T102\", /declutterGroup: \"界面精简\",/u.test(source),\r\n    '中文标题应就是「界面精简」四个字（不带括号说明）',\r\n  )",
+    "reason": "中文标题应就是「界面精简」四个字（不带括号说明）；保留为静态结构/常量兼容约束，不计为执行行为证据。"
   },
   {
     "id": "T103",
     "line": 1157,
     "method": "ok",
     "subject": "derived source structure",
-    "assertion": "sourceTextChecks.ok(\r\n    \"T103\", /extrasSubtitle: \"Bundled extras\",/u.test(source),\r\n    '英文标题不带 \"unrelated to restarting\" 括号说明',\r\n  )",
-    "reason": "英文标题不带 \"unrelated to restarting\" 括号说明；保留为静态结构/常量兼容约束，不计为执行行为证据。"
+    "assertion": "sourceTextChecks.ok(\r\n    \"T103\", /declutterGroup: \"Interface cleanup\",/u.test(source),\r\n    '英文标题为 Interface cleanup（不带括号说明）',\r\n  )",
+    "reason": "英文标题为 Interface cleanup（不带括号说明）；保留为静态结构/常量兼容约束，不计为执行行为证据。"
   },
   {
     "id": "T104",

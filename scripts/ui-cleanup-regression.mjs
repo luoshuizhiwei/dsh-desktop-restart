@@ -7,9 +7,9 @@ for(const iso of ['2026-10-29T12:37:33.122Z',null,'','invalid-date',undefined]){
   const health={backup:false,warn:true,limitBytes:16384,last:{status:'normal',checkedAt:iso,sample:{estimatedBytes:350,authCount:0,checkedAt:sampleAt}}}
   const h=makeHarness(async()=>reply(200,statusBody('off',{authCookie:health})))
   const mounted=h.render(h.authCookieComponent);await flush()
-// 2026-11-17：Cookie 详情默认折叠；时间戳在详情里，先展开。
-const toggle=walk(h.render(h.authCookieComponent,mounted.hook).tree,n=>n.type==='input'&&n.props['aria-label']==='Show Cookie details')
-if(toggle&&toggle.props.checked!==true){toggle.props.onChange({target:{checked:true}});await flush()}
+// 2026-12-25：Cookie 详情默认折叠，改为箭头披露按钮（aria-expanded）；时间戳在详情里，先展开。
+const toggle=walk(h.render(h.authCookieComponent,mounted.hook).tree,n=>n.type==='button'&&n.props['aria-label']==='Show Cookie details')
+if(toggle&&toggle.props['aria-expanded']!==true){toggle.props.onClick();await flush()}
 const text=textContent(h.render(h.authCookieComponent,mounted.hook).tree) // 展开后再取文本
   if(iso==='2026-10-29T12:37:33.122Z'){
     const format=value=>new Intl.DateTimeFormat('sv-SE',{dateStyle:'short',timeStyle:'medium',hour12:false}).format(new Date(value))
@@ -45,9 +45,9 @@ return reply(200,statusBody('off',{entries:{...serverEntries}}))
   assert.equal(refresh(),undefined,'default off means no refresh button or empty label')
   assert.equal(walk(renderHeader(),node=>node.props?.className==='dshdr-label'),null)
   const renderSettings=()=>h.render(h.settingsComponent,settings.hook).tree
-  const setting=()=>walk(renderSettings(),node=>node.type==='input'&&node.props['aria-label']==='Refresh button in the session header')
+  const setting=()=>walk(renderSettings(),node=>node.type==='input'&&node.props['aria-label']==='Conversation header refresh button')
   assert.equal(setting().props.checked,false)
-  assert.doesNotMatch(textContent(renderSettings()),/Health and diagnostics|Account menu diagnostic|健康与诊断|账号菜单诊断/)
+  assert.doesNotMatch(textContent(renderSettings()),/Account menu diagnostic|menu trace|账号菜单诊断/i)
   setting().props.onChange({target:{checked:true}})
 await flush() // 2026-11-14 ADR：写是 async fetch
   assert.equal(setting().props.checked,true)

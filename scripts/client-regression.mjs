@@ -38,19 +38,19 @@ const findSave = (tree) => walk(tree, node => node.props?.['data-action'] === 's
 const setVal = (node, value) => node.props.onChange({ target: { value: String(value) } })
 
 
-/** 2026-11-17：Cookie 详情默认折叠（只显示横条）；要看细节的用例先点开开关。 */
+/** 2026-12-25：Cookie 详情默认折叠；改为箭头披露按钮（aria-expanded），要看细节的用例先点开。 */
 async function expandCookieDetail(h, hook) {
   const probe = h.render(h.authCookieComponent, hook).tree
-  const toggle = walk(probe, n => n.type === 'input' && n.props['aria-label'] === 'Show Cookie details')
-  if (toggle && toggle.props.checked !== true) { toggle.props.onChange({ target: { checked: true } }); await flush() }
+  const toggle = walk(probe, n => n.type === 'button' && n.props['aria-label'] === 'Show Cookie details')
+  if (toggle && toggle.props['aria-expanded'] !== true) { toggle.props.onClick(); await flush() }
   return h.render(h.authCookieComponent, hook).tree
 }
 
-/** 2026-11-17：遗留快照区也默认折叠（只显示横条）；要看细节的用例先点开。 */
+/** 2026-12-25：遗留快照区默认折叠；改为箭头披露按钮（aria-expanded），要看细节的用例先点开。 */
 async function expandSweepDetail(h, hook) {
   const probe = h.render(h.sweepComponent, hook).tree
-  const toggle = walk(probe, n => n.type === 'input' && n.props['aria-label'] === 'Show scan details')
-  if (toggle && toggle.props.checked !== true) { toggle.props.onChange({ target: { checked: true } }); await flush() }
+  const toggle = walk(probe, n => n.type === 'button' && n.props['aria-label'] === 'Show scan details')
+  if (toggle && toggle.props['aria-expanded'] !== true) { toggle.props.onClick(); await flush() }
   return h.render(h.sweepComponent, hook).tree
 }
 
@@ -809,7 +809,7 @@ if (!process.env.DSHDR_CASE || ['S1', 'S1-hide'].includes(process.env.DSHDR_CASE
       const mounted = harness.render(harness.settingsComponent)
       await flush()
       let tree = harness.render(harness.settingsComponent, mounted.hook).tree
-      const toggle = () => walk(tree, node => node.type === 'div' && node.props.key === key).children.at(-1)
+      const toggle = () => walk(walk(tree, node => node.type === 'div' && node.props.key === key), node => node.type === 'input')
       const beforeSlots = harness.activeSlots()
       // （2026-11-14 恢复：调试时被误删的断言）failed save must not change registered entries
       toggle().props.onChange({ target: { checked: !saved } })
@@ -829,7 +829,7 @@ if (!process.env.DSHDR_CASE || ['S1', 'S1-hide'].includes(process.env.DSHDR_CASE
       assert.equal(walk(tree, node => node.props.role === 'alert'), null, 'successful retry clears the error')
       const remounted = makeHarness(async () => reply(200, statusBody()), { storage })
       const persistedTree = remounted.render(remounted.settingsComponent).tree
-      assert.equal(walk(persistedTree, node => node.type === 'div' && node.props.key === key).children.at(-1).props.checked, !saved, 'new mount reads the successfully saved value')
+      assert.equal(walk(walk(persistedTree, node => node.type === 'div' && node.props.key === key), node => node.type === 'input').props.checked, !saved, 'new mount reads the successfully saved value')
     }
     passed += 1
     console.log(`ok ${passed} - S1 ${key} save failure rolls back, reports the error, and retries persistently in both directions`)
@@ -2551,16 +2551,20 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N11') {
   passed++;console.log(`ok ${passed} - N11 without the layout service the button still explains itself instead of doing nothing`)
 }
 
-// N12：2026-12-08 真机 —— 面板标题旁的状态词不能漂到最右端，也不能和正文重复。
-// 「就绪」「有任务在跑」正文的「任务检查」那格已表达，标题旁只留独有信息。
+// N12：2026-12-25 面板 4 层改版 —— 状态点+短状态词紧贴标题（绝不 margin-left:auto 漂到最右），
+// 与屏读播报共同保留；卡片第 1 格使用「当前空闲」等任务检测结论。
 if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N12') {
   const idle = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN' })
   await flush()
   const idleMount = idle.render(idle.panelComponent)
   await flush()
   const idleTree = idle.render(idle.panelComponent, idleMount.hook).tree
-  assert.equal(walk(idleTree, (n) => String(n.props?.className ?? '') === 'dshdr-panel-status'), null, 'N12: 空闲时标题旁不得重复「就绪」')
-  // 屏读播报仍保留（sr-only），a11y 不能被这次去重砍掉。
+  const idleStatus = walk(idleTree, (n) => String(n.props?.className ?? '') === 'dshdr-panel-status')
+  assert.ok(idleStatus, 'N12: 标题旁保留带圆点的状态指示')
+  assert.ok(walk(idleStatus, (n) => String(n.props?.className ?? '') === 'dshdr-status-dot'), 'N12: 状态指示含语义圆点')
+  assert.equal(textContent(idleStatus).trim(), '就绪', 'N12: 空闲时标题旁显示简短「就绪」')
+  assert.doesNotMatch(idle.cssText(), /\.dshdr-panel-status\{[^}]*margin-left:auto/u, 'N12: 状态不得漂到最右端')
+  // 屏读播报仍保留（sr-only），a11y 不能被改版砍掉。
   assert.ok(walk(idleTree, (n) => n.props?.['data-phase-announcement'] === '1'), 'N12: 屏读播报必须保留')
   idle.unmount(idleMount.hook)
 
@@ -2572,9 +2576,10 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N12') {
   await flush()
   const busyTree = busy.render(busy.panelComponent, busyMount.hook).tree
   const statusNode = walk(busyTree, (n) => String(n.props?.className ?? '') === 'dshdr-panel-status')
-  assert.equal(statusNode, null, 'N12: 有任务在跑时标题旁不重复，且不得漂在最右端')
+  assert.ok(statusNode, 'N12: 有任务在跑时标题旁保留状态指示')
+  assert.equal(textContent(statusNode).trim(), '有任务正在运行', 'N12: 忙态状态词准确')
   busy.unmount(busyMount.hook)
-  passed++;console.log(`ok ${passed} - N12 the panel header status never repeats the facts row`)
+  passed++;console.log(`ok ${passed} - N12 the panel header status stays inline next to the title with semantic dot`)
 }
 
 // N13：2026-12-11 —— 最近一次错过的定时要在面板里解释清楚（原来静默跳过）。
@@ -2641,7 +2646,7 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N13') {
     await flush()
     const text = textContent(h.render(behavior.type, behaviorMount.hook).tree)
     h.unmount(behaviorMount.hook)
-    assert.match(text, language === 'zh-CN' ? /每天的时间。每日定点不受最小间隔限制。/u : /set the daily time\. Daily runs are not subject to the minimum interval\./u,
+    assert.match(text, language === 'zh-CN' ? /每天固定时刻重启，不受间隔重启影响。/u : /independent of interval restart\./u,
       `V2-1: ${language} explains the daily restart exception`)
     h.unmount(mount.hook); h.dispose()
   }
@@ -2781,7 +2786,7 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N16') {
   const mountVersion = h.render(h.settingsComponent)
   await flush()
   const tree = h.render(h.settingsComponent, mountVersion.hook).tree
-  assert.match(textContent(tree), /版本 0\.5\.4|Version 0\.5\.4/u, 'N16: 设置页要显示版本号')
+  assert.match(textContent(tree), /v0\.5\.4|版本 0\.5\.4|Version 0\.5\.4/u, 'N16: 设置页要显示版本号')
   h.dispose()
 
   // (b) 宿主缺平台鉴权：面板提前说明原因，主按钮置灰（以前点了才 503）
@@ -2855,7 +2860,12 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N18') {
   const mount = withStages.render(withStages.panelComponent)
   await flush()
   const tree = withStages.render(withStages.panelComponent, mount.hook).tree
-  const text = textContent(tree)
+  const cardEl = walk(tree, (n) => n.type?.name === 'RestartHistoryCard')
+  assert.ok(cardEl, 'N18: 历史卡片应承载阶段耗时')
+  const cardTree = withStages.render(() => cardEl.type(cardEl.props)).tree
+  const stageEl = walk(cardTree, (n) => n.type?.name === 'StageBar')
+  const stageText = stageEl ? textContent(withStages.render(() => stageEl.type(stageEl.props)).tree) : ''
+  const text = textContent(tree) + ' ' + textContent(cardTree) + ' ' + stageText
   assert.match(text, /各阶段|stages/u, 'N18: 要展示阶段耗时')
   assert.match(text, /等就绪|ready wait/u, 'N18: 阶段名要能看懂')
   assert.match(text, /27\.8s/u, 'N18: 数值要落到阶段上')
@@ -2870,7 +2880,9 @@ if (!process.env.DSHDR_TWIKE_CASE || process.env.DSHDR_TWIKE_CASE === 'N18') {
   const mount2 = bare.render(bare.panelComponent)
   await flush()
   const tree2 = bare.render(bare.panelComponent, mount2.hook).tree
-  assert.doesNotMatch(textContent(tree2), /各阶段|stages/u, 'N18: 没有阶段数据时不显示')
+  const cardEl2 = walk(tree2, (n) => n.type?.name === 'RestartHistoryCard')
+  const cardText2 = cardEl2 ? textContent(bare.render(() => cardEl2.type(cardEl2.props)).tree) : ''
+  assert.doesNotMatch(textContent(tree2) + ' ' + cardText2, /各阶段|stages/u, 'N18: 没有阶段数据时不显示')
   bare.unmount(mount2.hook)
   bare.dispose()
   passed++;console.log(`ok ${passed} - N18 stage timings are shown for the last restart, and hidden when absent`)
@@ -3396,14 +3408,14 @@ for (const scenario of ['missing', 'empty', 'ambiguous', 'wrong-launcher', 'nest
   // Re-enable through the actual settings control, then disable while open.
   const mount = h.render(h.settingsComponent)
   let tree = mount.tree
-  const toggle = walk(tree, n => n.type === 'input' && n.props['aria-label'] === 'Show restart in the account menu')
+  const toggle = walk(tree, n => n.type === 'input' && n.props['aria-label'] === 'Account menu restart item')
   assert.ok(toggle)
   toggle.props.onChange({target:{checked:true}})
   await flush() // 2026-11-14 ADR：写是 async fetch
   dom.clickTrigger(); await flush(); h.settleMenu()
   assert.equal(dom.injected().length, 1)
   tree = h.render(h.settingsComponent, mount.hook).tree
-  walk(tree, n => n.type === 'input' && n.props['aria-label'] === 'Show restart in the account menu').props.onChange({target:{checked:false}})
+  walk(tree, n => n.type === 'input' && n.props['aria-label'] === 'Account menu restart item').props.onChange({target:{checked:false}})
   await flush() // 2026-11-14 ADR：写是 async fetch
   assert.equal(dom.injected().length, 0)
   assert.equal(dom.observations().length, 0)
@@ -3588,18 +3600,18 @@ for (const scenario of ['grouped', 'signed-out']) {
   })
   const mount=h.render(h.authCookieComponent);await flush()
   let tree=h.render(h.authCookieComponent,mount.hook).tree
-  // 2026-11-17：默认只显示横条（开关决定是否展开详情）。
+  // 2026-12-25：默认折叠，改为箭头披露按钮（aria-expanded）。
   assert.doesNotMatch(textContent(tree),/Unavailable/u,'the collapsed bar hides the detail body')
   assert.match(textContent(tree),/Authentication Cookie health/u)
-  assert.equal(walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Show Cookie details').props.checked,false)
-  walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Show Cookie details').props.onChange({target:{checked:true}})
+  assert.equal(walk(tree,n=>n.type==='button'&&n.props['aria-label']==='Show Cookie details').props['aria-expanded'],false)
+  walk(tree,n=>n.type==='button'&&n.props['aria-label']==='Show Cookie details').props.onClick()
   await flush()
   tree=h.render(h.authCookieComponent,mount.hook).tree
-  assert.equal(walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Show Cookie details').props.checked,true,'the switch opens the detail')
+  assert.equal(walk(tree,n=>n.type==='button'&&n.props['aria-label']==='Show Cookie details').props['aria-expanded'],true,'the chevron button opens the detail')
 assert.equal(walk(tree,n=>n.props?.className==='dshdr-health-mini'),null,'the collapsed mini bar hides once the detail opens')
   assert.match(textContent(tree),/Unavailable/u)
   assert.match(textContent(tree),/Cannot read while running/u)
-  assert.match(textContent(tree),/16 KiB \(16384 bytes\)/u)
+  assert.match(textContent(tree),/16 KB \(16384 bytes\)/u)
   assert.equal(walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Back up Cookie database during restart').props.checked,false)
   assert.equal(walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Warn when Cookies approach the limit (80%)').props.checked,true)
   walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Back up Cookie database during restart').props.onChange({target:{checked:true}})
@@ -3632,7 +3644,7 @@ for(const reason of ['database-unavailable','sqlite-unavailable']) {
   assert.equal(collapsedBar.props['data-tone'],'warn','the mini bar carries the near-limit tone')
   assert.equal(collapsedBar.props.max,16384)
   let tree=await expandCookieDetail(h,mount.hook)
-  assert.match(textContent(tree),/13.70 KiB \(85.6%\)/u)
+  assert.match(textContent(tree),/13.70 KB \(85.6%\)/u)
   assert.match(textContent(tree),/dsh-auth-\* count: 60/u)
   assert.equal(walk(tree,n=>n.type==='progress').props.max,16384)
   assert.ok(textContent(tree).includes(new Intl.DateTimeFormat('sv-SE',{dateStyle:'short',timeStyle:'medium',hour12:false}).format(new Date('2026-10-29T06:00:00Z'))))
@@ -3646,7 +3658,7 @@ for(const reason of ['database-unavailable','sqlite-unavailable']) {
   assert.match(textContent(tree),/fixture settings write rejected/u)
   assert.equal(walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Back up Cookie database during restart').props.checked,false)
   h.unmount(mount.hook);h.unmount(panel.hook)
-  passed++;console.log(`ok ${passed} - Cookie snapshot: 13.70 KiB/85.6%, 60 records, timestamp, optional panel warning, failed-save rollback`)
+  passed++;console.log(`ok ${passed} - Cookie snapshot: 13.70 KB/85.6%, 60 records, timestamp, optional panel warning, failed-save rollback`)
 }
 
 
@@ -3681,12 +3693,12 @@ for (const [name,stored,hostValue,expected] of [
   const h=makeHarness(async()=>reply(200,statusBody('off',{entries})),{dom,storage})
   await flush()
   const mount=h.render(h.settingsComponent)
-  const control=walk(mount.tree,n=>n.type==='input'&&n.props['aria-label']==='Show restart in the account menu')
+  const control=walk(mount.tree,n=>n.type==='input'&&n.props['aria-label']==='Account menu restart item')
   assert.ok(control,name+': switch exists');assert.equal(control.props.checked,expected,name)
   dom.open()
   if(expected){await flush();h.settleMenu()}
   assert.equal(dom.injected().length,expected?1:0,name)
-  assert.doesNotMatch(textContent(mount.tree),/Account menu diagnostic|Health and diagnostics/u)
+  assert.doesNotMatch(textContent(mount.tree),/Account menu diagnostic|menu trace/iu)
   console.log(`ACCOUNT SWITCH ${name}: ${expected}; injected=${dom.injected().length}`)
   h.unmount(mount.hook);h.dispose()
   passed++;console.log(`ok ${passed} - accountMenu default synchronization: ${name}`)
@@ -3706,7 +3718,7 @@ for (const [name,stored,hostValue,expected] of [
   await flush()
   const settings=h.render(h.settingsComponent)
   dom.open();await flush();h.settleMenu()
-  const toggle=()=>walk(h.render(h.settingsComponent,settings.hook).tree,n=>n.type==='input'&&n.props['aria-label']==='Show restart in the account menu')
+  const toggle=()=>walk(h.render(h.settingsComponent,settings.hook).tree,n=>n.type==='input'&&n.props['aria-label']==='Account menu restart item')
   toggle().props.onChange({target:{checked:false}})
   await flush() // 2026-11-14 ADR：写是 async fetch
   assert.equal(dom.injected().length,0)
@@ -3740,7 +3752,7 @@ const payload = JSON.parse(decodeURIComponent(/entriesImport=([^&]+)/u.exec(impo
 assert.deepEqual(payload, { panel: false, footer: true }, 'the import carries every cached choice')
 assert.equal(JSON.parse(values.get('dsh-desktop-restart.entries')).panel, false, 'the cache mirrors the host table')
 const tree = h.render(h.settingsComponent, mounted.hook).tree
-const panelRow = walk(tree, node => node.type === 'div' && node.props.key === 'panel').children.at(-1)
+const panelRow = walk(walk(tree, node => node.type === 'div' && node.props.key === 'panel'), node => node.type === 'input')
 assert.equal(panelRow.props.checked, false, 'the migrated choice wins over the config default')
 h.unmount(mounted.hook); h.dispose()
 }
@@ -3761,7 +3773,7 @@ const mounted = h.render(h.settingsComponent)
 await flush()
 await flush()
 const tree = h.render(h.settingsComponent, mounted.hook).tree
-assert.equal(walk(tree, node => node.type === 'div' && node.props.key === 'panel').children.at(-1).props.checked, false, 'the stored host value overrides a stale cache')
+assert.equal(walk(walk(tree, node => node.type === 'div' && node.props.key === 'panel'), node => node.type === 'input').props.checked, false, 'the stored host value overrides a stale cache')
 assert.equal(JSON.parse(values.get('dsh-desktop-restart.entries')).panel, false, 'the cache is refreshed from the host table')
 h.unmount(mounted.hook); h.dispose()
 }
@@ -3787,7 +3799,7 @@ await flush(); await flush()
 assert.equal(importUrls.length, 1, 'the partially-migrated profile still imports its unsaved keys')
 const payload = JSON.parse(decodeURIComponent(/entriesImport=([^&]+)/u.exec(importUrls[0])[1]))
 assert.deepEqual(payload, { footer: false }, 'only the unsaved key rides the import (host panel=false wins)')
-assert.equal(walk(h.render(h.settingsComponent, mounted.hook).tree, node => node.type === 'div' && node.props.key === 'footer').children.at(-1).props.checked, false, 'the imported footer choice wins over the config default')
+assert.equal(walk(walk(h.render(h.settingsComponent, mounted.hook).tree, node => node.type === 'div' && node.props.key === 'footer'), node => node.type === 'input').props.checked, false, 'the imported footer choice wins over the config default')
 h.unmount(mounted.hook); h.dispose()
 }
 passed++;console.log(`ok ${passed} - a partially migrated profile imports only its unsaved keys`)
@@ -3871,7 +3883,7 @@ passed++;console.log(`ok ${passed} - an unstored feedback preference rides the o
   await flush();const mount=h.render(h.settingsComponent)
   dom.open();await flush();h.settleMenu()
   assert.equal(dom.injected().length,0)
-  assert.doesNotMatch(textContent(h.render(h.settingsComponent,mount.hook).tree),/Account menu diagnostic|Health and diagnostics/u)
+  assert.doesNotMatch(textContent(h.render(h.settingsComponent,mount.hook).tree),/Account menu diagnostic|menu trace/iu)
   h.unmount(mount.hook);h.dispose()
   passed++;console.log(`ok ${passed} - incompatible menu skips safely without diagnostic UI`)
 }
@@ -3990,22 +4002,19 @@ for(const triggerConnected of [true,false]) {
 {
   const h=makeHarness(async()=>reply(200,statusBody('off')))
   const section=h.render(h.settingsComponent)
-  const children=section.tree.children
-  // 2026-12-11：设置页新增了条件渲染（诊断按钮的提示/文本框），children 里会有 null —— 逐项判空。
-  const extras=children.findIndex(n=>n!==null&&n!==undefined&&n.type==='h3'&&/Bundled extras|附带功能/u.test(textContent(n)))
-  const health=children.findIndex(n=>n!==null&&n!==undefined&&n.type?.name==='AuthCookieHealth')
-  assert.ok(extras>=0&&health>extras,'health belongs to bundled extras')
+  const diagGroup=walk(section.tree,n=>n.props?.['data-group']==='diagnostics')
+  assert.ok(diagGroup&&walk(diagGroup,n=>n.type?.name==='AuthCookieHealth'),'health belongs to diagnostics group')
   // 2026-11-10 用户要求：设置页不再出现诊断提示块（面板里仍保留）。
   assert.equal(walk(section.tree,n=>n.type?.name==='DiagnosticNotices'),null,'settings page carries no diagnostic notices')
   const mounted=h.render(h.authCookieComponent);await flush()
   const tree=h.render(h.authCookieComponent,mounted.hook).tree
-  // 2026-11-17：折叠区改成「横条 + 开关」，默认只显示横条。
+  // 2026-12-25：折叠区改成「摘要 + 箭头披露按钮」，默认只显示标题与一句话说明。
   assert.equal(tree.type,'div')
   assert.equal(tree.props.className,'dshdr-health-fold')
-  assert.ok(walk(tree,n=>n.props?.className==='dshdr-health-head'),'the bar holds title, badge and switch')
-  const detailToggle=walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Show Cookie details')
-  assert.ok(detailToggle,'the bar carries a detail switch')
-  assert.equal(detailToggle.props.checked,false,'the detail starts collapsed')
+  assert.ok(walk(tree,n=>n.props?.className==='dshdr-health-head'),'the bar holds title, badge and chevron')
+  const detailToggle=walk(tree,n=>n.type==='button'&&n.props['aria-label']==='Show Cookie details')
+  assert.ok(detailToggle,'the bar carries a disclosure button')
+  assert.equal(detailToggle.props['aria-expanded'],false,'the detail starts collapsed')
   assert.ok(walk(tree,n=>n.type==='progress')===null,'no sample means no bar at all')
   const opened=await expandCookieDetail(h,mounted.hook)
   assert.ok(walk(opened,n=>n.type==='progress')===null,'missing sample does not invent usage')
@@ -4035,7 +4044,7 @@ for(const triggerConnected of [true,false]) {
   const h=makeHarness(async()=>reply(200,statusBody('off',{authCookie:health})))
   const mounted=h.render(h.authCookieComponent);await flush()
   const tree=h.render(h.authCookieComponent,mounted.hook).tree
-  assert.equal(walk(tree,n=>n.type==='input'&&n.props['aria-label']==='Show Cookie details').props.checked,true,'over-limit forces the detail open')
+  assert.equal(walk(tree,n=>n.type==='button'&&n.props['aria-label']==='Show Cookie details').props['aria-expanded'],true,'over-limit forces the detail open')
   const text=textContent(tree)
   assert.match(text,/%APPDATA%/u);assert.match(text,/Network/u);assert.match(text,/Cookies/u)
   assert.match(text,/fully quit DSH/u);assert.match(text,/developer tools/u)
@@ -4440,14 +4449,16 @@ if (!process.env.DSHDR_HISTCARD_CASE || process.env.DSHDR_HISTCARD_CASE === 'H11
   assert.equal((cardEl.props.history?.items ?? []).length, 3, 'H11: the card reads its rows from the single /status poll')
   const card = on.render(() => cardEl.type(cardEl.props)).tree
   assert.ok(card, 'H11: the panel must show a restart-history card')
-  assert.match(textContent(card), /median 30\.2s/u, 'H11: the card headline is the median')
-  assert.match(textContent(card), /This run 36\.7s/u, 'H11: the card compares this run with the median')
+  const cardStageEl = walk(card, node => node.type?.name === 'StageBar')
+  const cardAllText = textContent(card) + ' ' + (cardStageEl ? textContent(on.render(() => cardStageEl.type(cardStageEl.props)).tree) : '')
+  assert.match(cardAllText, /median 30\.2s/u, 'H11: the card headline is the median')
+  assert.match(cardAllText, /This run 36\.7s/u, 'H11: the card compares this run with the median')
   const list = walk(card, node => node.props.className === 'dshdr-history-list')
   assert.ok(list, 'H11: the card needs a list container')
   const collectRows = (node, out = []) => {
     if (node === null || node === undefined || typeof node !== 'object') return out
-    const cls = String(node.props?.className ?? '')
-    if (cls.includes('dshdr-history-row') && !cls.includes('dshdr-history-head')) out.push(node)
+    const tokens = String(node.props?.className ?? '').split(/\s+/u)
+    if (tokens.includes('dshdr-history-row') && !tokens.includes('dshdr-history-head')) out.push(node)
     for (const child of (Array.isArray(node.children) ? node.children : [node.children])) collectRows(child, out)
     return out
   }
@@ -4492,7 +4503,7 @@ if (!process.env.DSHDR_TASKROW_CASE || process.env.DSHDR_TASKROW_CASE === 'H8') 
     assert.ok(facts, `H8 ${c.name}: the panel must keep the facts row`)
     const firstValue = walk(facts, (node) => node.type === 'dd')
     assert.ok(firstValue, `H8 ${c.name}: the task-check value must render`)
-    assert.equal(textContent(firstValue), c.expect, `H8 ${c.name}: task check must read "${c.expect}"`)
+    assert.equal(textContent(firstValue).trim(), c.expect, `H8 ${c.name}: task check must read "${c.expect}"`)
     harness.unmount(instance.hook)
   }
   passed++;console.log(`ok ${passed} - H8 panel task check follows guard.tasks.active (busy / idle / unknown)`)
@@ -4502,8 +4513,10 @@ if (!process.env.DSHDR_TASKROW_CASE || process.env.DSHDR_TASKROW_CASE === 'H8') 
 if (!process.env.DSHDR_SCHEDGRID_CASE || process.env.DSHDR_SCHEDGRID_CASE === 'H9') {
   const harness = makeHarness(async () => reply(200, statusBody('off')))
   const css = harness.cssText()
-  assert.ok(/\.dshdr-field\{[^}]*display:grid/u.test(css), 'H9: every setting uses one grid row')
-  assert.ok(/grid-template-columns:minmax\(0,1fr\) 160px 72px auto/u.test(css), 'H9: all rows share the same control, action and switch columns')
+  assert.ok(/\.dshdr-field\{[^}]*display:grid/u.test(css), 'H9: value rows use a grid layout')
+  assert.ok(/grid-template-columns:minmax\(0,1fr\) 120px 60px 36px/u.test(css), 'H9: schedule value rows share fixed control, action and switch columns')
+  assert.ok(/\.dshdr-field-nosw\{grid-template-columns:minmax\(0,1fr\) 120px 60px\}/u.test(css), 'H9: manual rows drop the unused switch column')
+  assert.ok(/\.dshdr-field-toggle\{display:flex/u.test(css), 'H9: pure toggle rows use full-width flex layout')
   assert.ok(/\.dshdr-field-label\{[^}]*white-space:nowrap/u.test(css), 'H9: labels never wrap onto a second line')
   assert.doesNotMatch(css, /\.dshdr-field-label\{[^}]*text-overflow:ellipsis/u, 'H9: labels are never ellipsized out of sight')
   assert.ok(/\.dshdr-field-value\{[^}]*font-variant-numeric:tabular-nums/u.test(css), 'H9: resting values use tabular numerals')
@@ -4650,9 +4663,9 @@ if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 
   for (const key of keys) assert.ok(fieldByKey(tree, key), `H21: ${key} exists`)
   assert.equal(walk(tree, node => node.props?.['data-action'] === 'save'), null, 'H21: no save buttons in resting mode')
   const css = harness.cssText()
-  assert.ok(/grid-template-columns:minmax\(0,1fr\) 160px 72px auto/u.test(css), 'H21: every row shares fixed value/action/switch columns')
+  assert.ok(/grid-template-columns:minmax\(0,1fr\) 120px 60px 36px/u.test(css), 'H21: schedule value rows share fixed value/action/switch columns')
   assert.ok(/\.dshdr-field-switch\{[^}]*justify-content:flex-end/u.test(css), 'H21: every switch shares the right edge')
-  assert.ok(/\.dshdr-field-icon\{[^}]*width:32px[^}]*height:32px/u.test(css), 'H21: edit actions are compact 32px icons')
+  assert.ok(/\.dshdr-field-icon\{[^}]*width:28px[^}]*height:28px/u.test(css), 'H21: edit actions are compact 28px icons')
   const forceSwitch = switchFor(tree, 'force')
   assert.ok(forceSwitch, 'H21: forcing remains an immediate switch')
   assert.equal(walk(fieldByKey(tree, 'force'), node => node.props?.['data-action'] === 'save'), null, 'H21: no save for the switch')
@@ -5133,7 +5146,8 @@ if (!process.env.DSHDR_BADGEFLAG_CASE || process.env.DSHDR_BADGEFLAG_CASE === 'H
   const tOn = on.render(formOn.type, mOn.hook).tree
   const badgeRow = fieldByKey(tOn, 'badge')
   assert.ok(badgeRow, 'H38: the entry-marker switch exists')
-  assert.match(String(badgeRow.props.className), /dshdr-field-sub/u, 'H38: it is grouped under the reminder row')
+  assert.doesNotMatch(String(badgeRow.props.className), /dshdr-field-sub/u, 'H38: entry marker is an independent sibling row, not nested under reminder')
+  assert.match(String(badgeRow.props.className), /dshdr-field-toggle/u, 'H38: entry marker uses the full-width toggle row layout')
   assert.equal(switchFor(tOn, 'badge').props.checked, true, 'H38: it defaults on')
   assert.equal(walk(badgeRow, node => String(node.props?.className ?? '').includes('dshdr-field-edit')), null,
     'H38: a switch has no edit action')
@@ -5311,7 +5325,7 @@ if (!process.env.DSHDR_FLAGKEEP_CASE || process.env.DSHDR_FLAGKEEP_CASE === 'H34
   await flush()
   const tree = harness.render(form.type, mounted.hook).tree
 
-  assert.equal(valueOf(tree, 'hours'), '7 hours', 'H34: a disabled interval still shows its hours')
+  assert.equal(valueOf(tree, 'hours'), 'Every 7h', 'H34: a disabled interval still shows its hours')
   assert.equal(valueOf(tree, 'restartAt'), '06:00', 'H34: a disabled daily restart still shows its time')
   assert.equal(valueOf(tree, 'shutdownAt'), '08:00', 'H34: a disabled daily shutdown still shows its time')
   for (const key of ['hours', 'restartAt', 'shutdownAt']) {
@@ -5561,9 +5575,10 @@ if (!process.env.DSHDR_SCHEDVIS_CASE || process.env.DSHDR_SCHEDVIS_CASE === 'H29
   assert.ok(cancel, 'H29: the banner offers cancellation')
 
   const css = harness.cssText()
-  // 2026-12-02：横幅改用 token 混合色，皮肤换主题时跟着变。
-  assert.ok(/\.dshdr-pending-now\{[^}]*border-color:color-mix\(in srgb,var\(--dsw-alias-state-warn-primary/u.test(css),
-    'H29: the banner border derives from the warning token')
+  // 2026-12-25：临期横幅改用 3px 左竖条 + token 混合底色，皮肤换主题时跟着变。
+  assert.ok(/\.dshdr-pending-now\{[^}]*border-left-color:var\(--dsw-alias-state-warn-primary/u.test(css)
+    && /\.dshdr-pending-now\{[^}]*background:color-mix\(in srgb,var\(--dsw-alias-state-warn-primary/u.test(css),
+    'H29: the banner border and tint derive from the warning token')
   assert.ok(/\.dshdr-sched-dot\{[^}]*border-radius:50%/u.test(css), 'H29: entries carry a small dot')
   assert.ok(/\.dshdr-sched-dot\[data-soon="1"\]\{[^}]*animation/u.test(css), 'H29: the dot pulses when the run is imminent')
   // 2026-12-01 真机：`[data-soon=1]` 未加引号 —— 1 不是合法标识符，整条规则被浏览器丢弃，
@@ -5633,7 +5648,7 @@ if (!process.env.DSHDR_FIELDHINT_CASE || process.env.DSHDR_FIELDHINT_CASE === 'H
     assert.ok(copy, `H27: ${key} has a title/description cell`)
     assert.ok(walk(copy, node => String(node.props?.className ?? '').includes('dshdr-field-label')), `H27: ${key} title stays in that cell`)
     assert.ok(walk(copy, node => String(node.props?.className ?? '').includes('dshdr-field-hint')), `H27: ${key} description is directly below its title`)
-    assert.ok(walk(field, node => String(node.props?.className ?? '').includes('dshdr-field-control')), `H27: ${key} control remains in the same grid row`)
+    assert.ok(walk(field, node => String(node.props?.className ?? '').includes(key === 'force' ? 'dshdr-field-switch' : 'dshdr-field-control')), `H27: ${key} control remains in the same row`)
   }
   assert.match(textContent(fieldByKey(tree, 'force')), /Off by default/u, 'H27: the forcing explanation is visible, not hover-only')
   const css = harness.cssText()
@@ -5661,14 +5676,14 @@ if (!process.env.DSHDR_VALUEEMPH_CASE || process.env.DSHDR_VALUEEMPH_CASE === 'H
   await flush()
   let tree = harness.render(form.type, mounted.hook).tree
   const chipOf = (key) => walk(fieldByKey(tree, key), node => String(node.props?.className ?? '').split(/\s+/u).includes('dshdr-field-chip'))
-  assert.equal(textContent(chipOf('hours')), '6 hours', 'H26: only the period is emphasized')
+  assert.equal(textContent(chipOf('hours')), 'Every 6h', 'H26: only the period is emphasized')
   assert.equal(textContent(chipOf('restartAt')), '11:00', 'H26: only the time is emphasized, without repeating Daily')
   assert.equal(chipOf('countdown'), null, 'H26: ordinary seconds stay plain to avoid competing highlights')
   const css = harness.cssText()
-  assert.ok(/\.dshdr-field-chip\{[^}]*min-height:34px/u.test(css), 'H26: the chip preserves the row height')
+  assert.ok(/\.dshdr-field-chip\{[^}]*min-height:28px/u.test(css), 'H26: the chip uses a compact resting height')
   assert.ok(/\.dshdr-field-chip\{[^}]*font-weight:600/u.test(css), 'H26: the key value is bold')
   assert.ok(/\.dshdr-field-chip\{[^}]*color:var\(--dsw-alias-brand-primary/u.test(css), 'H26: the value uses brand emphasis')
-  assert.ok(/\.dshdr-field-chip\[data-paused="1"\]\{[^}]*border:1px dashed/u.test(css), 'H26: a disabled value is outlined, not filled')
+  assert.ok(/\.dshdr-field-chip\[data-paused="1"\]\{[^}]*border:0/u.test(css), 'H26: a disabled value removes the dashed draft box')
   assert.ok(/\.dshdr-field-chip\[data-paused="1"\]\{[^}]*color:var\(--dsw-alias-label-tertiary/u.test(css), 'H26: paused values lose the emphasis')
   setSwitch(switchFor(tree, 'restartAt'), false)
   await flush()
@@ -5832,13 +5847,13 @@ if (!process.env.DSHDR_TEXTPOLISH_CASE || process.env.DSHDR_TEXTPOLISH_CASE === 
   assert.doesNotMatch(clientSource, /const onScroll = \(\) => setOpen\(false\)/u,
     'H19: a blanket scroll-to-close handler makes the picker flash shut whenever it centres a selected value')
 
-  // ② 柱宽固定 18px、整组贴右（右端是「现在」，对齐明细第一行）
+  // ② 趋势柱自适应舒展排布（2026-12-25 主从双栏重设计：左栏 7fr 宽度内均匀排布，带 Y 轴与中位虚线）
   const css = harness.cssText()
-  assert.ok(/\.dshdr-trend-bar\{[^}]*flex:0 0 18px/u.test(css),
-    'H19: each bar is a fixed 18px — flex:1 stretched them and turned the trend into blocks')
+  assert.ok(/\.dshdr-trend-bar\{[^}]*flex:1 1 0/u.test(css),
+    'H19: bars fill the left master-detail trend pane evenly')
   assert.ok(/\.dshdr-trend\{[^}]*justify-content:flex-end/u.test(css),
     'H19: the group hugs the right edge')
-  assert.ok(/\.dshdr-trend-gap\{[^}]*flex:0 0 18px/u.test(css), 'H19: an empty slot keeps the same width as a bar')
+  assert.ok(/\.dshdr-trend-gap\{[^}]*flex:1 1 0/u.test(css), 'H19: an empty slot keeps the same flex sizing as a bar')
 
   // ③ 文案
   assert.match(clientSource, /最快 \{min\} 秒 · 最慢 \{max\} 秒/u,
@@ -5884,7 +5899,7 @@ if (!process.env.DSHDR_SCHEDSAVE_CASE || process.env.DSHDR_SCHEDSAVE_CASE === 'H
   await flush()
   tree = harness.render(row.type, mounted.hook).tree
   assert.ok(posts.some(url => /schedRestartHours=6/u.test(url)))
-  assert.equal(valueOf(tree, 'hours'), '6 hours', 'H18: /status supplies the emphasized period value')
+  assert.equal(valueOf(tree, 'hours'), 'Every 6h', 'H18: /status supplies the emphasized period value')
   assert.ok(statusCalls > before, 'H18: values were refilled from /status')
   assert.match(textContent(fieldByKey(tree, 'hours')), /Saved/u, 'H18: the edit confirms success')
   assert.doesNotMatch(textContent(tree), /old process|宿主还是旧进程/u)
@@ -5957,16 +5972,16 @@ if (!process.env.DSHDR_LABELS_CASE || process.env.DSHDR_LABELS_CASE === 'H16') {
   // 真正要守的一条：两处字面量不许再分叉。
   assert.equal(primaryText, textContent(header1).match(/确认重启？/u)?.[0],
     'H16: the panel and the header must show the same confirmation wording')
-  // 宽度不变，靠收内边距 + 间隙腾出装 5 个字的地方（不能靠缩文案）。
-  assert.ok(/\.dshdr-main-btn\{[^}]*width:100px/u.test(h.cssText()), 'H16: the main button stays 100px')
-  assert.ok(/\.dshdr-main-btn\{[^}]*padding-left:4px/u.test(h.cssText()), 'H16: tighter padding makes room for the full label')
-  assert.ok(/\.dshdr-main-btn\{[^}]*gap:2px/u.test(h.cssText()), 'H16: the icon gap shrinks too — 16 + 2 + 70 must fit in 92')
+  // 宽度固定 112px（2026-12-25 面板改版由 100px 放宽），保证主按钮在多态下同宽不换行。
+  assert.ok(/\.dshdr-main-btn\{[^}]*width:112px/u.test(h.cssText()), 'H16: the main button stays 112px')
+  assert.ok(/\.dshdr-main-btn\{[^}]*padding-left:10px/u.test(h.cssText()), 'H16: balanced padding makes room for the full label')
+  assert.ok(/\.dshdr-main-btn\{[^}]*gap:5px/u.test(h.cssText()), 'H16: icon gap stays readable inside 112px')
   assert.ok(/\.dshdr-main-btn\{[^}]*white-space:nowrap/u.test(h.cssText()), 'H16: the label must never wrap to two lines')
   h.unmount(panelMount.hook)
 
   // 时间行的「保存」曾被挤成两行（控件更宽，第三列被压到 0）。纵向表单后列不存在，
   // 这里改为守：底部保存/放弃不换行（按钮文案只有两个字）。
-  assert.ok(/\.dshdr-field-edit\{[^}]*min-height:32px/u.test(h.cssText()),
+  assert.ok(/\.dshdr-field-edit\{[^}]*min-height:28px[^}]*white-space:nowrap/u.test(h.cssText()),
     'H16: the inline Edit action stays on the same row')
   h.dispose()
   passed++;console.log(`ok ${passed} - H16 header and the 100px panel button both say 确认重启？`)
@@ -6049,7 +6064,7 @@ if (!process.env.DSHDR_TREND_CASE || process.env.DSHDR_TREND_CASE === 'H17') {
 if (!process.env.DSHDR_BTNHUG_CASE || process.env.DSHDR_BTNHUG_CASE === 'H10') {
   const harness = makeHarness(async () => reply(200, statusBody('off')))
   const css = harness.cssText()
-  assert.ok(/\.dshdr-main-btn\{[^}]*width:100px/u.test(css), 'H10: the primary button is a fixed 100px in every phase')
+  assert.ok(/\.dshdr-main-btn\{[^}]*width:112px/u.test(css), 'H10: the primary button is a fixed 112px in every phase')
   assert.ok(!/min-width:1[24][48]px/u.test(css), 'H10: the old 124/148px minimum widths are gone')
   // 2026-12-24：历史明细不再限高、不再内部滚动（默认全部展开，最多 10 行）—— 内容长高，面板下方留白变小。
   assert.equal(/\.dshdr-history-list\{[^}]*max-height/u.test(css), false, 'H10: the history list is no longer height-capped')
@@ -6220,7 +6235,7 @@ passed+=hoverChecks
     if (node.props?.children) collectSwitches(node.props.children)
   }
   collectSwitches(tree)
-  const panelBox = switches.find(s => s.props['aria-label'] === 'Sidebar panel entry')
+  const panelBox = switches.find(s => s.props['aria-label'] === 'Restart panel (sidebar top)')
   const footerBox = switches.find(s => s.props['aria-label'] === 'Sidebar footer entry')
   assert.ok(panelBox && footerBox, 'B17: panel and footer entry switches exist')
   panelBox.props.onChange({ target: { checked: false } })
@@ -6444,8 +6459,10 @@ passed+=hoverChecks
 
   const cardEl = walk(pTree, n => n.type?.name === 'RestartHistoryCard')
   const card = h.render(() => cardEl.type({ history: { stats, items } })).tree
+  const cardStageEl = walk(card, n => n.type?.name === 'StageBar')
+  const cardText = textContent(card) + ' ' + (cardStageEl ? textContent(h.render(() => cardStageEl.type(cardStageEl.props)).tree) : '')
   // windowMs=20s vs window median=10s -> 10.0s slower (both same window metric!)
-  assert.match(textContent(card), /20\.0s.*10\.0s slower/u, 'V5-R7-metric-match: this-run compares window vs window median')
+  assert.match(cardText, /20\.0s.*10\.0s slower/u, 'V5-R7-metric-match: this-run compares window vs window median')
   const trendComp = walk(card, n => n.type?.name === 'HistoryTrend')
   const trendTree = h.render(() => trendComp.type(trendComp.props)).tree
   const bars = walk(trendTree, n => n.props.className === 'dshdr-trend').children.filter(Boolean)
@@ -6533,7 +6550,7 @@ passed+=hoverChecks
   const m = h.render(h.settingsComponent)
   await flush()
   let tree = h.render(h.settingsComponent, m.hook).tree
-  const switchForKey = (k) => walk(tree, n => n.type === 'div' && n.props?.key === k).children.at(-1)
+  const switchForKey = (k) => walk(walk(tree, n => n.type === 'div' && n.props?.key === k), n => n.type === 'input')
 
   // Case 1: Req 1 in flight, Req 2 succeeds (true), then stale Req 1 fails -> NO error alert shown & new state intact!
   switchForKey('panel').props.onChange({ target: { checked: false } })
@@ -6747,7 +6764,7 @@ passed+=hoverChecks
     const m = h.render(h.panelComponent)
     await flush()
     const panelText = () => textContent(h.render(h.panelComponent, m.hook).tree)
-    const factValue = () => textContent(walk(walk(h.render(h.panelComponent, m.hook).tree, n => n.props?.className === 'dshdr-panel-facts'), n => n.type === 'dd'))
+    const factValue = () => textContent(walk(walk(h.render(h.panelComponent, m.hook).tree, n => n.props?.className === 'dshdr-panel-facts'), n => n.type === 'dd')).trim()
 
     // A) 真实空闲
     assert.equal(factValue(), language === 'zh-CN' ? '当前空闲' : 'Idle', `V53-UX01(${language}): real idle label`)
@@ -6773,7 +6790,9 @@ passed+=hoverChecks
     await flush()
     assert.equal(factValue(), language === 'zh-CN' ? '有待处理排队消息' : 'Queued messages', `V53-UX01(${language}): queued-only fact value`)
     const treeQPanel = h.render(h.panelComponent, m.hook).tree
-    assert.equal(walk(treeQPanel, n => n.props?.className === 'dshdr-panel-status'), null, `V53-UX01(${language}): no duplicate status badge in panel header for queued-only`)
+    const qStatusBadge = walk(treeQPanel, n => n.props?.className === 'dshdr-panel-status')
+    assert.ok(qStatusBadge, `V53-UX01(${language}): header shows status dot + queued label`)
+    assert.equal(textContent(qStatusBadge).trim(), language === 'zh-CN' ? '有待处理排队消息' : 'Queued messages', `V53-UX01(${language}): queued-only header status stays distinct from busy`)
     const qText = textContent(treeQPanel)
     assert.match(qText, language === 'zh-CN' ? /排队消息/u : /queued messages/iu)
     assert.doesNotMatch(qText, /有任务在跑|正在生成或运行工具|Work in progress|generating or running tools/u, `V53-UX01(${language}): queued-only must NOT say running/generating`)
@@ -6949,10 +6968,10 @@ passed+=hoverChecks
 
     const inst = h.render(h.sweepComponent)
     await flush()
-    const expandToggle = (t) => walk(t, n => n.type === 'input' && /details|详情/u.test(String(n.props?.['aria-label'] ?? '')))
+    const expandToggle = (t) => walk(t, n => n.type === 'button' && /details|详情/u.test(String(n.props?.['aria-label'] ?? '')))
     let tree = h.render(h.sweepComponent, inst.hook).tree
     const tog0 = expandToggle(tree)
-    if (tog0 && !tog0.props.checked) { tog0.props.onChange({ target: { checked: true } }); await flush(); tree = h.render(h.sweepComponent, inst.hook).tree }
+    if (tog0 && tog0.props['aria-expanded'] !== true) { tog0.props.onClick(); await flush(); tree = h.render(h.sweepComponent, inst.hook).tree }
 
     // 1) 手动扫描预览（m5c 真实步骤起点）：点击「立即扫描预览」
     const scanBtn = () => buttons(h.render(h.sweepComponent, inst.hook).tree).find(b => /立即扫描预览|Scan preview now/u.test(textContent(b)))
@@ -6985,7 +7004,7 @@ passed+=hoverChecks
     await flush()
     let tree2 = h.render(h.sweepComponent, inst2.hook).tree
     const tog2 = expandToggle(tree2)
-    if (tog2 && !tog2.props.checked) { tog2.props.onChange({ target: { checked: true } }); await flush(); tree2 = h.render(h.sweepComponent, inst2.hook).tree }
+    if (tog2 && tog2.props['aria-expanded'] !== true) { tog2.props.onClick(); await flush(); tree2 = h.render(h.sweepComponent, inst2.hook).tree }
     const reopenedText = textContent(tree2)
     assert.match(reopenedText, language === 'zh-CN' ? /已删除 3 个目录/u : /Deleted 3 folder/u, `V53-UX02(${language}): reopened Settings still reflects completed delete`)
     assert.doesNotMatch(reopenedText, /当前仅提供预览|未删除项目|no items removed/u)
@@ -7067,8 +7086,13 @@ passed+=hoverChecks
     let out = textContent(tree)
     const cardEl = walk(tree, n => n.type?.name === 'RestartHistoryCard')
     if (cardEl) {
-      const cardTree = h.render(() => cardEl.type({ history: { stats, items } })).tree
+      const cardTree = h.render(() => cardEl.type({ ...cardEl.props, history: { stats, items } })).tree
       out += ' ' + textContent(cardTree)
+      const stageEl = walk(cardTree, n => n.type?.name === 'StageBar')
+      if (stageEl) {
+        const stageTree = h.render(() => stageEl.type(stageEl.props)).tree
+        if (stageTree) out += ' ' + textContent(stageTree)
+      }
       const trendEl = walk(cardTree, n => n.type?.name === 'HistoryTrend')
       if (trendEl) {
         const trendTree = h.render(() => trendEl.type(trendEl.props)).tree
@@ -7091,7 +7115,12 @@ passed+=hoverChecks
     const txt = fullPanelText(h, m.hook, realStats, realItems)
     assert.match(txt, language === 'zh-CN' ? /上次窗口恢复.*4\.4 秒/u : /Last window recovery.*4\.4s/u, `V53-UX03(${language}): top fact labels window recovery & shows 4.4`)
     assert.match(txt, language === 'zh-CN' ? /各阶段累计耗时：12\.9 秒/u : /Restart stages total: 12\.9s/u)
-    assert.match(txt, language === 'zh-CN' ? /重启完成 · 窗口恢复耗时 4\.4 秒/u : /Restarted · window recovered in 4\.4s/u)
+    assert.match(txt, language === 'zh-CN' ? /已于 \d{2}:\d{2}:\d{2} 恢复/u : /Recovered \d{2}:\d{2}:\d{2}/u)
+    const v53Tree = h.render(h.panelComponent, m.hook).tree
+    const v53Facts = walk(v53Tree, n => n.props?.className === 'dshdr-panel-facts')
+    const v53DdWithTitle = walk(v53Facts, n => n.type === 'dd' && typeof n.props?.title === 'string' && n.props.title !== '')
+    assert.match(String(v53DdWithTitle?.props?.title ?? ''), language === 'zh-CN' ? /重启完成 · 窗口恢复耗时 4\.4 秒/u : /Restarted · window recovered in 4\.4s/u)
+    assert.doesNotMatch(txt, language === 'zh-CN' ? /重启完成 · 窗口恢复耗时 4\.4 秒/u : /Restarted · window recovered in 4\.4s/u, `V53-UX03(${language}): normal ok receipt folds into overview card without duplicate banner`)
     assert.match(txt, language === 'zh-CN' ? /最近 5 次有效重启（窗口恢复耗时）/u : /Last 5 valid restarts \(window recovery\)/iu)
     assert.match(txt, language === 'zh-CN' ? /窗口恢复趋势/u : /Window trend/u)
     assert.doesNotMatch(txt, language === 'zh-CN' ? /等就绪趋势/u : /Ready wait(?=\s*2026-)/u, `V53-UX03(${language}): window metric must NOT render Ready wait trend title`)
@@ -7118,7 +7147,10 @@ passed+=hoverChecks
   await flush()
   const rwText = fullPanelText(hRw, mrw.hook, rwStats, rwItems)
   assert.match(rwText, /上次等就绪.*8\.2 秒/u)
-  assert.match(rwText, /宿主恢复耗时约12秒/u)
+  assert.match(rwText, /已于 \d{2}:\d{2}:\d{2} 恢复/u)
+  const rwFacts = walk(hRw.render(hRw.panelComponent, mrw.hook).tree, n => n.props?.className === 'dshdr-panel-facts')
+  const rwDdWithTitle = walk(rwFacts, n => n.type === 'dd' && typeof n.props?.title === 'string' && n.props.title !== '')
+  assert.match(String(rwDdWithTitle?.props?.title ?? ''), /宿主恢复耗时约12秒/u)
   assert.match(rwText, /等待就绪耗时/u)
   assert.match(rwText, /等就绪趋势/u)
   assert.doesNotMatch(rwText, /窗口恢复/u, 'V53-UX03: readyWait-only must never claim window recovery')
@@ -7190,7 +7222,9 @@ passed+=hoverChecks
     await flush()
     const tree = h.render(h.panelComponent, m.hook).tree
     const cardEl = walk(tree, n => n.type?.name === 'RestartHistoryCard')
-    const txt = textContent(tree) + ' ' + textContent(h.render(() => cardEl.type({ history: { stats: ux4Stats, items: ux4Items } })).tree)
+    const cardTree = h.render(() => cardEl.type({ history: { stats: ux4Stats, items: ux4Items } })).tree
+    const cardStageEl = walk(cardTree, n => n.type?.name === 'StageBar')
+    const txt = textContent(tree) + ' ' + textContent(cardTree) + ' ' + (cardStageEl ? textContent(h.render(() => cardStageEl.type(cardStageEl.props)).tree) : '')
     assert.match(txt, expectRe, `V53-UX04(${language} ${curMs}/${medMs}): matches expected comparison`)
     assert.doesNotMatch(txt, /比中位快 0\.0|比中位慢 0\.0|0\.0s faster|0\.0s slower|-0\.0/u, 'V53-UX04: never outputs 0.0 faster/slower or negative zero')
     h.unmount(m.hook); h.dispose()
@@ -7202,9 +7236,9 @@ passed+=hoverChecks
 // ── v5.3.1 发布前返修回归（F01–F04）────────────────────────────────────
 const openSweepDetail = async (h, hook) => {
   const probe = h.render(h.sweepComponent, hook).tree
-  const toggle = walk(probe, n => n.type === 'input' && /详情|details/u.test(String(n.props?.['aria-label'] ?? '')))
-  if (toggle && toggle.props.checked !== true) {
-    toggle.props.onChange({ target: { checked: true } })
+  const toggle = walk(probe, n => n.type === 'button' && /详情|details/u.test(String(n.props?.['aria-label'] ?? '')))
+  if (toggle && toggle.props['aria-expanded'] !== true) {
+    toggle.props.onClick()
     await flush()
   }
   return h.render(h.sweepComponent, hook).tree
@@ -7222,7 +7256,7 @@ const toggleEnabled = (sw, next, label) => {
 }
 const findAllowDeleteSwitch = (tree) => walk(tree, n => n.type === 'input' && /允许删除|Allow deleting/u.test(String(n.props?.['aria-label'] ?? '')))
 const findSweepCleanBtn = (tree) => buttons(tree).find(b => /清理候选|Clean up|确认删除？|Confirm delete\?/u.test(textContent(b)))
-const findSweepScanBtn = (tree) => buttons(tree).find(b => /立即扫描|Scan leftover snapshot preview|Scan preview now|Scanning…|扫描中/u.test(String(b.props?.['aria-label'] ?? '') + ' ' + textContent(b)))
+const findSweepScanBtn = (tree) => buttons(tree).find(b => b.props?.className !== 'dshdr-health-head' && /立即扫描|Scan leftover snapshot preview|Scan preview now|Scanning…|扫描中/u.test(String(b.props?.['aria-label'] ?? '') + ' ' + textContent(b)))
 const findRetryReadBtn = (tree) => buttons(tree).find(b => /重试读取|Retry read/u.test(textContent(b)))
 
 // V531-F01：撤权失败/网络异常/返回异常不得误报已关闭，且支持重试对账与乱序保护（中英文一致）
@@ -7873,12 +7907,13 @@ const findRetryReadBtn = (tree) => buttons(tree).find(b => /重试读取|Retry r
     const tree = h.render(h.panelComponent, m.hook).tree
     const cardEl = walk(tree, n => n.type?.name === 'RestartHistoryCard')
     const cardTree = h.render(() => cardEl.type({ history: { stats, items } })).tree
+    const cardStageEl = walk(cardTree, n => n.type?.name === 'StageBar')
     const trendEl = walk(cardTree, n => n.type?.name === 'HistoryTrend')
     const trendTree = trendEl ? trendEl.type(trendEl.props) : null
     const row = trendTree ? walk(trendTree, n => n.props?.className === 'dshdr-trend') : null
     const children = row ? (Array.isArray(row.children) ? row.children : [row.children]).filter(Boolean) : []
     const out = {
-      cardText: textContent(cardTree),
+      cardText: textContent(cardTree) + ' ' + (cardStageEl ? textContent(h.render(() => cardStageEl.type(cardStageEl.props)).tree) : ''),
       trendTree,
       trendText: trendTree ? textContent(trendTree) : '',
       bars: children.filter(c => c.props?.className === 'dshdr-trend-bar'),
@@ -8028,8 +8063,8 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'UI20261218') {
   // 3) 设置页说明不再提配置键名
   const sourceText = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
   assert.equal(sourceText.includes('config.command / config.enabled'), false, 'UI20261218: setDesc no longer exposes config keys')
-  assert.match(sourceText, /setDesc: "打开或关闭下面的开关/u, 'UI20261218: zh setDesc speaks about switches, not checkboxes')
-  assert.match(sourceText, /setDesc: "Turn the switches below on or off/u, 'UI20261218: en setDesc speaks about switches')
+  assert.match(sourceText, /setDesc: "管理重启入口、手动与定时规则/u, 'UI20261218: zh setDesc covers all tabs cleanly')
+  assert.match(sourceText, /setDesc: "Manage restart entries, manual and scheduled rules/u, 'UI20261218: en setDesc covers all tabs cleanly')
   passed++; console.log(`ok ${passed} - UI20261218 settings copy: plain-language description without config keys`)
 
   // 4) 空闲态描述只说一句；忙时展开完整提醒
@@ -8637,7 +8672,7 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'HIDEINSP20261219') {
     const toggle = () => walk(tree, node => node.type === 'input')
     assert.ok(toggle(), 'HIDEINSP: the setting row has a switch')
     assert.equal(toggle().props.checked, false, 'HIDEINSP: off by default')
-    assert.ok(textContent(tree).includes('隐藏右下角的「NodeJS 诊断」按钮'), 'HIDEINSP: row label is explicit')
+    assert.ok(textContent(tree).includes('隐藏右下角「NodeJS 诊断」按钮'), 'HIDEINSP: row label is explicit')
     assert.ok(textContent(tree).includes('已显示：'), 'HIDEINSP: off state explains that the button is shown')
     assert.equal(launcher.style.display, '', 'HIDEINSP: nothing hidden before the switch is turned on')
 
@@ -8739,23 +8774,139 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'HIDEINSP20261219') {
   }
 }
 
-// ── 2026-12-20：设置页分组归属 ——「插件重启历史」移到「重启行为」组，不再挂在「附带功能」下 ──
+// ── 2026-12-25：方向 C 设置页三页签与卡片分组（常规 / 定时 / 维护与其它） ──
 if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'LAYOUT20261220') {
   const h = makeHarness(async () => reply(200, statusBody('off')))
   const section = h.render(h.settingsComponent).tree
-  const kids = (Array.isArray(section.children) ? section.children : [section.children]).filter(Boolean)
-  const idx = (name) => kids.findIndex(n => n?.type?.name === name)
-  const extras = kids.findIndex(n => n.type === 'h3' && /附带功能|Bundled extras/u.test(textContent(n)))
-  assert.ok(extras > 0, 'LAYOUT20261220: the bundled-extras heading still exists')
-  assert.ok(idx('BehaviorForm') >= 0, 'LAYOUT20261220: the restart behavior form exists')
-  assert.ok(idx('RestartHistory') > idx('BehaviorForm'), 'LAYOUT20261220: restart history now sits in the restart behavior group, after the behavior form')
-  assert.ok(idx('RestartHistory') < extras, 'LAYOUT20261220: restart history is no longer inside bundled extras')
-  assert.ok(idx('AuthCookieHealth') > extras, 'LAYOUT20261220: cookie health remains under bundled extras')
-  assert.ok(idx('SweepRow') > extras, 'LAYOUT20261220: snapshot preview remains under bundled extras')
-  assert.ok(idx('HideContactRow') > extras, 'LAYOUT20261220: hide-feedback remains under bundled extras')
-  assert.ok(idx('HideInspectorRow') > extras, 'LAYOUT20261220: hide-NodeJS-inspector remains under bundled extras')
+  const panelGeneral = walk(section, n => n.props?.id === 'dshdr-tabpanel-general')
+  const panelSchedule = walk(section, n => n.props?.id === 'dshdr-tabpanel-schedule')
+  const panelMaintenance = walk(section, n => n.props?.id === 'dshdr-tabpanel-maintenance')
+  assert.ok(panelGeneral && panelSchedule && panelMaintenance, 'LAYOUT20261220: three tab panels exist')
+  assert.equal(panelGeneral.props.hidden, false, 'LAYOUT20261220: general tab is active by default')
+  assert.equal(panelSchedule.props.hidden, true, 'LAYOUT20261220: schedule tab starts hidden')
+  assert.equal(panelMaintenance.props.hidden, true, 'LAYOUT20261220: maintenance tab starts hidden')
+  const groupIn = (panel, id) => walk(panel, n => n.props?.['data-group'] === id)
+  assert.ok(groupIn(panelGeneral, 'entries'), 'LAYOUT20261220: entries card sits in General tab')
+  assert.ok(groupIn(panelGeneral, 'manual') && walk(groupIn(panelGeneral, 'manual'), n => n.type?.name === 'BehaviorForm' && n.props.section === 'manual') && walk(groupIn(panelGeneral, 'manual'), n => n.type?.name === 'IgnoreSubagentsRow'), 'LAYOUT20261220: manual/guard card holds BehaviorForm and IgnoreSubagentsRow in General tab')
+  assert.ok(groupIn(panelGeneral, 'history') && walk(groupIn(panelGeneral, 'history'), n => n.type?.name === 'RestartHistory'), 'LAYOUT20261220: restart history card sits in General tab')
+  assert.ok(groupIn(panelSchedule, 'schedule') && walk(groupIn(panelSchedule, 'schedule'), n => n.type?.name === 'BehaviorForm' && n.props.section === 'schedule'), 'LAYOUT20261220: scheduled runs card sits in Schedule tab')
+  const diagGroup = groupIn(panelMaintenance, 'diagnostics')
+  assert.ok(diagGroup && walk(diagGroup, n => n.type?.name === 'AuthCookieHealth') && walk(diagGroup, n => n.type?.name === 'SweepRow'), 'LAYOUT20261220: cookie health and snapshot preview live in diagnostics card')
+  assert.ok(walk(diagGroup, n => n.props?.className === 'dshdr-btn dshdr-set-diagbtn'), 'LAYOUT20261220: copy diagnostics moved into diagnostics card')
+  const declutterGroup = groupIn(panelMaintenance, 'declutter')
+  assert.ok(declutterGroup && walk(declutterGroup, n => n.type?.name === 'HideContactRow') && walk(declutterGroup, n => n.type?.name === 'HideInspectorRow'), 'LAYOUT20261220: UI hide toggles live in declutter card')
+  const css = h.cssText()
+  assert.ok(css.includes('[class*="options"]:not([class*="dshdr-"]):has(.dshdr-set-page){scrollbar-gutter:stable}'), 'LAYOUT20261220: reserve scrollbar gutter on settings options container to prevent horizontal jump across tabs')
+  assert.ok(css.indexOf('.dshdr-set-row.dshdr-set-diagrow{') > css.indexOf('.dshdr-set-row{'), 'LAYOUT20261220: diagrow override must follow base .dshdr-set-row rule')
+  assert.match(css, /\.dshdr-tab-dot\{[^}]*position:absolute/u, 'LAYOUT20261220: tab status dot is positioned out of flow so label stays centered')
+  assert.match(css, /\.dshdr-health-mini\{[^}]*width:52px/u, 'LAYOUT20261220: collapsed mini bar is compact inline meter')
+  assert.ok(css.includes('[class*="dshdr-health-mini"]') === false, 'LAYOUT20261220: no stray selector')
+  const hc = makeHarness(async () => reply(200, statusBody('off', { authCookie: { clean: false, warn: true, limitBytes: 16384, last: { schema: 1, status: 'normal', checkedAt: '2026-10-29T06:00:00Z', sample: { estimatedBytes: 348, authCount: 2, status: 'normal', checkedAt: '2026-10-29T06:00:00Z' } } } })))
+  const mc = hc.render(hc.authCookieComponent); await flush()
+  const tailNode = walk(hc.render(hc.authCookieComponent, mc.hook).tree, n => n.props?.className === 'dshdr-health-tail')
+  assert.ok(walk(tailNode, n => n.props?.className === 'dshdr-health-mini'), 'LAYOUT20261220: mini bar sits inline inside .dshdr-health-tail so Cookie row matches sibling row height')
+  hc.unmount(mc.hook); hc.dispose()
   h.dispose()
-  passed++; console.log(`ok ${passed} - LAYOUT20261220 restart history sits with restart behavior, not under bundled extras`)
+  passed++; console.log(`ok ${passed} - LAYOUT20261220 direction-C tabs separate entries/manual/history, schedules, diagnostics, and declutter`)
+}
+
+// ── 2026-12-25：忽略后台隐藏子代理开关（IGNORESUB20261225）─────────────────────────
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'IGNORESUB20261225') {
+  let stored = true
+  let failWrite = false
+  const posts = []
+  const h = makeHarness(async (url, options = {}) => {
+    if (options.method === 'POST' && url.includes('ignoreSubagents=')) {
+      posts.push(url)
+      if (failWrite) return reply(500, { ok: false, error: 'disk denied' })
+      stored = url.includes('ignoreSubagents=1')
+      return reply(200, { ok: true, ignoreSubagents: stored, ignoreSubagentsStored: true })
+    }
+    return reply(200, statusBody('off', { ignoreSubagents: stored, ignoreSubagentsStored: true }))
+  }, { language: 'zh-CN' })
+  const mounted = h.render(h.ignoreSubagentsComponent)
+  await flush()
+  let tree = h.render(h.ignoreSubagentsComponent, mounted.hook).tree
+  const toggle = () => walk(tree, n => n.type === 'input')
+  assert.ok(toggle(), 'IGNORESUB: row renders a switch')
+  assert.equal(toggle().props.checked, true, 'IGNORESUB: defaults to host ON state')
+  assert.ok(textContent(tree).includes('忽略隐藏的后台子代理'))
+  assert.ok(textContent(tree).includes('已开启：'))
+  // 写入失败不翻开关并显示错误
+  failWrite = true
+  toggle().props.onChange({ target: { checked: false } })
+  await flush()
+  tree = h.render(h.ignoreSubagentsComponent, mounted.hook).tree
+  assert.equal(toggle().props.checked, true, 'IGNORESUB: failed save keeps previous state')
+  assert.match(textContent(tree), /disk denied/u)
+  // 成功关闭与重新开启
+  failWrite = false
+  toggle().props.onChange({ target: { checked: false } })
+  await flush()
+  tree = h.render(h.ignoreSubagentsComponent, mounted.hook).tree
+  assert.equal(toggle().props.checked, false)
+  assert.ok(textContent(tree).includes('已关闭：'))
+  assert.ok(posts.some(u => u.includes('ignoreSubagents=0')))
+  toggle().props.onChange({ target: { checked: true } })
+  await flush()
+  tree = h.render(h.ignoreSubagentsComponent, mounted.hook).tree
+  assert.equal(toggle().props.checked, true)
+  assert.ok(posts.some(u => u.includes('ignoreSubagents=1')))
+  h.unmount(mounted.hook); h.dispose()
+  // 老宿主没有该字段时禁用并提示
+  const old = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN' })
+  const mOld = old.render(old.ignoreSubagentsComponent)
+  await flush()
+  const oldTree = old.render(old.ignoreSubagentsComponent, mOld.hook).tree
+  assert.equal(walk(oldTree, n => n.type === 'input').props.disabled, true, 'IGNORESUB: disabled on old host')
+  old.unmount(mOld.hook); old.dispose()
+  passed++; console.log(`ok ${passed} - IGNORESUB20261225 ignoreSubagents toggle reads host state, handles failures, writes 0/1, and guards old hosts`)
+}
+
+// ── 2026-12-25：侧栏入口 order=95 避撞 + 按槽增量更新不重挂未变入口 ──
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'PANELORDER20261225') {
+  let footerOn = true
+  const currentEntries = () => ({ panel: true, footer: footerOn, header: true, headerRefresh: false, accountMenu: true, settingsRow: false })
+  const h = makeHarness(async (url, options = {}) => {
+    if (options.method === 'POST' && url.includes('entry-footer=')) {
+      footerOn = url.includes('entry-footer=1')
+      return reply(200, { ok: true, entries: currentEntries(), entriesStored: true })
+    }
+    return reply(200, statusBody('off', { entries: currentEntries(), entriesStored: true, entriesSavedKeys: Object.keys(currentEntries()) }))
+  }, { language: 'zh-CN' })
+  const initialPanel = h.slotEvents().find(e => e.op === 'register' && e.key === 'sidebar.panellist:dsh-desktop-restart')
+  assert.equal(initialPanel?.order, 95, 'PANELORDER20261225: panel entry uses order 95 to avoid 30/90/100 collisions')
+  const mounted = h.render(h.settingsComponent)
+  await flush()
+  const beforeCount = h.slotEvents().length
+  let tree = h.render(h.settingsComponent, mounted.hook).tree
+  const footerRow = walk(tree, n => n.props?.className === 'dshdr-set-row' && n.props.key === 'footer')
+  walk(footerRow, n => n.type === 'input').props.onChange({ target: { checked: false } })
+  await flush()
+  const afterOff = h.slotEvents().slice(beforeCount)
+  assert.deepEqual(afterOff.map(e => `${e.op}:${e.key}`), ['dispose:sidebar.footer.action:dsh-desktop-restart'],
+    'PANELORDER20261225: disabling footer only disposes footer without touching panel/main/toast')
+  tree = h.render(h.settingsComponent, mounted.hook).tree
+  const footerRow2 = walk(tree, n => n.props?.className === 'dshdr-set-row' && n.props.key === 'footer')
+  walk(footerRow2, n => n.type === 'input').props.onChange({ target: { checked: true } })
+  await flush()
+  const afterOn = h.slotEvents().slice(beforeCount + afterOff.length)
+  assert.deepEqual(afterOn.map(e => `${e.op}:${e.key}`), ['register:sidebar.footer.action:dsh-desktop-restart'],
+    'PANELORDER20261225: re-enabling footer only registers footer without touching panel/main/toast')
+  h.unmount(mounted.hook); h.dispose()
+  // 动态识别撞号：1) 预占 95 时启动直接避让到 96；2) 晚到插件占 96 时自动挪到 97；3) 对方卸载不回跳
+  const hPre = makeHarness(async () => reply(200, statusBody('off')), { language: 'zh-CN', presetPanels: [{ id: 'other-plugin-95', order: 95 }] })
+  const firstOrder = hPre.slotEvents().find(e => e.op === 'register' && e.key === 'sidebar.panellist:dsh-desktop-restart')?.order
+  assert.equal(firstOrder, 96, 'PANELORDER20261225: avoids pre-existing occupant at 95 on first mount')
+  const disposeLate = hPre.registerExternalPanel({ id: 'other-plugin-96', order: 96 })
+  const panelRegsAfterLate = hPre.slotEvents().filter(e => e.op === 'register' && e.key === 'sidebar.panellist:dsh-desktop-restart')
+  assert.equal(panelRegsAfterLate.at(-1)?.order, 97, 'PANELORDER20261225: moves to 97 when a late registrant collides on 96')
+  const countBeforeLeave = hPre.slotEvents().filter(e => e.key === 'sidebar.panellist:dsh-desktop-restart').length
+  disposeLate()
+  assert.equal(hPre.slotEvents().filter(e => e.key === 'sidebar.panellist:dsh-desktop-restart').length, countBeforeLeave,
+    'PANELORDER20261225: stays sticky at 97 when the colliding plugin leaves')
+  hPre.dispose()
+  passed++; console.log(`ok ${passed} - PANELORDER20261225 panel uses order 95, updates incrementally, and dodges same-order collisions`)
 }
 
 // ── 2026-12-20：Claude 风格主题「页脚接管」下，账号弹层里的重启入口改成打开面板 ──
@@ -8805,7 +8956,7 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'CLAUDE20261220') {
       const tree = hs.render(hs.settingsComponent).tree
       const footerRow = walk(tree, n => n.props?.className === 'dshdr-set-row' && n.props.key === 'footer')
       const hint = textContent(walk(footerRow, n => n.props?.className === 'dshdr-set-hint'))
-      assert.equal(hint, '显示在左侧边栏底部（设置区上方）；点两次直接重启', 'CLAUDE20261220: the footer hint is the same in both themes')
+      assert.equal(hint, '显示在左侧边栏底部（设置区上方）；点两次直接重启。', 'CLAUDE20261220: the footer hint is the same in both themes')
       hs.dispose()
     }
     h.dispose()
@@ -8916,4 +9067,250 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'FOOTLABEL20261220') {
     }
   }
   passed++; console.log(`ok ${passed} - FOOTLABEL20261220 the footer entry switches its label during confirmation (确认重启？/稍等…→仍要重启？) in BOTH the default theme and the Claude footer takeover`)
+}
+
+// ── 2026-12-25：重启面板 4 层改版回归验证 ──────────────────────────────────
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'PANEL20261225') {
+  const sampleStages = { verify: 2400, stop: 1400, portWait: 300, launch: 2800, readyWait: 12000, ready: 100 }
+  const sampleItems = [
+    { id: 'op-1', at: '2026-12-25T10:00:00.000Z', result: 'ok', reason: null, windowMs: 14500, readyWaitMs: 12000, totalMs: 19000, stages: sampleStages },
+    { id: 'op-2', at: '2026-12-25T09:00:00.000Z', result: 'failed', reason: 'stop-timeout', windowMs: null, readyWaitMs: null, totalMs: 8000, stages: { verify: 2000, stop: 6000 } },
+    { id: 'op-3', at: '2026-12-25T08:00:00.000Z', result: 'ok', reason: null, windowMs: 16200, readyWaitMs: 13500, totalMs: 21000, stages: { verify: 2200, stop: 1500, launch: 2900, readyWait: 13500 } },
+    { id: 'op-4', at: '2026-12-25T07:00:00.000Z', result: 'ok', reason: null, windowMs: 13000, readyWaitMs: 10800, totalMs: 17000 },
+  ]
+  const sampleStats = { metric: 'window', n: 3, medianMs: 14500, avgMs: 14567, minMs: 13000, maxMs: 16200 }
+
+  // 1) 顶部操作固定右上角、正常回执并入概览卡第 3 格、无历史时回退为提示条、历史卡含 StageBar/范围/本地化结果/原因/点击展开/诊断按钮
+  {
+    const h = makeHarness(async () => reply(200, statusBody('off', {
+      lastRestart: { at: '2026-12-25T10:00:00.000Z', hostReadyAt: '2026-12-25T10:00:19.000Z', downtimeMs: 19000 },
+      restartOp: { id: 'op-1', phase: 'done', result: 'ok', reason: null, busy: false, windowMs: 14500, stages: sampleStages },
+      historyStats: sampleStats,
+      historyItems: sampleItems,
+    })), { language: 'zh-CN' })
+    const m = h.render(h.panelComponent); await flush()
+    const tree = h.render(h.panelComponent, m.hook).tree
+    const topActions = walk(tree, n => n.props?.className === 'dshdr-panel-top-actions')
+    assert.ok(topActions, 'PANEL20261225: header puts refresh + main action in .dshdr-panel-top-actions')
+    const topBtns = buttons(topActions)
+    assert.equal(topBtns.length, 2, 'PANEL20261225: header top actions contain refresh and primary button')
+    assert.match(textContent(topBtns[0]), /刷新状态/u, 'PANEL20261225: refresh button sits before primary button')
+    assert.equal(topBtns[0].props['data-variant'], 'outline', 'PANEL20261225: refresh button uses outline variant beside primary')
+    assert.equal(topBtns[1].props['data-variant'], 'primary', 'PANEL20261225: primary button sits at top-right')
+    const idleDesc = textContent(walk(tree, n => n.props?.className === 'dshdr-panel-desc'))
+    topBtns[1].props.onClick()
+    await flush()
+    const confirmTree = h.render(h.panelComponent, m.hook).tree
+    const confirmDesc = textContent(walk(confirmTree, n => n.props?.className === 'dshdr-panel-desc'))
+    assert.equal(confirmDesc, idleDesc, 'PANEL20261225: idle confirm keeps the 1-line description without vertical jump or busy warning')
+    const facts = walk(tree, n => n.props?.className === 'dshdr-panel-facts')
+    assert.match(textContent(facts), /14\.5 秒.*已于 \d{2}:\d{2}:\d{2} 恢复/u, 'PANEL20261225: normal receipt folds into card 3')
+    assert.equal(walk(tree, n => n.type === 'p' && n.props?.className === 'dshdr-panel-note'), null, 'PANEL20261225: no duplicate receipt box when folded')
+    assert.ok(walk(facts, n => n.props?.className === 'dshdr-fact-pill'), 'PANEL20261225: card 3 shows inline median delta pill')
+
+    const cardEl = walk(tree, n => n.type?.name === 'RestartHistoryCard')
+    assert.ok(cardEl, 'PANEL20261225: history card is mounted')
+    const cardM = h.render(() => cardEl.type(cardEl.props))
+    const cardTree = cardM.tree
+    assert.ok(walk(cardTree, n => n.props?.className === 'dshdr-history-insight'), 'PANEL20261225: history card uses master-detail insight band')
+    assert.equal(walk(cardTree, n => n.props?.className === 'dshdr-panel-stages'), null, 'PANEL20261225: no duplicate stageLine paragraph above StageBar')
+    const topStageEl = walk(cardTree, n => n.type?.name === 'StageBar')
+    assert.ok(topStageEl, 'PANEL20261225: single StageBar renders in right detail pane')
+    const topStageTree = h.render(() => topStageEl.type(topStageEl.props)).tree
+    assert.match(textContent(topStageTree), /等就绪/u, 'PANEL20261225: StageBar renders readyWait tile')
+    assert.match(textContent(topStageTree), /各阶段累计耗时：19\.0 秒/u, 'PANEL20261225: StageBar header carries total duration')
+    assert.ok(walk(topStageTree, n => n.props?.className === 'dshdr-stage-tile'), 'PANEL20261225: StageBar renders compact metric tiles')
+    const totalEl = walk(topStageTree, n => n.props?.className === 'dshdr-stage-total')
+    assert.match(String(totalEl?.props?.title ?? ''), /窗口恢复/u, 'PANEL20261225: StageBar total explains diff vs window recovery')
+    assert.doesNotMatch(JSON.stringify(topStageTree), /--dsw-alias-brand-primary/u, 'PANEL20261225: StageBar avoids white brand-primary token in dark theme')
+    assert.doesNotMatch(textContent(topStageTree), /\(\+290ms\)/u, 'PANEL20261225: StageBar drops noisy millisecond orange badges')
+    const trendEl = walk(cardTree, n => n.type?.name === 'HistoryTrend')
+    const trendTree = h.render(() => trendEl.type(trendEl.props)).tree
+    assert.ok(walk(trendTree, n => n.props?.className === 'dshdr-trend-yaxis'), 'PANEL20261225: trend chart draws Y-axis ticks')
+    assert.match(textContent(trendTree), /13\.0s – 16\.2s/u, 'PANEL20261225: trend header shows min-max range')
+    const medianLine = walk(trendTree, n => n.props?.className === 'dshdr-trend-median')
+    assert.ok(medianLine && /中位 14\.5s/u.test(String(medianLine.props.title ?? '')), 'PANEL20261225: trend draws dashed median reference line')
+
+    const cardText = textContent(cardTree)
+    assert.match(cardText, /相对中位/u, 'PANEL20261225: table includes vs-median column')
+    assert.doesNotMatch(cardText, /上方已显示/u, 'PANEL20261225: table drops noisy Shown-above pill')
+    assert.match(cardText, /成功/u, 'PANEL20261225: zh history result is localized as 成功')
+    assert.match(cardText, /stop-timeout/u, 'PANEL20261225: failed row surfaces its reason')
+    assert.doesNotMatch(cardText, /记录一直在跑/u, 'PANEL20261225: old colloquial hint is replaced')
+    assert.match(cardText, /Ctrl\+Shift\+R/u, 'PANEL20261225: shortcut hint is visible in footer')
+    assert.ok(buttons(cardTree).some(b => /复制诊断摘要/u.test(textContent(b))), 'PANEL20261225: footer offers Copy diagnostics button')
+
+    const listEl = walk(cardTree, n => n.props?.className === 'dshdr-history-list')
+    assert.ok(walk(listEl, n => n.props?.className === 'dshdr-hrow-mini'), 'PANEL20261225: rows carry subtle mini duration bars')
+    assert.ok(walk(listEl, n => n.props?.className === 'dshdr-history-result-dot'), 'PANEL20261225: result column uses quiet status dot')
+    const rowBtns = buttons(listEl)
+    assert.equal(rowBtns.length, sampleItems.length, 'PANEL20261225: every row selects into the master-detail pane')
+    assert.equal(rowBtns[0].props['data-active'], '1', 'PANEL20261225: latest row is active by default')
+    // 点击第 3 行（op-3）切换右侧拆解，表格内不插入第二块 StageBar
+    rowBtns[2].props.onClick()
+    const switchedTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    assert.equal(walk(switchedTree, n => n.props?.className === 'dshdr-history-row-detail'), null, 'PANEL20261225: clicking a row never splits the table open')
+    const switchedStageEl = walk(switchedTree, n => n.type?.name === 'StageBar')
+    assert.ok(switchedStageEl?.props?.compareStages, 'PANEL20261225: historical run compares calmly against latest stages')
+    const switchedStageText = textContent(h.render(() => switchedStageEl.type(switchedStageEl.props)).tree)
+    assert.match(switchedStageText, /比最近慢 1\.7s/u, 'PANEL20261225: right pane shows calm natural comparison sentence')
+    assert.match(switchedStageText, /主要差在「等就绪」\+1\.5s/u, 'PANEL20261225: comparison highlights the real bottleneck stage delta')
+
+    // 点击趋势柱（op-1 最新柱）切回最近一次
+    const trendBars = walk(trendTree, n => n.props?.className === 'dshdr-trend').children.filter(Boolean)
+    const latestBar = trendBars.find(b => b.props?.['data-latest'] === '1')
+    assert.ok(latestBar && latestBar.props?.role === 'button', 'PANEL20261225: trend bars are interactive buttons')
+    latestBar.props.onClick()
+    const backTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    const backList = walk(backTree, n => n.props?.className === 'dshdr-history-list')
+    assert.equal(buttons(backList)[0].props['data-active'], '1', 'PANEL20261225: clicking the latest bar selects row 1 again')
+    h.unmount(cardM.hook); h.unmount(m.hook); h.dispose()
+  }
+
+  // 1b) 相对日期（今天 / 昨天）与点击「刷新状态」后短暂提示「已刷新」
+  {
+    const now = Date.now()
+    const todayIso = new Date(now - 60_000).toISOString()
+    const yesterdayDate = new Date(now)
+    yesterdayDate.setDate(yesterdayDate.getDate() - 1)
+    const yesterdayIso = yesterdayDate.toISOString()
+    let releaseGet = null
+    let holdGet = false
+    const h = makeHarness(async () => {
+      if (holdGet) return new Promise(r => { releaseGet = r })
+      return reply(200, statusBody('off', {
+        historyItems: [
+          { id: 'r1', at: todayIso, result: 'ok', reason: null, windowMs: 4200, readyWaitMs: 3000, totalMs: 6000 },
+          { id: 'r2', at: yesterdayIso, result: 'ok', reason: null, windowMs: 4500, readyWaitMs: 3200, totalMs: 6500 },
+        ],
+      }))
+    }, { language: 'zh-CN' })
+    const m = h.render(h.panelComponent); await flush()
+    const cardEl = walk(h.render(h.panelComponent, m.hook).tree, n => n.type?.name === 'RestartHistoryCard')
+    const cardText = textContent(h.render(() => cardEl.type(cardEl.props)).tree)
+    assert.match(cardText, /今天 \d{2}:\d{2}:\d{2}/u, 'PANEL20261225: today timestamp reads 今天 HH:MM:SS')
+    assert.match(cardText, /昨天 \d{2}:\d{2}:\d{2}/u, 'PANEL20261225: yesterday timestamp reads 昨天 HH:MM:SS')
+
+    holdGet = true
+    const refreshBtn = buttons(h.render(h.panelComponent, m.hook).tree).find(b => /刷新状态/u.test(textContent(b)))
+    refreshBtn.props.onClick()
+    h.render(h.panelComponent, m.hook)
+    releaseGet(reply(200, statusBody('off')))
+    await flush()
+    h.render(h.panelComponent, m.hook)
+    await flush()
+    const flashedTree = h.render(h.panelComponent, m.hook).tree
+    assert.ok(buttons(flashedTree).some(b => /已刷新/u.test(textContent(b))), 'PANEL20261225: explicit refresh flashes 已刷新')
+    h.unmount(m.hook); h.dispose()
+  }
+
+  // 2) 无历史条目时，正常回执不折叠成「— · 已于 ...」，保留完整提示条
+  {
+    const h = makeHarness(async () => reply(200, statusBody('off', {
+      lastRestart: { at: '2026-12-25T10:00:00.000Z', hostReadyAt: '2026-12-25T10:00:19.000Z', downtimeMs: 19000 },
+      restartOp: { id: 'op-empty', phase: 'done', result: 'ok', reason: null, busy: false, windowMs: 4200 },
+      historyStats: null,
+      historyItems: [],
+    })), { language: 'zh-CN' })
+    const m = h.render(h.panelComponent); await flush()
+    const tree = h.render(h.panelComponent, m.hook).tree
+    const note = walk(tree, n => n.type === 'p' && n.props?.className === 'dshdr-panel-note')
+    assert.ok(note && /4\.2 秒/u.test(textContent(note)), 'PANEL20261225: missing history keeps full receipt banner so duration stays visible')
+    h.unmount(m.hook); h.dispose()
+  }
+
+  // 3) 被打断提示支持「知道了」按 op.id 收起，重挂载仍保持收起，新 op.id 会重新出现
+  {
+    const mem = new Map()
+    const storage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, String(v)) }
+    let curOp = { id: 'int-1', phase: 'done', result: 'ok', reason: null, busy: false,
+      interrupted: { turns: 1, queued: 0, jobs: 0, sessions: [{ id: 's1', title: '示例任务' }], jobNames: [] } }
+    const h = makeHarness(async () => reply(200, statusBody('off', { restartOp: curOp })), { language: 'zh-CN', storage })
+    const m = h.render(h.panelComponent); await flush()
+    let tree = h.render(h.panelComponent, m.hook).tree
+    const box = walk(tree, n => n.props?.['data-interrupted'] === '1')
+    assert.ok(box, 'PANEL20261225: interrupted block appears for new op')
+    const dismiss = buttons(box).find(b => textContent(b).trim() === '知道了')
+    assert.ok(dismiss, 'PANEL20261225: interrupted block offers Got it dismiss button')
+    dismiss.props.onClick()
+    tree = h.render(h.panelComponent, m.hook).tree
+    assert.equal(walk(tree, n => n.props?.['data-interrupted'] === '1'), null, 'PANEL20261225: dismissed interrupted block hides immediately')
+    assert.equal(mem.get('dsh-desktop-restart.interrupted-ack'), 'int-1', 'PANEL20261225: acked op id persists in localStorage')
+    h.unmount(m.hook)
+
+    const m2 = h.render(h.panelComponent); await flush()
+    assert.equal(walk(h.render(h.panelComponent, m2.hook).tree, n => n.props?.['data-interrupted'] === '1'), null, 'PANEL20261225: acked op stays hidden on remount')
+    h.unmount(m2.hook)
+
+    curOp = { ...curOp, id: 'int-2' }
+    const m3 = h.render(h.panelComponent); await flush()
+    assert.ok(walk(h.render(h.panelComponent, m3.hook).tree, n => n.props?.['data-interrupted'] === '1'), 'PANEL20261225: new op id re-shows interrupted block')
+    h.unmount(m3.hook); h.dispose()
+  }
+
+  // 4) 待执行定时横幅支持 +15分 / 推迟 30 分钟 / +60分 快捷推迟
+  {
+    const posts = []
+    const soonAt = new Date(Date.now() + 20 * 60_000).toISOString()
+    const occ = 'daily:restartAt:2026-12-25T20:00:00+08:00'
+    const h = makeHarness(async (url, opts) => {
+      if (opts?.method === 'POST') {
+        posts.push(String(url))
+        return reply(200, { ok: true })
+      }
+      return reply(200, statusBody('off', {
+        schedule: { restartHours: 0, restartAt: '20:00', shutdownAt: '', force: false, warn: true, badge: true, on: { hours: false, restartAt: true, shutdownAt: false } },
+        scheduleNext: { key: 'restartAt', kind: 'restart', source: 'daily', at: soonAt, inMs: 20 * 60_000, remainSec: 1200, imminent: false, occurrence: occ },
+        scheduleNextAll: [{ key: 'restartAt', kind: 'restart', source: 'daily', at: soonAt, inMs: 20 * 60_000, remainSec: 1200, imminent: false, occurrence: occ }],
+      }))
+    }, { language: 'zh-CN' })
+    const m = h.render(h.panelComponent); await flush()
+    const banner = walk(h.render(h.panelComponent, m.hook).tree, n => String(n.props?.className ?? '').split(/\s+/u).includes('dshdr-pending'))
+    assert.ok(banner, 'PANEL20261225: pending schedule banner is visible')
+    const b15 = buttons(banner).find(b => textContent(b).trim() === '+15分')
+    const b30 = buttons(banner).find(b => textContent(b).trim() === '推迟 30 分钟')
+    const b60 = buttons(banner).find(b => textContent(b).trim() === '+60分')
+    assert.ok(b15 && b30 && b60, 'PANEL20261225: pending banner shows +15m / 30m / +60m buttons')
+    b15.props.onClick(); await flush()
+    b60.props.onClick(); await flush()
+    assert.ok(posts.some(u => u.includes('/api/schedule') && u.includes('minutes=15')), 'PANEL20261225: +15m chip posts minutes=15')
+    assert.ok(posts.some(u => u.includes('/api/schedule') && u.includes('minutes=60')), 'PANEL20261225: +60m chip posts minutes=60')
+    h.unmount(m.hook); h.dispose()
+  }
+
+  // 5) 隐藏历史卡片时，stageLine 仍保留在概览卡下方
+  {
+    const h = makeHarness(async () => reply(200, statusBody('off', {
+      historyStats: sampleStats,
+      historyItems: sampleItems,
+    })), {
+      language: 'zh-CN',
+      storage: { getItem: (k) => (k === 'dsh-desktop-restart.history-panel' ? '0' : null), setItem() {} },
+    })
+    const m = h.render(h.panelComponent); await flush()
+    const tree = h.render(h.panelComponent, m.hook).tree
+    assert.equal(walk(tree, n => n.type?.name === 'RestartHistoryCard'), null, 'PANEL20261225: history card stays hidden when switched off')
+    assert.match(textContent(tree), /各阶段累计耗时/u, 'PANEL20261225: stageLine stays visible below facts when history is hidden')
+    h.unmount(m.hook); h.dispose()
+  }
+
+  // 6) 顶栏状态胶囊语义色准确：空闲绿、忙态/未知琥珀、出错/失败红、仅桌面版中性灰
+  {
+    const pillToneOf = async (body, opts) => {
+      const h = makeHarness(async () => body, { language: 'zh-CN', ...opts })
+      const m = h.render(h.panelComponent); await flush()
+      const pill = walk(h.render(h.panelComponent, m.hook).tree, n => n.props?.className === 'dshdr-panel-status')
+      const tone = pill?.props?.['data-tone']
+      h.unmount(m.hook); h.dispose()
+      return tone
+    }
+    assert.equal(await pillToneOf(reply(200, statusBody('off'))), 'ok', 'PANEL20261225: idle ready pill is ok (green)')
+    assert.equal(await pillToneOf(reply(200, busyStatus())), 'warn', 'PANEL20261225: busy guard pill is warn (amber), never green')
+    assert.equal(await pillToneOf(reply(503, { error: 'offline' })), 'error', 'PANEL20261225: status error pill is error (red)')
+    assert.equal(await pillToneOf(reply(200, statusBody('off', { restartOp: { id: 'f1', result: 'failed', phase: 'stop', reason: 'stop-failed', busy: false } }))), 'error', 'PANEL20261225: failed op pill is error (red)')
+    assert.equal(await pillToneOf(reply(200, statusBody('off', { restartOp: { id: 'u1', result: 'unknown', phase: 'launch', reason: 'launch-unknown', busy: false } }))), 'warn', 'PANEL20261225: unknown op pill is warn (amber)')
+    assert.equal(await pillToneOf(reply(200, { ...statusBody('off'), desktop: false })), 'plain', 'PANEL20261225: desktop-only pill stays neutral gray')
+  }
+
+  passed++; console.log(`ok ${passed} - PANEL20261225 4-layer panel layout, receipt folding, interrupted ack, postpone chips, stage bars, and hidden-history fallback`)
 }

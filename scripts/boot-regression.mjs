@@ -162,6 +162,8 @@ const ALLOWED_SLOTS = new Set([
   'conversation.session.header.actions',
   'settings.general.item',
   'settings.section',
+  // 2026-12-25：DSH 0.3.0+ 左侧设置导航图标插槽（SettingsRoot.tsx 以 only: row.id 渲染，回退默认齿轮）。
+  'settings.section.icon',
   'sidebar.footer.action',
   'sidebar.panellist',
   'main',

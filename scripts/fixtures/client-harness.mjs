@@ -125,13 +125,35 @@ function makeHarness(fetchHandler, options = {}) {
   })
   // 2026-12-13：可让指定槽位在 inject 时抛错，用来验证「一个槽失效不拖垮整个插件」。
   const throwingSlots = new Set(Array.isArray(options.throwingSlots) ? options.throwingSlots : [])
+  const slotEvents = []
+  const slotEntries = new Map()
+  const slotListeners = new Map()
+  const notifySlot = (name) => {
+    const list = slotListeners.get(name)
+    if (!list) return
+    for (const fn of [...list]) fn()
+  }
   const slots = {
     inject(name, callback) {
       if (throwingSlots.has(name)) throw new Error('slot "' + name + '" is not declared by this host')
       return callback()
     },
+    entriesOfSlot(name) {
+      return [...(slotEntries.get(name) ?? [])]
+    },
+    subscribe(name, fn) {
+      let set = slotListeners.get(name)
+      if (!set) { set = new Set(); slotListeners.set(name, set) }
+      set.add(fn)
+      return () => { set.delete(fn) }
+    },
     register(spec, component) {
       const key = `${spec.name}:${spec.id ?? spec.key}`
+      const entry = { options: spec, component }
+      let list = slotEntries.get(spec.name)
+      if (!list) { list = []; slotEntries.set(spec.name, list) }
+      list.push(entry)
+      slotEvents.push({ op: 'register', key, order: spec.order })
       registrations.set(key, component)
       if (spec.name === 'settings.section') settingsSection = component
       if (spec.name === 'settings.general.item') settingsRestartRow = component
@@ -139,8 +161,25 @@ function makeHarness(fetchHandler, options = {}) {
       if (spec.name === 'main' && spec.key === 'dsh-desktop-restart') restartPanel = component
       if (spec.name === 'conversation.session.header.actions') headerRestartButton = component
       if (spec.name === 'shell.overlay' && spec.id === 'dsh-desktop-restart.toast') toastOverlay = component
-      return () => registrations.delete(key)
+      notifySlot(spec.name)
+      return () => {
+        const cur = slotEntries.get(spec.name)
+        if (cur) {
+          const idx = cur.indexOf(entry)
+          if (idx >= 0) cur.splice(idx, 1)
+        }
+        slotEvents.push({ op: 'dispose', key })
+        registrations.delete(key)
+        notifySlot(spec.name)
+      }
     },
+  }
+  if (Array.isArray(options.presetPanels)) {
+    for (const preset of options.presetPanels) {
+      let list = slotEntries.get('sidebar.panellist')
+      if (!list) { list = []; slotEntries.set('sidebar.panellist', list) }
+      list.push({ options: preset, component: () => null })
+    }
   }
   const pluginCleanups = []
   const layoutCalls = []
@@ -202,7 +241,10 @@ function makeHarness(fetchHandler, options = {}) {
     authCookieComponent: walk(section.tree, node => node.type?.name === 'AuthCookieHealth').type,
     hideContactComponent: walk(section.tree, node => node.type?.name === 'HideContactRow').type,
     hideInspectorComponent: walk(section.tree, node => node.type?.name === 'HideInspectorRow').type,
+    ignoreSubagentsComponent: walk(section.tree, node => node.type?.name === 'IgnoreSubagentsRow').type,
     activeSlots: () => Array.from(registrations.keys()).sort(),
+    slotEvents: () => slotEvents.slice(),
+    registerExternalPanel: (spec) => slots.register({ name: 'sidebar.panellist', ...spec }, () => null),
     layoutCalls: () => layoutCalls.slice(),
     settingsRestartComponent: settingsRestartRow,
     sidebarComponent: sidebarRestartAction,
