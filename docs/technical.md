@@ -261,7 +261,8 @@ Claude 风格主题（本机 0.23.4）的「页脚接管」（`body[data-dsh-cla
 - 刻意保留在 index.js 原处的：`authCookieHealth`（`prune: settings.authCookiePrune === true`）、`executionRefusal`、`scheduleExecution`（`options.force === true` 与 `pruneState` 语义与 authCookieHealth.prune 耦合）、以及 pendingCountdown 等少量共享状态（`syncScheduleTimer`、`restartReceipt` 捕获、`ctx.effect` dispose 收尾等）。
 
 **`lib/helper.cjs`（3069 → 1316 行）+ `lib/helper/`（5 个 CJS 子模块）**：主流程 `performRestart`、`start`、`module.exports`（41 个导出，与拆分前逐字一致）保留在 helper.cjs；子模块：
-- `relaunch.cjs`（285 行）：normalizePath / tokenizeCommandLine / tokenizePosix / readSystemProxy / readSystemProxyDarwin / applyProxyPolicy / launchEnvFrom / relaunchArgs* / leftoverPids。
+- `relaunch.cjs`：normalizePath / tokenizeCommandLine / tokenizePosix / parseProxyServer / parseScutilProxy / readSystemProxy / readSystemProxyDarwin / applyProxyPolicy / launchEnvFrom / relaunchArgs*。
+  - **系统代理策略（2026-12-26 issue #10）**：Windows `ProxyServer` 与 macOS `scutil --proxy` 统一解析为 `{ http, https, socks }` 后再由 `applyProxyPolicy` 写入（兼容旧 `{ enabled, server }` 入参）。支持单一 `host:port`、已带 `scheme://` 前缀（大小写不敏感、不再双重拼接）、分号分隔分协议及「裸默认 + 分协议」混写、IPv6 `[::1]:port` 与 `user:pass@host:port`。`https=`/`HTTPSProxy` 缺协议时默认补 `http://`（WinINet/本地代理端口为明文 HTTP CONNECT；显式 `https://` 原样保留）；`socks=`/`socks5=`/`SOCKSProxy` 补 `socks5://`、`socks4=` 补 `socks4://` 并仅写入 `ALL_PROXY`/`all_proxy`，绝不写入 `HTTP(S)_PROXY`；`ftp=` 与未知键忽略。解析不出合法条目时原样保留旧环境并记脱敏说明；清理旧变量时按大小写不敏感匹配；所有日志不输出地址、端口或凭据。暂不做 `ProxyOverride → NO_PROXY` 与 PAC（`AutoConfigURL`）。
 - `process.cjs`（480 行）：parseNetstatListeners / parseLsofListeners / processStartMs / descendantProcesses / sameProcessIdentity / missingProcessIdentityFields / processIdentityComplete / parseIntOrNaN / collectIncompleteStats / processIdentityState / identityConflictsOf / inspectSingleTargetProcess / processOf / hostTreeOf / queryApplicationProcesses(Detailed) / verifyTargetProcessForShutdown / queryProcessesPosix(Detailed)。
 - `window.cjs`（480 行）：waitForWindowShown* / probeRelaunchWindow* / NOTICE_REASONS / toastScript / sendWindowsNotice / sendMacNotice / platformNoticeSender / createNoticeStore。
 - `cookies.cjs`（223 行）：AUTH_COOKIE_KEEP / PRUNE_RETRY_MS / authCookieSample / pruneStaleAuthCookies / checkAuthCookies / writeAuthCookieResult / checkAuthCookiesInWindow / pickCookieDatabasePath。其中 checkAuthCookiesInWindow 的 Worker 入口从 `__filename` 改为 `path.join(path.dirname(__filename), '..', 'helper.cjs')`，确保仍走 `lib/helper.cjs`（那里的 workerData.authCookieCheck 分支在 helper.cjs 主入口里）。
@@ -397,10 +398,10 @@ Claude 风格主题（本机 0.23.4）的「页脚接管」（`body[data-dsh-cla
 结论：**没有一个把内容垂直居中**；官方主区页面都是顶部对齐 + 限宽列水平居中（960/1056）+ 较大 padding；DSH 文档明确要求「主面板入口页（plugin manager 之类）顶部按 `--dsh-frame-top-clearance` 下沉」（macOS 48px、Windows 标题栏高），否则会顶到红绿灯/窗口控件。两插件同样顶部对齐，providers-hub 也吃这个变量。
 
 因此本轮（对齐官方「插件」页参数）：
-- `.dshdr-panel` padding：`14px 16px 16px` → `calc(28px + var(--dsh-frame-top-clearance,0px)) clamp(24px,4vw,48px) 48px`。
+- `.dshdr-panel` padding：`14px 16px 16px` → `28px clamp(24px,4vw,48px) 48px`；2026-12-26 修订为仅 `[data-platform="darwin"]` 叠加 `--dsh-frame-top-clearance`，避免 Windows 标题栏与清障变量双重留白（与 `dsh-providers-hub` 一致）。
 - `.dshdr-panel-inner` / `.dshdr-panel-header` max-width：720 → 960（同官方插件页内容列）。
 - 仍顶部对齐（inner `margin:0 auto`，不断言垂直居中），根滚动 + macOS 覆盖式滚动条保留。
-- 测试：UI20261218 断言改为 max-width:960 + 新 padding（含清障变量）；smoke T035（原「与任务看板一致 14/16」）同步改为官方主区页面参数，source-text-checks.json 条目同步。
+- 测试：UI20261218 断言改为 max-width:960 + 默认 `28px` padding + 独立的 `[data-platform="darwin"]` 叠加 `--dsh-frame-top-clearance` 规则；smoke T035（原「与任务看板一致 14/16」）同步改为官方主区页面参数，source-text-checks.json 条目同步。
 - 真机实测（1378×902）：innerTop=28、innerLeft=349、innerW=960、padTop=28、padLeft=48、padBottom=48 —— 与官方插件页标题 x=349 y=28 完全对齐；把 `html[data-platform]` 设为 darwin 后 paddingTop 自动变 76px（var 48px 生效）。lint 0；`npm test` 全过（`%TEMP%/dshdr-npm-test-20261224-layout2.log`：smoke 142、client 288 等）。截图 `crop/panel-official-layout.png`。
 
 #### 重做「重启回执」轻提示 + 面板回到顶部对齐（2026-12-24，用户反馈）
@@ -416,6 +417,11 @@ Claude 风格主题（本机 0.23.4）的「页脚接管」（`body[data-dsh-cla
 - 数据：`RestartStateCore.buildToastEntry(seq,text,tone,action,detail)` 新增 `windowMs`；`pushToast(text,tone,action,detail)` 透传；`toastRecovery` 带 `{windowMs}`。文案键新增 `toastDoneTitle` / `toastDoneMeta` / `toastDoneMetaPlain`（zh+en），原 `toastRestartDoneSec` 仍作 `text` 供无障碍与旧断言。
 - 挂载：`require("react-dom")` → `createPortal(card, document.body)`（绕开 shell.overlay 的 z-index:20 上下文；与官方 Toast 同层 z-index:1100、top:24 居中）；拿不到 react-dom 时原位渲染。图标拿不到时内联 SVG 兜底。**不再依赖 `UI.Toast`**（已移除 OfficialToast 引用）。
 - 测试：重写/toast 相关 3 组断言（卡片结构、整卡点击→面板、6.3s 自动收起、无 windowMs 回退、无官方组件仍渲染、info 调无按钮+3s），client 回归通过（`OPT20261218` / `FLOW20261218`）。
+
+#### 跨界面视觉与动效统一（2026-12-26）
+
+- **轻提示（`.dshdr-toast`）**：升级为 `999px` 全圆角雕塑胶囊（`36px` 圆图标 + `10px` 左边距同心圆角、`color-mix(bg-base 92%, transparent)` + `label-primary 5%` 顶部微渐变、`blur(20px) saturate(140%)`、`.5px` 亮边与内高光）；入场改弹性下落 + 微缩放散焦，退场轻盈上浮；`info` 态补安抚副文案 `toastStartingMeta`、去掉切边底条并增加图标呼吸光环与品牌色斜向流光；`success` 态对勾弹出、底部 `1.5px` 倒计时细线左右内缩 `30px` 对齐平直段、`查看详情 ›` 改胶囊按钮。
+- **跨组件同步**：`.dshdr-time-panel` 同步 `.5px` 亮边、磨砂、内高光与 `dshdr-pop-in` 轻弹入（保留 `bg-base` 不透明铺底与 `180px` 宽）；`.dshdr-cookie-badge` 去掉彩色细描边，与 `.dshdr-panel-status` / `.dshdr-fact-pill` 统一为无框软底胶囊；删除 `.dshdr-btn[data-busy="1"] svg` 的 `1s linear` 覆盖，统一全插件 `dshdr-spin .9s cubic-bezier(.45,.05,.55,.95)`；新增规范均接入 `prefers-reduced-motion: reduce` 并同步记入 `docs/settings-ui-standard.md`。
 
 **② 面板回到顶部对齐**
 - `.dshdr-panel-inner` 的 `margin:auto` 改回 `margin:0 auto`：只保留 720px 限宽与水平居中，纵向从顶部排。DSH 自己的插件页/设置页都是顶部对齐（已截图核对），中间悬浮与整体不符。

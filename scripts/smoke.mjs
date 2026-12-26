@@ -1695,10 +1695,9 @@ await ok('client bundle：主区面板按同座位（任务看板）的页面版
   // 是：铺满高度 + bg-base + 14/16 内边距 + 标题 16px/700 与右侧工具同一行。
   sourceTextChecks.match("T033", source, /\.dshdr-panel\{[^}]*height:100%[^}]*\}/u, '面板要铺满主区高度')
   sourceTextChecks.match("T034", source, /\.dshdr-panel\{[^}]*background:var\(--dsw-alias-bg-base/u, '面板要自带 bg-base，别让底色透出')
-  // 2026-12-24：用户要求「看 DSH 官方和别的插件怎么排」。实测 DSH 官方插件管理页：
-  // 顶部 28px + macOS `--dsh-frame-top-clearance`（48px）清障、左右 clamp(24px,4vw,48px)、
-  // 底部 48px；内容列 max-width 960 居中、整块顶部对齐（不垂直居中）。T035 随之对齐官方。
-  sourceTextChecks.match("T035", source, /\.dshdr-panel\{[^}]*padding:calc\(28px \+ var\(--dsh-frame-top-clearance,0px\)\) clamp\(24px,4vw,48px\) 48px/u, '内边距对齐 DSH 官方主区页面（顶部 28px + macOS 清障变量、左右 clamp(24px,4vw,48px)、底部 48px）')
+  // 2026-12-26：顶部清障仅在 macOS（[data-platform="darwin"]）叠加，避免 Windows 双重留白。
+  sourceTextChecks.match("T035", source, /\.dshdr-panel\{[^}]*padding:28px clamp\(24px,4vw,48px\) 48px/u, '内边距对齐 DSH 官方主区页面（默认顶部 28px、左右 clamp(24px,4vw,48px)、底部 48px）')
+  assert.match(source, /\[data-platform=\\"darwin\\"\] \.dshdr-panel\{padding-top:calc\(28px \+ var\(--dsh-frame-top-clearance,0px\)\)\}/u, '仅 macOS 叠加 --dsh-frame-top-clearance 清障高度')
   sourceTextChecks.doesNotMatch("T036", source, /\.dshdr-panel\{[^}]*max-width:560px/u, '不该再用 560px 窄栏')
   sourceTextChecks.doesNotMatch("T037", source, /\.dshdr-panel\{[^}]*margin:0 auto/u, '窄栏居中会让内容浮在页面中间')
   sourceTextChecks.match("T038", source, /\.dshdr-panel-title\{[^}]*font-weight:700/u, '标题字重照原生（700，不是 500）')
@@ -2253,6 +2252,21 @@ await ok('helper：macOS 启动参数还原——exe 路径含空格时按前缀
     helper.relaunchArgsFromPosix(`${exe} --user-data-dir="/tmp/my data"`, exe),
     ['--user-data-dir=/tmp/my data'], '被引号包裹的参数保留内部空格',
   )
+  assert.deepEqual(
+    helper.relaunchArgsFromPosix(`${exe.toLowerCase()} --flag=1`, exe),
+    ['--flag=1'], 'macOS APFS 默认大小写不敏感，前缀匹配兼容大小写差异',
+  )
+  assert.deepEqual(
+    helper.relaunchArgsFromPosix('/app/i\u0307 --flag=1', '/App/\u0130'),
+    ['--flag=1'], 'Unicode 大小写扩展字符（İ ↔ i̇）按折叠长度对齐切分，不把组合点切成参数',
+  )
+  assert.deepEqual(
+    helper.relaunchArgsFromPosix('/App/\u0130 --flag=1', '/app/i\u0307'),
+    ['--flag=1'], 'Unicode 大小写扩展字符反向同样切分准确',
+  )
+  assert.equal(helper.relaunchArgsFromPosix(`${exe} --TYPE=renderer`, exe), null, '大小写变体的渲染子进程标记同样拒绝')
+  assert.equal(helper.relaunchArgsFromPosix(`${exe} --Expose-Internals /x.js /profile`, exe), null, '大小写变体的 host 标记同样拒绝')
+  assert.match(readFileSync(join(process.cwd(), 'lib/helper/process.cjs'), 'utf8'), /LC_ALL:\s*'C'/u, 'macOS ps 调用固定 LC_ALL=C，避免非英文 locale 影响 lstart 解析')
   assert.equal(helper.relaunchArgsFromPosix('/Applications/Other.app/x --y', exe), null, '命令行不是同一个程序时放弃复用')
   assert.equal(helper.relaunchArgsFromPosix(`${exe} --type=renderer`, exe), null, '渲染子进程命令行不是启动参数')
   assert.equal(helper.relaunchArgsFromPosix(`${exe} --expose-internals /x.js /profile`, exe), null, 'host 子进程命令行不是启动参数')

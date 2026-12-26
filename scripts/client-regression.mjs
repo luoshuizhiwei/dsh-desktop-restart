@@ -4580,11 +4580,18 @@ if (!process.env.DSHDR_TIMEFIELD_CASE || process.env.DSHDR_TIMEFIELD_CASE === 'H
   assert.deepEqual(picked, ['12:22'], 'H12: picking an hour keeps the minute')
   minuteOpts.find(opt => textContent(opt) === '30').props.onClick()
   assert.deepEqual(picked, ['12:22', '18:30'], 'H12: picking a minute keeps the hour')
-  walk(live, node => String(node.props?.className ?? '').includes('dshdr-time-clear')).props.onClick()
-  assert.deepEqual(picked, ['12:22', '18:30', ''], 'H12: the footer Off action clears the draft only')
+  live = harness.render(FieldComp, mount.hook).tree
+  assert.ok(walk(live, node => node.props?.className === 'dshdr-time-panel'), 'H12: picking a minute keeps the panel open so the user can adjust hours afterwards')
+  const presetBtn = walk(live, node => String(node.props?.className ?? '').includes('dshdr-time-preset') && textContent(node) === '04:00')
+  assert.ok(presetBtn, 'H12: quick presets are offered')
+  const clearBtn = walk(live, node => String(node.props?.className ?? '').includes('dshdr-time-clear'))
+  assert.equal(textContent(clearBtn), 'Clear time', 'H12: clear button explicitly says Clear time instead of ambiguous Off')
+  clearBtn.props.onClick()
+  assert.deepEqual(picked, ['12:22', '18:30', ''], 'H12: Clear time clears the draft only')
 
   const css = harness.cssText()
   assert.ok(/\.dshdr-time-panel\{[^}]*position:fixed/u.test(css), 'H12: fixed panel escapes modal clipping')
+  assert.ok(/\.dshdr-time-clear\{[^}]*flex:none/u.test(css), 'H12: Clear time keeps its natural width instead of squeezing inside 180px')
   assert.ok(/\.dshdr-time-panel\{[^}]*background-color:var\(--dsw-alias-bg-base/u.test(css), 'H12: opaque base')
   assert.ok(/\.dshdr-time-col-list\{[^}]*height:180px/u.test(css), 'H12: 180px total height')
   assert.ok(/\.dshdr-time-opt\[data-selected="1"\]\{[^}]*background/u.test(css), 'H12: quoted selected selector')
@@ -4665,7 +4672,11 @@ if (!process.env.DSHDR_SCHEDALIGN_CASE || process.env.DSHDR_SCHEDALIGN_CASE === 
   const css = harness.cssText()
   assert.ok(/grid-template-columns:minmax\(0,1fr\) 120px 60px 36px/u.test(css), 'H21: schedule value rows share fixed value/action/switch columns')
   assert.ok(/\.dshdr-field-switch\{[^}]*justify-content:flex-end/u.test(css), 'H21: every switch shares the right edge')
-  assert.ok(/\.dshdr-field-icon\{[^}]*width:28px[^}]*height:28px/u.test(css), 'H21: edit actions are compact 28px icons')
+  assert.ok(/\.dshdr-field-icon\{[^}]*width:28px[^}]*height:30px/u.test(css), 'H21: edit actions align to the 30px input height inside the 60px column')
+  assert.ok(/\.dshdr-field-inline\{[^}]*position:relative[^}]*width:120px/u.test(css)
+    && /\.dshdr-field-unit\{[^}]*position:absolute[^}]*right:10px/u.test(css)
+    && /\.dshdr-field-inline\[data-unit="hours"\] \.dshdr-field-input\{padding-right:48px\}/u.test(css),
+  'H21: inline unit sits inside the right edge of the 120px input box with extra room for hours')
   const forceSwitch = switchFor(tree, 'force')
   assert.ok(forceSwitch, 'H21: forcing remains an immediate switch')
   assert.equal(walk(fieldByKey(tree, 'force'), node => node.props?.['data-action'] === 'save'), null, 'H21: no save for the switch')
@@ -5797,8 +5808,10 @@ if (!process.env.DSHDR_TIMEPOLISH_CASE || process.env.DSHDR_TIMEPOLISH_CASE === 
     'H22: the arrow branch computes its own delta instead of reusing the click handlers')
   assert.match(source, /setCol\(event\.key === "ArrowLeft" \? 0 : 1\)/u,
     'H22: left/right move between the hour and minute columns')
-  assert.match(source, /if \(event\.key === "Enter"\) \{ setOpen\(false\); return; \}/u,
-    'H22: Enter commits and closes')
+  assert.match(source, /if \(event\.key === "Enter"\) \{[\s\S]{0,420}?if \(inPanelButton\) return;[\s\S]{0,200}?(?:setOpen\(false\)|closeAndFocusTrigger\(\));/u,
+    'H22: Enter commits and closes outside buttons while letting focused panel buttons activate normally')
+  assert.match(source, /if \(event\.key === "Escape"\) \{[\s\S]{0,200}?stopPropagation\(\);[\s\S]{0,80}?(?:setOpen\(false\)|closeAndFocusTrigger\(\));/u,
+    'H22: Escape stops propagation so the settings modal stays open')
   // 点击处理器会在选完分钟后就关面板；箭头若复用它，每按一次就关一次，没法连着调。
   const arrowBranch = (source.match(/if \(event\.key !== "ArrowUp"[\s\S]{0,900}?\n\t*\};/u) ?? [''])[0]
   assert.doesNotMatch(arrowBranch, /pickHour|pickMinute/u,
@@ -8046,7 +8059,8 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'UI20261218') {
   assert.ok(/\.dshdr-panel\{[^}]*overflow-y:auto/u.test(css), 'UI20261218: panel root scrolls')
   assert.ok(/\.dshdr-panel\{[^}]*overscroll-behavior:contain/u.test(css), 'UI20261218: panel root contains overscroll')
   assert.ok(/\.dshdr-panel-inner\{[^}]*max-width:960px[^}]*margin:0 auto/u.test(css), 'UI20261218: panel inner block is capped at 960px (same as the official plugin page) and centred horizontally')
-  assert.ok(/\.dshdr-panel\{[^}]*padding:calc\(28px \+ var\(--dsh-frame-top-clearance,0px\)\) clamp\(24px,4vw,48px\) 48px/u.test(css), 'UI20261218: panel padding matches the official main-area page (28px top + macOS frame clearance, clamp(24px,4vw,48px) sides, 48px bottom)')
+  assert.ok(/\.dshdr-panel\{[^}]*padding:28px clamp\(24px,4vw,48px\) 48px/u.test(css), 'UI20261218: panel uses clean 28px top padding on Windows/Linux without double titlebar clearance')
+  assert.ok(/\[data-platform="darwin"\] \.dshdr-panel\{padding-top:calc\(28px \+ var\(--dsh-frame-top-clearance,0px\)\)\}/u.test(css), 'UI20261218: macOS still adds --dsh-frame-top-clearance')
   assert.equal(/\.dshdr-panel-inner\{[^}]*margin:auto/u.test(css), false, 'UI20261218: panel inner block is top-aligned (no vertical centring), matching DSH pages')
   assert.ok(/\.dshdr-panel-header\{[^}]*max-width:960px[^}]*margin:0 auto/u.test(css), 'UI20261218: panel header aligns with the centred body')
   // 2) 标题旁状态词出错时用错误红
@@ -8378,6 +8392,7 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'OPT20261218') {
     assert.equal(card.props.className, 'dshdr-toast')
     assert.equal(card.props['data-tone'], 'info', 'OPT20261218: the starting toast uses the info tone')
     assert.match(textContent(card), /正在重启…/u)
+    assert.match(textContent(card), /正在保存会话并重新拉起窗口/u, 'OPT20261218: the starting toast shows reassuring subtitle copy')
     assert.equal(buttons(card).length, 0, 'OPT20261218: the starting toast has no action button')
     assert.ok(walk(card, n => n.props?.className === 'dshdr-toast-spin'), 'OPT20261218: the starting toast shows a spinner')
     assert.equal(card.props.style['--dshdr-toast-hold'], '3000ms', 'OPT20261218: the starting toast keeps the short hold time')
@@ -8489,7 +8504,7 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'FLOW20261218') {
       assert.ok(text.includes('这次重启时被打断的工作：1 项正在生成或运行工具、1 个后台任务在跑、2 个会话有排队消息。'), 'FLOW(zh): counts at execution time are spelled out')
       assert.ok(text.includes('这些工作不会自动恢复'), 'FLOW(zh): says the work does not resume automatically')
     } else {
-      assert.ok(text.includes('Interrupted by this restart: 1 generating or running tools, 1 background jobs running, 2 sessions with queued messages.'), 'FLOW(en): counts at execution time are spelled out')
+      assert.ok(text.includes('Interrupted by this restart: 1 agent generating or running tools, 1 background job running, 2 sessions with queued messages.'), 'FLOW(en): counts at execution time are spelled out')
       assert.ok(text.includes('does not resume automatically'), 'FLOW(en): says the work does not resume automatically')
     }
     assert.ok(text.includes('会话「整理发版说明」') || text.includes('session “整理发版说明”'), 'FLOW: interrupted session is named')
@@ -8789,7 +8804,8 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'LAYOUT20261220') {
   assert.ok(groupIn(panelGeneral, 'entries'), 'LAYOUT20261220: entries card sits in General tab')
   assert.ok(groupIn(panelGeneral, 'manual') && walk(groupIn(panelGeneral, 'manual'), n => n.type?.name === 'BehaviorForm' && n.props.section === 'manual') && walk(groupIn(panelGeneral, 'manual'), n => n.type?.name === 'IgnoreSubagentsRow'), 'LAYOUT20261220: manual/guard card holds BehaviorForm and IgnoreSubagentsRow in General tab')
   assert.ok(groupIn(panelGeneral, 'history') && walk(groupIn(panelGeneral, 'history'), n => n.type?.name === 'RestartHistory'), 'LAYOUT20261220: restart history card sits in General tab')
-  assert.ok(groupIn(panelSchedule, 'schedule') && walk(groupIn(panelSchedule, 'schedule'), n => n.type?.name === 'BehaviorForm' && n.props.section === 'schedule'), 'LAYOUT20261220: scheduled runs card sits in Schedule tab')
+  assert.ok(groupIn(panelSchedule, 'schedule') && walk(groupIn(panelSchedule, 'schedule'), n => n.type?.name === 'BehaviorForm' && n.props.section === 'schedulePlans'), 'LAYOUT20261220: schedule plans card sits in Schedule tab')
+  assert.ok(groupIn(panelSchedule, 'schedule-behavior') && walk(groupIn(panelSchedule, 'schedule-behavior'), n => n.type?.name === 'BehaviorForm' && n.props.section === 'scheduleBehavior'), 'LAYOUT20261220: schedule behavior & reminders card sits in Schedule tab')
   const diagGroup = groupIn(panelMaintenance, 'diagnostics')
   assert.ok(diagGroup && walk(diagGroup, n => n.type?.name === 'AuthCookieHealth') && walk(diagGroup, n => n.type?.name === 'SweepRow'), 'LAYOUT20261220: cookie health and snapshot preview live in diagnostics card')
   assert.ok(walk(diagGroup, n => n.props?.className === 'dshdr-btn dshdr-set-diagbtn'), 'LAYOUT20261220: copy diagnostics moved into diagnostics card')
@@ -8805,6 +8821,253 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'LAYOUT20261220') {
   const mc = hc.render(hc.authCookieComponent); await flush()
   const tailNode = walk(hc.render(hc.authCookieComponent, mc.hook).tree, n => n.props?.className === 'dshdr-health-tail')
   assert.ok(walk(tailNode, n => n.props?.className === 'dshdr-health-mini'), 'LAYOUT20261220: mini bar sits inline inside .dshdr-health-tail so Cookie row matches sibling row height')
+
+  // 2026-12-26：定时 tab 圆点只在有启用计划时点亮；无计划时 force 开关只显示柔和提示；DevTools 快捷键写明 I 键
+  {
+    const hIdleForce = makeHarness(async () => reply(200, statusBody('off', {
+      schedule: { restartHours: 0, restartAt: '', shutdownAt: '', force: true, warn: true, badge: true, on: { hours: false, restartAt: false, shutdownAt: false } },
+      scheduleNext: null,
+      hideNodeInspector: true,
+    })), { language: 'zh-CN' })
+    const sMount = hIdleForce.render(hIdleForce.settingsComponent); await flush()
+    const sTree = hIdleForce.render(hIdleForce.settingsComponent, sMount.hook).tree
+    assert.equal(walk(sTree, n => n.props?.className === 'dshdr-tab-dot'), null, 'LAYOUT20261220: force=true with zero enabled plans never lights the amber tab dot')
+    const behEl = walk(sTree, n => n.type?.name === 'BehaviorForm' && n.props.section === 'scheduleBehavior')
+    const behMount = hIdleForce.render(() => behEl.type(behEl.props)); await flush()
+    const behTree = hIdleForce.render(() => behEl.type(behEl.props), behMount.hook).tree
+    const fieldKeysOf = (root) => {
+      const out = []
+      const visit = (node) => {
+        if (!node || typeof node !== 'object') return
+        if (typeof node.props?.['data-field'] === 'string') out.push(node.props['data-field'])
+        for (const c of Array.isArray(node.children) ? node.children : [node.children]) visit(c)
+      }
+      visit(root)
+      return out
+    }
+    assert.deepEqual(fieldKeysOf(behTree), ['force', 'warn', 'badge'], 'LAYOUT20261220: scheduleBehavior renders exactly force/warn/badge')
+    const planEl = walk(sTree, n => n.type?.name === 'BehaviorForm' && n.props.section === 'schedulePlans')
+    const planMount = hIdleForce.render(() => planEl.type(planEl.props)); await flush()
+    const planTree = hIdleForce.render(() => planEl.type(planEl.props), planMount.hook).tree
+    assert.deepEqual(fieldKeysOf(planTree), ['hours', 'restartAt', 'shutdownAt'], 'LAYOUT20261220: schedulePlans renders exactly hours/restartAt/shutdownAt')
+    const manualEl = walk(sTree, n => n.type?.name === 'BehaviorForm' && n.props.section === 'manual')
+    const manualMount = hIdleForce.render(() => manualEl.type(manualEl.props)); await flush()
+    const manualTree = hIdleForce.render(() => manualEl.type(manualEl.props), manualMount.hook).tree
+    assert.deepEqual(fieldKeysOf(manualTree), ['countdown', 'warnExpire'], 'LAYOUT20261220: manual renders exactly countdown/warnExpire')
+    assert.match(textContent(behTree), /目前没有启用的定时计划，暂不会生效/u, 'LAYOUT20261220: idle force shows calm muted hint instead of alarm warning')
+    assert.equal(walk(behTree, n => n.props?.className === 'dshdr-field-warn'), null, 'LAYOUT20261220: idle force drops amber warning styling')
+    hIdleForce.unmount(manualMount.hook); hIdleForce.unmount(planMount.hook); hIdleForce.unmount(behMount.hook); hIdleForce.unmount(sMount.hook); hIdleForce.dispose()
+
+    const hActiveForce = makeHarness(async () => reply(200, statusBody('off', {
+      schedule: { restartHours: 4, restartAt: '', shutdownAt: '', force: true, warn: true, badge: true, on: { hours: true, restartAt: false, shutdownAt: false } },
+      scheduleNext: { key: 'hours', kind: 'restart', source: 'interval', at: new Date(Date.now() + 3600_000).toISOString(), inMs: 3600_000, remainSec: 3600, imminent: false },
+    })), { language: 'zh-CN' })
+    const aMount = hActiveForce.render(hActiveForce.settingsComponent); await flush()
+    const aDot = walk(hActiveForce.render(hActiveForce.settingsComponent, aMount.hook).tree, n => n.props?.className === 'dshdr-tab-dot')
+    assert.equal(aDot?.props?.['data-tone'], 'warn', 'LAYOUT20261220: active schedule + force=true lights amber warning dot')
+    hActiveForce.unmount(aMount.hook); hActiveForce.dispose()
+
+    const hInsp = makeHarness(async () => reply(200, statusBody('off', { hideNodeInspector: true, hideNodeInspectorStored: true })), { language: 'zh-CN' })
+    const iMount = hInsp.render(hInsp.hideInspectorComponent); await flush()
+    const iText = textContent(hInsp.render(hInsp.hideInspectorComponent, iMount.hook).tree)
+    assert.match(iText, /Ctrl\+Shift\+I \/ Cmd\+Option\+I/u, 'LAYOUT20261220: DevTools shortcut reads Ctrl+Shift+I / Cmd+Option+I')
+    assert.doesNotMatch(iText, /Ctrl\/Cmd\+Shift\+\./u, 'LAYOUT20261220: typo Shift+. is gone')
+    hInsp.unmount(iMount.hook); hInsp.dispose()
+
+    // 2026-12-26：多规则汇总条（正常多条 / 重叠优先关闭 / 1 小时内双重启熔断 / 一重启一关闭 / 推迟中 / 开关切换刷新 nextRuns）
+    const baseMs = Date.now() + 3 * 3600_000
+    const mkItem = (key, kind, offsetMin, source = 'daily') => ({
+      key, kind, source,
+      at: new Date(baseMs + offsetMin * 60_000).toISOString(),
+      inMs: Math.max(0, 3 * 3600_000 + offsetMin * 60_000),
+      imminent: false,
+    })
+    const renderPlans = async (statusExtras, onReq) => {
+      const h = makeHarness(async (url) => {
+        if (onReq) { const r = await onReq(url); if (r) return r }
+        return reply(200, statusBody('off', statusExtras))
+      }, { language: 'zh-CN' })
+      const sM = h.render(h.settingsComponent); await flush()
+      const sT = h.render(h.settingsComponent, sM.hook).tree
+      const pEl = walk(sT, n => n.type?.name === 'BehaviorForm' && n.props.section === 'schedulePlans')
+      const pM = h.render(() => pEl.type(pEl.props)); await flush()
+      return { h, sM, pM, pEl, tree: () => h.render(() => pEl.type(pEl.props), pM.hook).tree, dispose: () => { h.unmount(pM.hook); h.unmount(sM.hook); h.dispose() } }
+    }
+    const rMulti = await renderPlans({
+      schedule: { restartHours: 6, restartAt: '04:00', shutdownAt: '', force: false, warn: true, badge: true, on: { hours: true, restartAt: true, shutdownAt: false } },
+      scheduleNextAll: [mkItem('hours', 'restart', 0, 'every'), mkItem('restartAt', 'restart', 180)],
+    })
+    const sMulti = walk(rMulti.tree(), n => n.props?.className === 'dshdr-sched-summary')
+    assert.equal(sMulti?.props?.['data-tone'], 'info', 'SCHED-SUMMARY: spaced multi-schedule renders neutral summary')
+    assert.match(textContent(sMulti), /已启用 2 条计划，最近一次：间隔重启/u, 'SCHED-SUMMARY: names earliest schedule')
+    rMulti.dispose()
+
+    const rOverlap = await renderPlans({
+      schedule: { restartHours: 0, restartAt: '01:00', shutdownAt: '01:00', force: false, warn: true, badge: true, on: { hours: false, restartAt: true, shutdownAt: true } },
+      scheduleNextAll: [mkItem('restartAt', 'restart', 0), mkItem('shutdownAt', 'shutdown', 0)],
+    })
+    const sOverlap = walk(rOverlap.tree(), n => n.props?.className === 'dshdr-sched-summary')
+    assert.equal(sOverlap?.props?.['data-tone'], 'warn', 'SCHED-SUMMARY: overlap renders warning summary')
+    assert.match(textContent(sOverlap), /时间重叠.*优先执行「每日定时关闭」/u, 'SCHED-SUMMARY: explains shutdown precedence on exact tie regardless of input order')
+    rOverlap.dispose()
+
+    const rNearTie = await renderPlans({
+      schedule: { restartHours: 0, restartAt: '01:00', shutdownAt: '01:01', force: false, warn: true, badge: true, on: { hours: false, restartAt: true, shutdownAt: true } },
+      scheduleNextAll: [mkItem('restartAt', 'restart', 0), mkItem('shutdownAt', 'shutdown', 0.5)],
+    })
+    const sNearTie = walk(rNearTie.tree(), n => n.props?.className === 'dshdr-sched-summary')
+    assert.equal(sNearTie?.props?.['data-tone'], 'warn', 'SCHED-SUMMARY: sub-minute gap renders warning summary')
+    assert.match(textContent(sNearTie), /相隔不到 1 分钟.*先到点先执行/u, 'SCHED-SUMMARY: matches host rule (earlier timestamp runs first, shutdown wins exact tie)')
+    rNearTie.dispose()
+
+    const rExactMin = await renderPlans({
+      schedule: { restartHours: 0, restartAt: '01:00', shutdownAt: '01:01', force: false, warn: true, badge: true, on: { hours: false, restartAt: true, shutdownAt: true } },
+      scheduleNextAll: [mkItem('restartAt', 'restart', 0), mkItem('shutdownAt', 'shutdown', 1)],
+    })
+    const sExactMin = walk(rExactMin.tree(), n => n.props?.className === 'dshdr-sched-summary')
+    assert.equal(sExactMin?.props?.['data-tone'], 'warn', 'SCHED-SUMMARY: exact 60s gap renders warning summary')
+    assert.match(textContent(sExactMin), /仅隔 1 分钟.*先执行「每日定时重启」，关闭后不再重开/u, 'SCHED-SUMMARY: exact 60s falls into 1-minute bucket instead of under 1 minute')
+    assert.doesNotMatch(textContent(sExactMin), /相隔不到 1 分钟/u, 'SCHED-SUMMARY: exact 60s never says less than 1 minute')
+    rExactMin.dispose()
+
+    const r89s = await renderPlans({
+      schedule: { restartHours: 0, restartAt: '01:00', shutdownAt: '01:01', force: false, warn: true, badge: true, on: { hours: false, restartAt: true, shutdownAt: true } },
+      scheduleNextAll: [mkItem('restartAt', 'restart', 0), mkItem('shutdownAt', 'shutdown', 89 / 60)],
+    })
+    const s89s = walk(r89s.tree(), n => n.props?.className === 'dshdr-sched-summary')
+    assert.match(textContent(s89s), /仅隔 1\.5 分钟.*先执行「每日定时重启」，关闭后不再重开/u, 'SCHED-SUMMARY: 61–119s gaps keep a decimal minute instead of coarse rounding')
+    r89s.dispose()
+
+    // 9.2 guard 英文单数排队会话：mixed 与 queued-only 在 q=1 时均输出 1 session，q=2 保持既有 session(s)
+    for (const [label, tasks, expectRe] of [
+      ['mixed-1', { known: true, active: true, turns: 1, jobs: 1, queued: 1 }, /plus 1 session with queued messages/u],
+      ['queued-1', { known: true, active: true, turns: 0, jobs: 0, queued: 1 }, /\b1 session with queued messages/u],
+      ['queued-2', { known: true, active: true, turns: 0, jobs: 0, queued: 2 }, /\b2 session\(s\) with queued messages/u],
+    ]) {
+      const hG = makeHarness(async () => reply(200, statusBody('off', { guard: { tasks } })), { language: 'en-US' })
+      const mG = hG.render(hG.panelComponent); await flush()
+      const txtG = textContent(hG.render(hG.panelComponent, mG.hook).tree)
+      assert.match(txtG, expectRe, `I18N-GUARD(${label}): expected singular/plural queued wording`)
+      if (tasks.queued === 1) assert.doesNotMatch(txtG, /1 session\(s\)/u, `I18N-GUARD(${label}): never prints 1 session(s)`)
+      hG.unmount(mG.hook); hG.dispose()
+    }
+
+    // P1 跨卡同步：schedulePlans 开启/关闭计划 → 另一张 scheduleBehavior 卡 force 提示双向即时更新
+    let crossOn = false
+    let crossWarn = true
+    const hCross = makeHarness(async (url) => {
+      if (/schedRestartAtOn=1/u.test(url)) { crossOn = true; return reply(200, { ok: true }) }
+      if (/schedRestartAtOn=0/u.test(url)) { crossOn = false; return reply(200, { ok: true }) }
+      if (/schedWarn=0/u.test(url)) { crossWarn = false; return reply(200, { ok: true }) }
+      return reply(200, statusBody('off', {
+        schedule: { restartHours: 0, restartAt: '04:00', shutdownAt: '', force: true, warn: crossWarn, badge: true, on: { hours: false, restartAt: crossOn, shutdownAt: false } },
+        scheduleNextAll: crossOn ? [mkItem('restartAt', 'restart', 0.5)] : [],
+      }))
+    }, { language: 'zh-CN' })
+    const sCrossM = hCross.render(hCross.settingsComponent); await flush()
+    const sCrossT = hCross.render(hCross.settingsComponent, sCrossM.hook).tree
+    const pCrossEl = walk(sCrossT, n => n.type?.name === 'BehaviorForm' && n.props.section === 'schedulePlans')
+    const bCrossEl = walk(sCrossT, n => n.type?.name === 'BehaviorForm' && n.props.section === 'scheduleBehavior')
+    const pCrossM = hCross.render(() => pCrossEl.type(pCrossEl.props))
+    const bCrossM = hCross.render(() => bCrossEl.type(bCrossEl.props))
+    await flush(); await flush()
+    const renderPC = () => hCross.render(() => pCrossEl.type(pCrossEl.props), pCrossM.hook).tree
+    const renderBC = () => hCross.render(() => bCrossEl.type(bCrossEl.props), bCrossM.hook).tree
+    assert.match(textContent(renderBC()), /目前没有启用的定时计划，暂不会生效/u, 'CROSS-SYNC: force starts muted with zero enabled plans')
+    switchFor(renderPC(), 'restartAt').props.onChange({ target: { checked: true } })
+    await flush(); await flush(); await flush()
+    assert.match(textContent(renderBC()), /当前已开启：定时到点会直接中断正在跑的任务/u, 'CROSS-SYNC: enabling plan updates force card warning immediately')
+    switchFor(renderBC(), 'warn').props.onChange({ target: { checked: false } })
+    await flush(); await flush(); await flush()
+    assert.equal(walk(fieldByKey(renderPC(), 'restartAt'), n => String(n.props?.className ?? '').includes('dshdr-field-next'))?.props?.['data-soon'], '0', 'CROSS-SYNC: turning off warn updates imminent flag on plan card immediately')
+    switchFor(renderPC(), 'restartAt').props.onChange({ target: { checked: false } })
+    await flush(); await flush(); await flush()
+    assert.match(textContent(renderBC()), /目前没有启用的定时计划，暂不会生效/u, 'CROSS-SYNC: disabling last plan returns force card to calm muted hint')
+    hCross.unmount(pCrossM.hook); hCross.unmount(bCrossM.hook); hCross.unmount(sCrossM.hook); hCross.dispose()
+
+    const rClose = await renderPlans({
+      schedule: { restartHours: 6, restartAt: '04:00', shutdownAt: '', force: false, warn: true, badge: true, on: { hours: true, restartAt: true, shutdownAt: false } },
+      scheduleNextAll: [mkItem('hours', 'restart', 0, 'every'), mkItem('restartAt', 'restart', 20)],
+    })
+    const sClose = walk(rClose.tree(), n => n.props?.className === 'dshdr-sched-summary')
+    assert.equal(sClose?.props?.['data-tone'], 'warn', 'SCHED-SUMMARY: restarts within 1h warn about breaker')
+    assert.match(textContent(sClose), /仅隔 20 分钟.*熔断/u, 'SCHED-SUMMARY: warns about 1-hour breaker limit')
+    rClose.dispose()
+
+    const rPost = await renderPlans({
+      schedule: { restartHours: 6, restartAt: '04:00', shutdownAt: '', force: false, warn: true, badge: true, on: { hours: true, restartAt: true, shutdownAt: false } },
+      scheduleNextAll: [mkItem('hours', 'restart', 10, 'postponed')],
+    })
+    assert.match(textContent(walk(rPost.tree(), n => n.props?.className === 'dshdr-sched-summary')), /推迟中的定时重启/u, 'SCHED-SUMMARY: postponed state is summarized')
+    rPost.dispose()
+
+    const rMixed = await renderPlans({
+      schedule: { restartHours: 0, restartAt: '04:00', shutdownAt: '04:30', force: false, warn: true, badge: true, on: { hours: false, restartAt: true, shutdownAt: true } },
+      scheduleNextAll: [mkItem('restartAt', 'restart', 0), mkItem('shutdownAt', 'shutdown', 30)],
+    })
+    const sMixed = walk(rMixed.tree(), n => n.props?.className === 'dshdr-sched-summary')
+    assert.equal(sMixed?.props?.['data-tone'], 'warn', 'SCHED-SUMMARY: mixed restart/shutdown within 1h warns')
+    assert.match(textContent(sMixed), /先执行「每日定时重启」，关闭后不再重开/u, 'SCHED-SUMMARY: explains order accurately')
+    rMixed.dispose()
+
+    // 切换开关后立即刷新 nextRuns（关掉一条后汇总条自动消失）
+    let hoursOn = true
+    const rSync = await renderPlans({}, async (url) => {
+      if (/schedHoursOn=0/u.test(url)) { hoursOn = false; return reply(200, { ok: true }) }
+      return reply(200, statusBody('off', {
+        schedule: { restartHours: 6, restartAt: '04:00', shutdownAt: '', force: false, warn: true, badge: true, on: { hours: hoursOn, restartAt: true, shutdownAt: false } },
+        scheduleNextAll: hoursOn ? [mkItem('hours', 'restart', 0, 'every'), mkItem('restartAt', 'restart', 180)] : [mkItem('restartAt', 'restart', 180)],
+      }))
+    })
+    assert.ok(walk(rSync.tree(), n => n.props?.className === 'dshdr-sched-summary'), 'SCHED-SUMMARY: visible with 2 active plans')
+    switchFor(rSync.tree(), 'hours').props.onChange({ target: { checked: false } })
+    await flush(); await flush()
+    assert.equal(walk(rSync.tree(), n => n.props?.className === 'dshdr-sched-summary'), null, 'SCHED-SUMMARY: disappears immediately after toggling off down to 1 plan')
+    rSync.dispose()
+
+    // 行内数字输入支持 Enter 保存 / Escape 放弃（stopPropagation 防止误关设置弹窗）
+    let savedWarn = 15
+    const hKey = makeHarness(async (url) => {
+      if (/warnExpire=32/u.test(url)) { savedWarn = 32; return reply(200, { ok: true }) }
+      return reply(200, statusBody('off', { warnExpireSeconds: savedWarn }))
+    }, { language: 'zh-CN' })
+    const sK = hKey.render(hKey.settingsComponent); await flush()
+    const mEl = walk(hKey.render(hKey.settingsComponent, sK.hook).tree, n => n.type?.name === 'BehaviorForm' && n.props.section === 'manual')
+    const mK = hKey.render(() => mEl.type(mEl.props)); await flush()
+    const renderM = () => hKey.render(() => mEl.type(mEl.props), mK.hook).tree
+    walk(fieldByKey(renderM(), 'warnExpire'), n => String(n.props?.className ?? '').includes('dshdr-field-edit')).props.onClick()
+    const inputEsc = walk(fieldByKey(renderM(), 'warnExpire'), n => n.type === 'input')
+    let stopped = false
+    inputEsc.props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() { stopped = true } })
+    assert.equal(stopped, true, 'INLINE-EDIT: Escape stops propagation so the settings modal stays open')
+    assert.equal(walk(fieldByKey(renderM(), 'warnExpire'), n => n.type === 'input'), null, 'INLINE-EDIT: Escape exits edit mode')
+    walk(fieldByKey(renderM(), 'warnExpire'), n => String(n.props?.className ?? '').includes('dshdr-field-edit')).props.onClick()
+    walk(fieldByKey(renderM(), 'warnExpire'), n => n.type === 'input').props.onChange({ target: { value: '32' } })
+    walk(fieldByKey(renderM(), 'warnExpire'), n => n.type === 'input').props.onKeyDown({ key: 'Enter', preventDefault() {} })
+    await flush(); await flush()
+    assert.equal(savedWarn, 32, 'INLINE-EDIT: Enter saves valid dirty draft')
+    hKey.unmount(mK.hook); hKey.unmount(sK.hook); hKey.dispose()
+
+    // 2026-12-26：英美拼写统一（cancelled）、单复数（1 session / 1 restart）与 TimeField 键盘/边界防御
+    const clientSrc = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
+    assert.match(clientSrc, /scheduleActionSuccessSkip: "The \{kind\} run planned for \{when\} was cancelled\./u, 'I18N: scheduleActionSuccessSkip uses cancelled consistently')
+    assert.match(clientSrc, /stats\.n === 1 \? raw\.replace\(\/\\brestarts\\b\/u, "restart"\)/u, 'I18N: single restart uses singular form')
+    assert.match(clientSrc, /interrupted\.queued === 1 \? qText\.replace\(\/\\bsessions\\b\/u, "session"\)/u, 'I18N: single queued session uses singular form')
+    assert.match(clientSrc, /turns === 1 \? tText\.replace\(\/\\bagents\\b\/u, "agent"\)/u, 'I18N: single guard agent uses singular form')
+    assert.match(clientSrc, /jobs === 1 \? jText\.replace\(\/\\bjobs\\b\/u, "job"\)/u, 'I18N: single guard job uses singular form')
+    assert.match(clientSrc, /interrupted\.jobs === 1 \? jText\.replace\(\/\\bjobs\\b\/u, "job"\)/u, 'I18N: single interrupted job uses singular form')
+    assert.match(clientSrc, /const height = 340;/u, 'TIMEPICKER: initial estimate matches actual 326px panel')
+    assert.match(clientSrc, /\.dshdr-time-panel\{[^}]*max-width:calc\(100vw - 16px\)[^}]*max-height:calc\(100vh - 16px\)[^}]*overflow-y:auto/u, 'TIMEPICKER: panel caps to viewport and scrolls inside very short/narrow windows')
+    assert.match(clientSrc, /\.dshdr-toast,\.dshdr-toast-action,\.dshdr-field-icon\{transition:none\}/u, 'REDUCED-MOTION: newly added hover transitions on toast/action/field icons are disabled under prefer-reduced-motion')
+    assert.match(clientSrc, /const closeAndFocusTrigger = \(\) => \{\s*setOpen\(false\);\s*const trigger = triggerRef\.current;\s*if \(trigger !== null && typeof trigger\.focus === "function"\) \{\s*try \{ trigger\.focus\(\{ preventScroll: true \}\); \}/u, 'TIMEPICKER: closing restores focus to the trigger instead of dropping it to body')
+    assert.match(clientSrc, /onChange\(preset\); closeAndFocusTrigger\(\)/u, 'TIMEPICKER: preset click returns focus')
+    assert.match(clientSrc, /className: "dshdr-time-done", onClick: closeAndFocusTrigger/u, 'TIMEPICKER: Done button returns focus')
+    assert.match(clientSrc, /panelRef\.current\.offsetHeight/u, 'TIMEPICKER: measures rendered height to clamp/flip cleanly in short viewports')
+    assert.match(clientSrc, /Math\.min\(rect\.left, viewportW - width - 8\)/u, 'TIMEPICKER: panel clamps to right viewport edge')
+    assert.match(clientSrc, /if \(inPanelButton\) return;/u, 'TIMEPICKER: Enter on panel buttons lets the button click fire')
+    assert.match(clientSrc, /navigator\.userAgentData\?\.platform \|\| navigator\.platform \|\| navigator\.userAgent/u, 'MAC: prefers userAgentData.platform with fallbacks')
+    assert.match(css, /\.dshdr-toast\[data-tone=info\]::after\{[^}]*color-mix\(/u, 'THEME: toast sheen uses theme-aware color-mix')
+  }
   hc.unmount(mc.hook); hc.dispose()
   h.dispose()
   passed++; console.log(`ok ${passed} - LAYOUT20261220 direction-C tabs separate entries/manual/history, schedules, diagnostics, and declutter`)
@@ -9127,9 +9390,22 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'PANEL20261225') {
     const trendEl = walk(cardTree, n => n.type?.name === 'HistoryTrend')
     const trendTree = h.render(() => trendEl.type(trendEl.props)).tree
     assert.ok(walk(trendTree, n => n.props?.className === 'dshdr-trend-yaxis'), 'PANEL20261225: trend chart draws Y-axis ticks')
+    assert.match(textContent(walk(trendTree, n => n.props?.className === 'dshdr-trend-yaxis')), /16\.2s.*8\.1s.*0s/u, 'PANEL20261225: Y-axis ticks keep 1-decimal precision matching scaleMax')
     assert.match(textContent(trendTree), /13\.0s – 16\.2s/u, 'PANEL20261225: trend header shows min-max range')
     const medianLine = walk(trendTree, n => n.props?.className === 'dshdr-trend-median')
     assert.ok(medianLine && /中位 14\.5s/u.test(String(medianLine.props.title ?? '')), 'PANEL20261225: trend draws dashed median reference line')
+    assert.match(h.cssText(), /\.dshdr-trend-median\{[^}]*height:0/u, 'PANEL20261225: median line collapses to height 0 so border-top sits exactly at bottom%')
+    assert.match(h.cssText(), /\.dshdr-trend-median-label\{[^}]*position:absolute/u, 'PANEL20261225: median label is out of flow so it never lifts the dashed line')
+    assert.match(h.cssText(), /\.dshdr-trend-yaxis\{[^}]*position:relative/u, 'PANEL20261225: Y-axis tick centers align with 0%/50%/100% gridlines')
+    assert.doesNotMatch(h.cssText(), /\.dshdr-stage-seg\{[^}]*flex:0 0 auto/u, 'PANEL20261225: stage segments shrink proportionally instead of overflowing past 100%')
+    const stageSegs = []
+    const collectSegs = (node) => {
+      if (!node || typeof node !== 'object') return
+      if (node.props?.className === 'dshdr-stage-seg') stageSegs.push(node)
+      for (const c of Array.isArray(node.children) ? node.children : [node.children]) collectSegs(c)
+    }
+    collectSegs(topStageTree)
+    assert.ok(stageSegs.length > 0 && stageSegs.every(s => typeof s.props?.style?.flex === 'string' && s.props.style.flex.endsWith(' 1 0%')), 'PANEL20261225: stage segments use proportional flex basis 0%')
 
     const cardText = textContent(cardTree)
     assert.match(cardText, /相对中位/u, 'PANEL20261225: table includes vs-median column')
@@ -9310,6 +9586,33 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'PANEL20261225') {
     assert.equal(await pillToneOf(reply(200, statusBody('off', { restartOp: { id: 'f1', result: 'failed', phase: 'stop', reason: 'stop-failed', busy: false } }))), 'error', 'PANEL20261225: failed op pill is error (red)')
     assert.equal(await pillToneOf(reply(200, statusBody('off', { restartOp: { id: 'u1', result: 'unknown', phase: 'launch', reason: 'launch-unknown', busy: false } }))), 'warn', 'PANEL20261225: unknown op pill is warn (amber)')
     assert.equal(await pillToneOf(reply(200, { ...statusBody('off'), desktop: false })), 'plain', 'PANEL20261225: desktop-only pill stays neutral gray')
+  }
+
+  // 7) 展示小数差值一致（26960 vs 23540 显示 27.0/23.5 时必须写「快 3.5s」而不是「快 3.4s」）且失败行不参与快慢比较
+  {
+    const h = makeHarness(async () => reply(200, statusBody('off', {
+      historyStats: { metric: 'window', n: 2, medianMs: 25250, avgMs: 25250, minMs: 23540, maxMs: 26960 },
+      historyItems: [
+        { id: 'round-1', at: '2026-12-25T10:00:00.000Z', result: 'ok', reason: null, windowMs: 26960, stages: sampleStages },
+        { id: 'round-2', at: '2026-12-25T09:00:00.000Z', result: 'ok', reason: null, windowMs: 23540, stages: { verify: 2400, stop: 1500, portWait: 309, launch: 2700, readyWait: 20700, ready: 4 } },
+        { id: 'round-fail', at: '2026-12-25T08:00:00.000Z', result: 'failed', reason: 'stop-timeout', windowMs: 5000, stages: { verify: 2000, stop: 3000 } },
+      ],
+    })), { language: 'zh-CN' })
+    const m = h.render(h.panelComponent); await flush()
+    const cardEl = walk(h.render(h.panelComponent, m.hook).tree, n => n.type?.name === 'RestartHistoryCard')
+    const cardM = h.render(() => cardEl.type(cardEl.props))
+    const listBtns = buttons(walk(cardM.tree, n => n.props?.className === 'dshdr-history-list'))
+    listBtns[1].props.onClick()
+    const r2StageEl = walk(h.render(() => cardEl.type(cardEl.props), cardM.hook).tree, n => n.type?.name === 'StageBar')
+    const r2Text = textContent(h.render(() => r2StageEl.type(r2StageEl.props)).tree)
+    assert.match(r2Text, /比最近快 3\.5s/u, 'PANEL20261225: comparison uses rounded 1-decimal displayed durations (27.0 - 23.5 = 3.5)')
+    assert.doesNotMatch(r2Text, /比最近快 3\.4s/u, 'PANEL20261225: no 0.1s arithmetic mismatch against visible values')
+
+    listBtns[2].props.onClick()
+    const failStageEl = walk(h.render(() => cardEl.type(cardEl.props), cardM.hook).tree, n => n.type?.name === 'StageBar')
+    const failText = textContent(h.render(() => failStageEl.type(failStageEl.props)).tree)
+    assert.doesNotMatch(failText, /比最近快|比最近慢/u, 'PANEL20261225: failed records are never compared as faster/slower than latest ok restart')
+    h.unmount(cardM.hook); h.unmount(m.hook); h.dispose()
   }
 
   passed++; console.log(`ok ${passed} - PANEL20261225 4-layer panel layout, receipt folding, interrupted ack, postpone chips, stage bars, and hidden-history fallback`)

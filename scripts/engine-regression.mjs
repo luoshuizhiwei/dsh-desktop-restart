@@ -317,6 +317,7 @@ const taskkillCalls = []
     exports: mod.exports,
     process: fakeProcess,
     Buffer,
+    URL,
     Date: fakeDate,
     Promise,
     setTimeout(callback, ms) { if(ms===8000){if(authCookieFailure==='timeout'||authCookieFailure==='terminate-fails')queueMicrotask(callback);return {unref(){}}}; clock += ms; callback(); return { unref() {} } },
@@ -456,6 +457,104 @@ assert.equal(proxyUnknown.launchEnvs[0].HTTP_PROXY, 'http://127.0.0.1:7890', 'pr
 assert.ok(!proxyUnknown.notes.some(l => l.includes('system proxy')), 'proxy unknown: no claim is made')
 
 console.log('PASS PROXY: off clears inherited values; on follows the system setting; unreadable leaves them alone')
+
+// ── 2026-12-26 issue #10：系统代理按协议解析（不硬拼 http://、支持分协议/SOCKS/macOS/脱敏） ──
+{
+  const relaunch = createRequire(import.meta.url)('../lib/helper/relaunch.cjs')
+  const { parseProxyServer, parseScutilProxy, applyProxyPolicy } = relaunch
+  const baseEnv = () => ({
+    HTTP_PROXY: 'http://old-http:1111',
+    http_proxy: 'http://old-http:1111',
+    HTTPS_PROXY: 'http://old-https:2222',
+    https_proxy: 'http://old-https:2222',
+    ALL_PROXY: 'socks5://old-all:3333',
+    all_proxy: 'socks5://old-all:3333',
+    Http_Proxy: 'http://mixed-case:4444',
+    NO_PROXY: 'localhost,127.0.0.1',
+  })
+
+  // ① parseProxyServer + applyProxyPolicy 表驱动覆盖全部典型/边界格式
+  const cases = [
+    ['bare host:port', '127.0.0.1:7890', { HTTP_PROXY: 'http://127.0.0.1:7890', HTTPS_PROXY: 'http://127.0.0.1:7890', ALL_PROXY: undefined }],
+    ['prefixed http://', 'http://127.0.0.1:7890', { HTTP_PROXY: 'http://127.0.0.1:7890', HTTPS_PROXY: 'http://127.0.0.1:7890', ALL_PROXY: undefined }],
+    ['prefixed uppercase HTTP://', 'HTTP://127.0.0.1:7890', { HTTP_PROXY: 'HTTP://127.0.0.1:7890', HTTPS_PROXY: 'HTTP://127.0.0.1:7890', ALL_PROXY: undefined }],
+    ['prefixed https://', 'https://proxy.example:443', { HTTP_PROXY: 'https://proxy.example:443', HTTPS_PROXY: 'https://proxy.example:443', ALL_PROXY: undefined }],
+    ['prefixed socks5://', 'socks5://127.0.0.1:7891', { HTTP_PROXY: undefined, HTTPS_PROXY: undefined, ALL_PROXY: 'socks5://127.0.0.1:7891' }],
+    ['prefixed socks4://', 'socks4://127.0.0.1:1080', { HTTP_PROXY: undefined, HTTPS_PROXY: undefined, ALL_PROXY: 'socks4://127.0.0.1:1080' }],
+    ['split http+https different ports (https defaults to http://)', 'http=127.0.0.1:8080;https=127.0.0.1:8443', { HTTP_PROXY: 'http://127.0.0.1:8080', HTTPS_PROXY: 'http://127.0.0.1:8443', ALL_PROXY: undefined }],
+    ['split http+https explicit https:// preserved', 'http=127.0.0.1:8080;https=https://127.0.0.1:8443', { HTTP_PROXY: 'http://127.0.0.1:8080', HTTPS_PROXY: 'https://127.0.0.1:8443', ALL_PROXY: undefined }],
+    ['split nested http=http://', 'http=http://127.0.0.1:8080; https=http://127.0.0.1:8443; ', { HTTP_PROXY: 'http://127.0.0.1:8080', HTTPS_PROXY: 'http://127.0.0.1:8443', ALL_PROXY: undefined }],
+    ['bare default + socks', '127.0.0.1:7890;socks=127.0.0.1:7891', { HTTP_PROXY: 'http://127.0.0.1:7890', HTTPS_PROXY: 'http://127.0.0.1:7890', ALL_PROXY: 'socks5://127.0.0.1:7891' }],
+    ['http + socks clears HTTPS_PROXY', 'http=127.0.0.1:7890;socks=127.0.0.1:7891', { HTTP_PROXY: 'http://127.0.0.1:7890', HTTPS_PROXY: undefined, ALL_PROXY: 'socks5://127.0.0.1:7891' }],
+    ['http-only clears HTTPS_PROXY and ALL_PROXY', 'http=127.0.0.1:8080;;ftp=127.0.0.1:2121', { HTTP_PROXY: 'http://127.0.0.1:8080', HTTPS_PROXY: undefined, ALL_PROXY: undefined }],
+    ['socks-only clears HTTP(S)_PROXY', 'socks=127.0.0.1:7891', { HTTP_PROXY: undefined, HTTPS_PROXY: undefined, ALL_PROXY: 'socks5://127.0.0.1:7891' }],
+    ['socks4= entry', 'socks4=127.0.0.1:1080', { HTTP_PROXY: undefined, HTTPS_PROXY: undefined, ALL_PROXY: 'socks4://127.0.0.1:1080' }],
+    ['ipv6 literal', '[::1]:7890', { HTTP_PROXY: 'http://[::1]:7890', HTTPS_PROXY: 'http://[::1]:7890', ALL_PROXY: undefined }],
+    ['credentials preserved and redacted', 'alice:s3cr3t@127.0.0.1:7890', { HTTP_PROXY: 'http://alice:s3cr3t@127.0.0.1:7890', HTTPS_PROXY: 'http://alice:s3cr3t@127.0.0.1:7890', ALL_PROXY: undefined }],
+  ]
+  for (const [label, raw, expect] of cases) {
+    const env = baseEnv()
+    const notes = applyProxyPolicy(env, { enabled: true, server: raw })
+    assert.equal(env.HTTP_PROXY, expect.HTTP_PROXY, `issue10(${label}): HTTP_PROXY`)
+    assert.equal(env.http_proxy, expect.HTTP_PROXY, `issue10(${label}): http_proxy`)
+    assert.equal(env.HTTPS_PROXY, expect.HTTPS_PROXY, `issue10(${label}): HTTPS_PROXY`)
+    assert.equal(env.https_proxy, expect.HTTPS_PROXY, `issue10(${label}): https_proxy`)
+    assert.equal(env.ALL_PROXY, expect.ALL_PROXY, `issue10(${label}): ALL_PROXY`)
+    assert.equal(env.all_proxy, expect.ALL_PROXY, `issue10(${label}): all_proxy`)
+    assert.equal(env.Http_Proxy, undefined, `issue10(${label}): mixed-case Http_Proxy cleared`)
+    assert.equal(env.NO_PROXY, 'localhost,127.0.0.1', `issue10(${label}): NO_PROXY untouched`)
+    assert.doesNotMatch(String(env.HTTP_PROXY ?? ''), /^socks/iu, `issue10(${label}): never put socks in HTTP_PROXY`)
+    assert.doesNotMatch(String(env.HTTPS_PROXY ?? ''), /^socks/iu, `issue10(${label}): never put socks in HTTPS_PROXY`)
+    const log = notes.join('\n')
+    assert.ok(!log.includes('7890') && !log.includes('7891') && !log.includes('8080') && !log.includes('8443') && !log.includes('s3cr3t') && !log.includes('alice'), `issue10(${label}): log is redacted`)
+  }
+
+  // ② 非法 / 仅 ftp 串：原样保留旧环境、不硬拼垃圾 URL、日志不含原文
+  for (const bad of ['http://', 'ftp=127.0.0.1:2121', '127.0.0.1:99999', 'bad host:7890']) {
+    const parsed = parseProxyServer(bad)
+    assert.equal(parsed.recognized, false, `issue10(bad:${bad}): unrecognized`)
+    const env = baseEnv()
+    const notes = applyProxyPolicy(env, { enabled: true, server: bad })
+    assert.equal(env.HTTP_PROXY, 'http://old-http:1111', `issue10(bad:${bad}): leaves HTTP_PROXY untouched`)
+    assert.equal(env.HTTPS_PROXY, 'http://old-https:2222', `issue10(bad:${bad}): leaves HTTPS_PROXY untouched`)
+    assert.equal(env.ALL_PROXY, 'socks5://old-all:3333', `issue10(bad:${bad}): leaves ALL_PROXY untouched`)
+    assert.ok(!notes.join('\n').includes(bad), `issue10(bad:${bad}): log never leaks raw value`)
+  }
+
+  // ③ 关闭分支同样按大小写不敏感清理混写变体
+  {
+    const env = baseEnv()
+    const notes = applyProxyPolicy(env, { enabled: false, server: null })
+    assert.equal(env.HTTP_PROXY, undefined)
+    assert.equal(env.Http_Proxy, undefined)
+    assert.equal(env.ALL_PROXY, undefined)
+    assert.equal(env.NO_PROXY, 'localhost,127.0.0.1')
+    assert.ok(notes.some(l => l.includes('system proxy is off')), 'issue10(off): logs clearing')
+  }
+
+  // ④ macOS scutil --proxy：HTTP+HTTPS 不同端口 / 仅 HTTPS / 仅 SOCKS / 全关 / HTTP+SOCKS 混用
+  const macBoth = parseScutilProxy('<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 8080\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 1\n  HTTPSPort : 8443\n  HTTPSProxy : 127.0.0.1\n}')
+  assert.deepEqual({ http: macBoth.http, https: macBoth.https, socks: macBoth.socks }, { http: 'http://127.0.0.1:8080', https: 'http://127.0.0.1:8443', socks: null })
+  const macHttpsOnly = parseScutilProxy('<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 1\n  HTTPSPort : 8443\n  HTTPSProxy : ::1\n}')
+  assert.deepEqual({ http: macHttpsOnly.http, https: macHttpsOnly.https, socks: macHttpsOnly.socks }, { http: null, https: 'http://[::1]:8443', socks: null })
+  const macSocksOnly = parseScutilProxy('<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n  SOCKSEnable : 1\n  SOCKSPort : 7891\n  SOCKSProxy : 127.0.0.1\n}')
+  assert.equal(macSocksOnly.enabled, true)
+  const macSocksEnv = baseEnv()
+  applyProxyPolicy(macSocksEnv, macSocksOnly)
+  assert.equal(macSocksEnv.HTTP_PROXY, undefined)
+  assert.equal(macSocksEnv.HTTPS_PROXY, undefined)
+  assert.equal(macSocksEnv.ALL_PROXY, 'socks5://127.0.0.1:7891')
+  const macMixed = parseScutilProxy('<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n  SOCKSEnable : 1\n  SOCKSPort : 7891\n  SOCKSProxy : 127.0.0.1\n}')
+  const macMixedEnv = baseEnv()
+  applyProxyPolicy(macMixedEnv, macMixed)
+  assert.equal(macMixedEnv.HTTP_PROXY, 'http://127.0.0.1:7890')
+  assert.equal(macMixedEnv.HTTPS_PROXY, undefined)
+  assert.equal(macMixedEnv.ALL_PROXY, 'socks5://127.0.0.1:7891')
+  const macOff = parseScutilProxy('<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n  SOCKSEnable : 0\n}')
+  assert.equal(macOff.enabled, false)
+
+  console.log('PASS ISSUE10 PROXY: per-protocol parsing, https->http default, SOCKS->ALL_PROXY, redaction, mixed-case cleanup, and macOS scutil')
+}
 
 // ── 2026-11-27：定时关闭（stopOnly）—— 关键安全性：绝不能顺手拉起新实例 ──
 {

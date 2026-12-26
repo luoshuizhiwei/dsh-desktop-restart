@@ -276,8 +276,8 @@
     "line": 1312,
     "method": "match",
     "subject": "source",
-    "assertion": "sourceTextChecks.match(\"T035\", source, /\\.dshdr-panel\\{[^}]*padding:calc\\(28px \\+ var\\(--dsh-frame-top-clearance,0px\\)\\) clamp\\(24px,4vw,48px\\) 48px/u, '内边距对齐 DSH 官方主区页面（顶部 28px + macOS 清障变量、左右 clamp(24px,4vw,48px)、底部 48px）')",
-    "reason": "内边距对齐 DSH 官方主区页面（2026-12-24）：顶部 28px + macOS --dsh-frame-top-clearance 清障、左右 clamp(24px,4vw,48px)、底部 48px；静态样式契约，文本检查不能证明浏览器布局。"
+    "assertion": "sourceTextChecks.match(\"T035\", source, /\\.dshdr-panel\\{[^}]*padding:28px clamp\\(24px,4vw,48px\\) 48px/u, '内边距对齐 DSH 官方主区页面（默认顶部 28px、左右 clamp(24px,4vw,48px)、底部 48px）')",
+    "reason": "内边距对齐 DSH 官方主区页面（2026-12-26 修订）：默认顶部 28px、左右 clamp(24px,4vw,48px)、底部 48px，仅 darwin 叠加 --dsh-frame-top-clearance，避免 Windows 双重留白；静态样式契约。"
   },
   {
     "id": "T036",
