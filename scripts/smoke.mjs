@@ -989,15 +989,18 @@ await ok('平台门：两代接口都在时 admit 优先，旧接口不再被调
 
 await ok('平台门：同模块的两个实例各用自己的鉴权上下文，卸载互不影响', async () => {
   const create = (admission) => {
-    let dispose
+    const disposers = []
     const check = __test.createPlatformFence({
       get: () => undefined,
       inject: (_, activate) => activate({
         get: (name) => name === 'connection' ? { admit: () => admission } : undefined,
-        effect: fn => { dispose = fn() },
+        effect: fn => { disposers.push(fn()) },
       }),
     })
-    return { check: () => check(makeReq('POST')), dispose }
+    return {
+      check: () => check(makeReq('POST')),
+      dispose: () => { for (const d of disposers) d?.() },
+    }
   }
   const a = create({ rejection: 403 })
   const b = create({ peer: {} })
@@ -1009,17 +1012,34 @@ await ok('平台门：同模块的两个实例各用自己的鉴权上下文，�
   a.dispose()
 })
 
-await ok('平台门：两项服务联合可选注入，旧宿主仍可直接鉴权', async () => {
+await ok('平台门：两项服务联合可选注入，兼容旧版(.)与新版(:)，旧宿主仍可直接鉴权', async () => {
   assert.deepEqual(hostHalf.inject, ['webServer'])
   for (const connection of [{ admit: () => ({ rejection: 401 }) }, { requestRejection: () => 401 }]) {
-    let deps
+    const calls = []
     const check = __test.createPlatformFence({
       get: () => connection,
-      inject: services => { deps = services },
+      inject: services => { calls.push(services) },
     })
-    assert.deepEqual(deps, ['connection', 'connection.authentication'])
+    assert.deepEqual(calls, [
+      ['connection', 'connection:authentication'],
+      ['connection', 'connection.authentication'],
+    ])
     assert.equal(check(makeReq('POST')).verdict, 401)
   }
+  // 过渡期两条都触发时，只卸载其中一条不会把 caller 误清回裸 ctx；两条都卸载后才不可用。
+  const disposers = []
+  const check = __test.createPlatformFence({
+    get: () => undefined,
+    inject: (_, activate) => activate({
+      get: (name) => name === 'connection' ? { admit: () => ({ peer: {} }) } : undefined,
+      effect: fn => { disposers.push(fn()) },
+    }),
+  })
+  assert.equal(disposers.length, 2)
+  disposers[0]()
+  assert.equal(check(makeReq('POST')).available, true, '只卸载一条注入时另一条仍维持鉴权上下文')
+  disposers[1]()
+  assert.equal(check(makeReq('POST')).available, false, '两条注入都卸载后退回未注入状态')
 })
 
 await ok('平台门：admit 回未识别形状时拒绝执行，而不是静默放行', async () => {

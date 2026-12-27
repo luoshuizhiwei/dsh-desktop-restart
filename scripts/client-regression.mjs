@@ -8411,6 +8411,7 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'OPT20261218') {
     const spec = specs[0]
     assert.equal(spec.id, 'dsh-desktop-restart.open-panel')
     assert.equal(spec.label(), '打开重启面板')
+    assert.ok(Array.isArray(spec.aliases) && spec.aliases.every(a => typeof a === 'string'), 'OPT20261218: rc.1 shortcuts Reference spreads row.aliases, so aliases must be a string array')
     for (const key of ['desktop:windows', 'desktop:macos', 'desktop:linux', 'web:windows', 'web:macos']) {
       assert.equal(spec.defaults[key].code, 'KeyR', `OPT20261218: ${key} defaults to KeyR`)
       assert.deepEqual(Array.from(spec.defaults[key].modifiers), ['primary', 'shift'], `OPT20261218: ${key} defaults to primary+shift`)
@@ -9616,4 +9617,75 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'PANEL20261225') {
   }
 
   passed++; console.log(`ok ${passed} - PANEL20261225 4-layer panel layout, receipt folding, interrupted ack, postpone chips, stage bars, and hidden-history fallback`)
+}
+
+// ── 2026-12-27：DSH 0.4.0-rc.1 的 Cordis 把 timer 服务键改为 std:timer ──────────
+// 插件必须优先取 std:timer，并回退旧 timer（rc.5）；否则 armed 延时与 warn 过期都失效。
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'TIMERKEY20261227') {
+  const clock = { now: 1_800_000_000_000 }
+  for (const [label, timerKey] of [['rc.1 std:timer', 'std:timer'], ['rc.5 timer', 'timer']]) {
+    const h = makeHarness(async () => reply(200, busyStatus()), { clock, timer: true, timerKey })
+    const mount = h.render(h.panelComponent)
+    await flush()
+    let tree = h.render(h.panelComponent, mount.hook).tree
+    const primary = () => buttons(tree).find(b => b.props['data-variant'] === 'primary')
+    primary().props.onClick()
+    await flush()
+    const delays = h.timerDelays()
+    assert.ok(delays.includes(900), `TIMERKEY(${label}): warn arming delay is scheduled through the timer service`)
+    assert.ok(delays.includes(15000), `TIMERKEY(${label}): warn expiry timer is scheduled through the timer service`)
+    h.fireTimer(900)
+    tree = h.render(h.panelComponent, mount.hook).tree
+    assert.match(textContent(primary()), /仍要|anyway/ui, `TIMERKEY(${label}): after 900ms armed state allows force confirmation`)
+    clock.now += 15_000
+    h.fireTimer(15000)
+    await flush()
+    tree = h.render(h.panelComponent, mount.hook).tree
+    assert.doesNotMatch(textContent(primary()), /仍要|anyway/ui, `TIMERKEY(${label}): warn expires back to idle after warnExpireMs`)
+    h.unmount(mount.hook)
+    h.dispose()
+  }
+  passed++; console.log(`ok ${passed} - TIMERKEY20261227 timer service works via rc.1 std:timer and falls back to rc.5 timer`)
+}
+
+// ── 2026-12-27：rc.1 TimerService.timeout 返回 disposer（无 clearTimeout）──────
+// 连续点击「刷新状态」时，旧闪现定时器必须通过 disposer 取消，卸载时也应清理。
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'REFRESHFLASH20261227') {
+  const disposers = []
+  let disposedCount = 0
+  let release = null
+  const timerStub = {
+    timeout(fn, ms) {
+      if (ms === 1500) {
+        const dispose = () => { disposedCount += 1; dispose.called = true }
+        dispose.called = false
+        dispose.fn = fn
+        disposers.push(dispose)
+        return dispose
+      }
+      return () => {}
+    },
+  }
+  const h = makeHarness(() => new Promise(r => { release = r }), { language: 'zh-CN', services: { 'std:timer': timerStub } })
+  const m = h.render(h.panelComponent)
+  release(reply(200, statusBody('off'))); await flush()
+  const doRefresh = async () => {
+    const btn = buttons(h.render(h.panelComponent, m.hook).tree).find(b => /刷新状态|已刷新/u.test(textContent(b)))
+    btn.props.onClick()
+    h.render(h.panelComponent, m.hook)
+    release(reply(200, statusBody('off')))
+    await flush(); h.render(h.panelComponent, m.hook); await flush()
+    h.render(h.panelComponent, m.hook)
+  }
+  await doRefresh()
+  assert.equal(disposers.length, 1, 'REFRESHFLASH: first refresh schedules 1500ms timer via std:timer.timeout')
+  assert.equal(disposedCount, 0, 'REFRESHFLASH: first timer is still live')
+  await doRefresh()
+  assert.equal(disposers.length, 2, 'REFRESHFLASH: second refresh schedules a fresh 1500ms timer')
+  assert.equal(disposers[0].called, true, 'REFRESHFLASH: second refresh cancels the first timer via its disposer')
+  assert.equal(disposers[1].called, false, 'REFRESHFLASH: second timer stays live')
+  h.unmount(m.hook)
+  assert.equal(disposers[1].called, true, 'REFRESHFLASH: unmounting cancels the active refresh-flash timer')
+  h.dispose()
+  passed++; console.log(`ok ${passed} - REFRESHFLASH20261227 refresh flash uses std:timer.timeout disposer cleanly`)
 }

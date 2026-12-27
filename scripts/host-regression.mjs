@@ -219,8 +219,10 @@ async function boot({ hostCode = code, submoduleOverrides = {}, noticeFactory = 
     },
     effect(effect) { const dispose = effect(); if (typeof dispose === 'function') disposers.push(dispose) },
     inject(services, callback) {
-      if (connectionLifecycle && services.includes('connection.authentication')) return connectionLifecycle.inject(services, callback)
-      if (connectionAdmit !== null && services.includes('connection.authentication')) {
+      if (connectionLifecycle && (services.includes('connection:authentication') || services.includes('connection.authentication'))) {
+        return connectionLifecycle.inject(services, callback)
+      }
+      if (connectionAdmit !== null && services.includes('connection:authentication')) {
         callback({ ...ctx, get: (name) => (name === 'connection' ? { admit: (req) => connectionAdmit(req) } : ctx.get(name)) })
       }
       if (commandsEnabled && services.includes('commands')) callback({
@@ -4429,51 +4431,57 @@ console.log('PASS V53-UX03-host-diagnostics-scope')
   const status = '/dsh-desktop-restart/api/status'
   const prefs = '/dsh-desktop-restart/api/prefs'
   const restart = '/dsh-desktop-restart/api/restart'
-  const available = new Set()
-  let deps, activate, dispose, rejection
-  const lifecycle = {
-    get: () => available.has('connection') ? {
-      admit() { throw new Error('cannot get property "connection.authentication" without inject') },
-    } : undefined,
-    inject(services, callback) { deps = services; activate = callback },
-  }
-  const h = await boot({ restartId: null, connectionLifecycle: lifecycle, entryConfig: { platformAuth: true } })
-  const refresh = () => {
-    if (!deps.every(dep => available.has(dep))) {
-      dispose?.()
-      dispose = undefined
-    } else if (!dispose) {
-      const connection = lifecycle.get() && { admit: () => rejection ? { rejection } : { peer: {} } }
-      activate({ get: () => connection, effect: fn => { dispose = fn() ?? (() => {}) } })
+  for (const authKey of ['connection.authentication', 'connection:authentication']) {
+    const available = new Set()
+    const registrations = []
+    let rejection
+    const lifecycle = {
+      get: () => available.has('connection') ? {
+        admit() { throw new Error(`cannot get property "${authKey}" without inject`) },
+      } : undefined,
+      inject(services, callback) { registrations.push({ services, callback, dispose: undefined }) },
     }
+    const h = await boot({ restartId: null, connectionLifecycle: lifecycle, entryConfig: { platformAuth: true } })
+    const refresh = () => {
+      for (const reg of registrations) {
+        if (!reg.services.every(dep => available.has(dep))) {
+          reg.dispose?.()
+          reg.dispose = undefined
+        } else if (!reg.dispose) {
+          const connection = lifecycle.get() && { admit: () => rejection ? { rejection } : { peer: {} } }
+          reg.dispose = undefined
+          reg.callback({ get: () => connection, effect: fn => { reg.dispose = fn() ?? (() => {}) } })
+        }
+      }
+    }
+    const read = async () => (await h.request(status, 'GET', status)).body
+    const write = () => h.request(prefs, 'POST', prefs + '?hideContact=1')
+    available.add(authKey)
+    refresh()
+    assert.equal((await read()).enabled, false)
+    assert.equal((await write()).status, 503)
+    available.add('connection')
+    refresh()
+    const ready = await read()
+    assert.equal(ready.platformAuth.error, null, `#8(${authKey}): authentication before connection must recover without a plugin reload`)
+    assert.equal(ready.enabled, true)
+    assert.equal((await write()).status, 200)
+    for (rejection of [401, 403]) {
+      assert.equal((await write()).status, rejection)
+      assert.equal((await h.request(restart, 'POST', restart)).status, rejection)
+    }
+    available.delete('connection')
+    refresh()
+    assert.equal((await write()).status, 503)
+    available.add('connection')
+    refresh()
+    assert.equal((await write()).status, 403)
+    rejection = null
+    assert.equal((await write()).status, 200)
+    assert.equal(h.spawnCount(), 0)
+    for (const reg of registrations) reg.dispose?.()
+    for (const d of h.disposers) d()
   }
-  const read = async () => (await h.request(status, 'GET', status)).body
-  const write = () => h.request(prefs, 'POST', prefs + '?hideContact=1')
-  available.add('connection.authentication')
-  refresh()
-  assert.equal((await read()).enabled, false)
-  assert.equal((await write()).status, 503)
-  available.add('connection')
-  refresh()
-  const ready = await read()
-  assert.equal(ready.platformAuth.error, null, '#8: authentication before connection must recover without a plugin reload')
-  assert.equal(ready.enabled, true)
-  assert.equal((await write()).status, 200)
-  for (rejection of [401, 403]) {
-    assert.equal((await write()).status, rejection)
-    assert.equal((await h.request(restart, 'POST', restart)).status, rejection)
-  }
-  available.delete('connection')
-  refresh()
-  assert.equal((await write()).status, 503)
-  available.add('connection')
-  refresh()
-  assert.equal((await write()).status, 403)
-  rejection = null
-  assert.equal((await write()).status, 200)
-  assert.equal(h.spawnCount(), 0)
-  dispose()
-  for (const d of h.disposers) d()
 }
 console.log('PASS issue-8-cold-start-and-rebind')
 

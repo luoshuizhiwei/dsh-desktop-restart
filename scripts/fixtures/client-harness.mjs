@@ -193,7 +193,9 @@ function makeHarness(fetchHandler, options = {}) {
       // 2026-10-29 E 系列：可选注入客户端 timer 服务（armLater/expireLater 走
       // harness 的 timers Map，可 fireTimer 快进）；默认不开 —— 既有用例的
       // 「无 timer 服务 → armLater 立即生效」行为保持不变。
-      if (name === 'timer' && options.timer) return { timeout: (fn, ms) => window.setTimeout(fn, ms) }
+      // 2026-12-27：DSH 0.4.0-rc.1 把 timer 服务键改为 std:timer；options.timerKey 可模拟
+      // 不同宿主（默认旧键 'timer'，rc.1 用例传 'std:timer'，另一键返回 undefined）。
+      if (name === (options.timerKey ?? 'timer') && options.timer) return { timeout: (fn, ms) => window.setTimeout(fn, ms) }
       // 2026-12-08：layout 服务只能经 ctx.get 取（显式读取，不受 inject 声明限制）。
       // options.layout = null 用来模拟「宿主没有该服务」。
       if (name === 'layout') return layoutStub
