@@ -277,7 +277,7 @@ Claude 风格主题（本机 0.23.4）的「页脚接管」（`body[data-dsh-cla
 
 **第三阶段重构（Antigravity He，主会话独立验收通过）**：
 - 客户端 `lib/client.js`（8130 → 7970 行）：§8 拆为 §8.1 `RestartStateCore`（纯状态形状/迁移/轮询判定，无 DOM/网络/定时器）与 §8.2 `createRestartStore`（副作用层：轮询、定时器、请求、toast、恢复回执），store 对外 API/字段不变。§10 组件拆出 `RestartPanelCore` / `BehaviorFormCore` / `SweepCore` / `SettingsCore` 等纯逻辑 Core 模块 + 薄视图组件；`Views` 导出名不变。
-- 宿主：`lib/index.js` 1916 → 1741 行；`lib/host/routes.js` 832 → 431 行；新增 `lib/host/settings-write.js`（`createSettingsWriter(deps)`，接走 `admitSettingsWrite`）与 `lib/host/execution-service.js`（`createExecutionService(deps)` + `adoptLegacySettings` / `recordStartupHostAck`，接走 apply() 残留的 `executionRefusal` / `scheduleExecution` / authCookieHealth 等）。`lib/host/` 现 11 个文件；`lib/helper/` 新增 `flow.cjs`（1026 行，`performRestartCore` 按阶段拆分），`lib/helper.cjs` 1316 → 187 行（薄壳 + 41 个导出不变）。
+- 宿主：`lib/index.js` 1916 → 1741 行；`lib/host/routes.js` 832 → 431 行；新增 `lib/host/settings-write.js`（`createSettingsWriter(deps)`，接走 `admitSettingsWrite`）与 `lib/host/execution-service.js`（`createExecutionService(deps)` + `adoptLegacySettings` / `recordStartupHostAck`，接走 apply() 残留的 `executionRefusal` / `scheduleExecution` / authCookieHealth 等）。`lib/host/` 当时 11 个文件；`lib/helper/` 新增 `flow.cjs`（1026 行，`performRestartCore` 按阶段拆分），`lib/helper.cjs` 1316 → 187 行（薄壳 + 41 个导出不变）。
 - `scripts/boot-regression.mjs` 白名单更新：`lib/host/` 11 个文件、`lib/helper/` 6 个文件（仍严格精确）。其它测试脚本本轮未改。
 - 验证：node --check 全部通过；lint 0；npm test 退出 0（smoke 142、client 281、issue3 5、label-order 2、boot 6、opt02 7、withinBudget true）；真实 Node import：exports `__test,apply,inject`、`__test` 58 键；`require('./lib/helper.cjs')` 41 键。
 
@@ -536,6 +536,30 @@ Claude 主题只给它认得的原生菜单结构套样式 —— `body[data-dsh
 收起侧栏 → 36×36 圆形图标。证据：`E:\AgentWork\dsh-desktop-restart\claude-skin-20261220\fixed-footer-real.png`、`fixed-footer-warn.png`、`fixed-footer-rail.png`、`claude-menu-live-idle.png`、`claude-menu-live-armed.png`。
 （更早一版只把副本点击改成开面板、设置页加「收进账号菜单」说明——已被取代；默认主题自始至终未改。）
 旧契约 `scripts/issue3-regression.mjs` 的 B1 原为「皮肤正在重绘菜单时不得注入按钮」，2026-12-20 晚改为「实时项注入皮肤容器内部、不抢 viewport 首位、仍 role=menuitem」；B1b（皮肤在但没重绘→照常注入原生菜单）与 B2（无皮肤）不变。
+
+#### 「A 方案」第一、二期分层解耦（2026-12-27，独立验证通过）
+
+目标：把宿主 `lib/index.js` 中剩余的状态路径、守卫与操作记录闭包抽成独立模块，并把 helper 的共用纯函数抽到 `utils.cjs`，消除模块间反向依赖；**对外行为、导出与路由契约不变**。
+
+**当前结构（2026-12-27）：**
+- `lib/index.js` 872 行（原 1741 行），保留装配、薄包装与 `export const inject = ['webServer']` / `apply` / `__test`（59 个键，与 `67a6ee5` 基线逐键一致）。
+- `lib/host/` 共 14 个 ESM 子模块，彼此零横向 import（统一经 `lib/index.js` 注入）：
+  - 新增 `lib/host/state-paths.js`（84 行）：`desktopUserDataDir` / `profileIdentity` / `validProfileDir` / `resolveProfileDir(dshHome)` / `desktopTarget`。`lib/index.js` 保留同名包装 `resolveProfileDir()`（仍读 `DSH_HOME`）。
+  - 新增 `lib/host/guard-service.js`（194 行）：`probeProcess` / `runAlive` / `installInProgress` / `taskSnapshot` / `guardReasons` / `guardSnapshot`。
+  - 新增 `lib/host/op-store.js`（522 行）：`createOpStore(deps)` 返回 `pruneState`、`opFileOf`、`ackFileOf`、`readOp`、`readAck`、`readEffectiveOp`、`readOpWithRaw`、`readAckWithRaw`、`mergeOpUpdate`、`writeAckAtomic`、`patchOp`、`restartHistory`、`restartHistoryCached`、`markerExpired`、`releaseRestartLock`、`acquireRestartLock`。
+  - `lib/host/platform.js` 删除与 `lib/helper/cookies.cjs` 重复的 `pickCookieDatabasePath` 及未用的 `join` import（239 → 231 行）；`lib/index.js` 改为从 `./helper.cjs` 引用。`lib/helper/cookies.cjs` 的跨平台实现（`win32` 用 `path.win32.join` 固定 `Network\Cookies`，其余平台 `path.posix.join` 先探测 `Network/Cookies` 再回退根 `Cookies`）成为唯一实现。
+- `lib/helper/` 共 7 个 CJS 子模块。
+  - 新增 `lib/helper/utils.cjs`（93 行）：从 `relaunch.cjs` 原样迁出 `normalizePath` / `tokenizeCommandLine` / `tokenizePosix`。
+  - `lib/helper/relaunch.cjs` 改为从 `utils.cjs` 导入后再导出（382 行）；`lib/helper/flow.cjs`（1033 行）与 `lib/helper/process.cjs`（480 行）只依赖 `utils.cjs` 取 `normalizePath`，`process.cjs` 不再反向依赖 `relaunch.cjs`。
+  - `lib/helper.cjs` 仍 187 行，41 个导出键不变。
+
+**测试/守卫**：`scripts/boot-regression.mjs` 白名单更新为 `lib/host/` 14 个文件、`lib/helper/` 7 个文件（仍精确逐名）；`scripts/host-regression.mjs` 与 `scripts/wallclock-countdown.mjs` 的 `./helper.cjs` 模拟桩补上 `pickCookieDatabasePath`；`scripts/smoke.mjs` 的 Cookie 路径测试改用 win32 / posix 原生分隔符的期望串，仍覆盖 Windows 固定 `Network\Cookies`、macOS 双布局优先、缺省回退根 `Cookies` 与 `EACCES` 容错。`lib/client.js` 本轮未动。
+
+**验证（2026-12-27，只读独立验证）**：
+- `npm run lint` 退出 0；`npm test` 退出 0（约 31.7s）：smoke 143、host-regression JSON 75/75、lock-stale 12/12、client-regression 计数到 321（含 `all 288 client regression checks passed`）、opt02 7、boot 7 个注册全部渲染、issue3 5、label-order 2、wallclock `withinBudget=true`。
+- 依赖图 25 个模块无环（`CYCLES: []`）；`lib/host/` 14 个模块的本地依赖全为空 `[]`，`lib/helper/` 7 个；`lib/helper.cjs` 41 个导出、`lib/index.js` 的 `inject` / `apply` / `__test`（`__test` 59 键）与 `67a6ee5` 基线逐一相同。
+- 逐函数对照基线：`utils.cjs` 3 个函数源码逐字节一致；`guard-service.js` 6 个函数、`op-store.js` 16 个函数除 1 处空白排版外等价；`state-paths.js` 仅 `resolveProfileDir` 多了 `dshHome` 参数（`index.js` 保留原签名包装）。
+- **尚未验证**：真实宿主重载（只读验证约束下未重启 DSH；待重启 DSH 后补线上只读验证）。本轮改动尚未提交；独立验证报告在 `E:\AgentWork\dsh-desktop-restart\verify-20261227\report-phase-a.md`。
 
 ---
 

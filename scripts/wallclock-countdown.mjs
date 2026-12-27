@@ -45,6 +45,7 @@ import * as url from 'node:url'
 import * as vm from 'node:vm'
 import { createHash } from 'node:crypto'
 import {
+  pickCookieDatabasePath,
   processIdentityState,
   TERMINAL_OP_RESULTS,
   validateOpRecord,
@@ -106,6 +107,7 @@ const nodeModules = {
   'node:url': { fileURLToPath: url.fileURLToPath },
   './sweep.js': { MIN_ORPHAN_AGE_MS: 86400000, sweepOrphanSnapshots: () => Promise.resolve({ scanned: 0, candidates: [], preview: { bytes: 0, files: 0 }, removed: [], failed: [], skipped: [], partial: false }) },
   './helper.cjs': {
+    pickCookieDatabasePath,
     queryApplicationProcesses: () => [],
     processIdentityState,
     createNoticeStore: () => ({ ensure() {}, list: () => [], markRead: () => true }),

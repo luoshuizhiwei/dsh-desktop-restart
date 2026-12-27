@@ -47,9 +47,9 @@ for (const root of new Set(packageRoots.map((path) => realpathSync(path)))) {
   const libEntries = readdirSync(join(root, 'lib')).sort()
   assert.deepEqual(libEntries, ['client.js', 'helper', 'helper.cjs', 'host', 'index.js', 'sweep.js'], `lib/ 目录必须只含允许的运行文件、host/ 与 helper/；实际：${libEntries.join(', ')}`)
   const helperEntries = readdirSync(join(root, 'lib', 'helper')).sort()
-  assert.deepEqual(helperEntries, ['cookies.cjs', 'flow.cjs', 'process.cjs', 'records.cjs', 'relaunch.cjs', 'window.cjs'], `lib/helper/ 目录必须只含允许的助手子模块；实际：${helperEntries.join(', ')}`)
+  assert.deepEqual(helperEntries, ['cookies.cjs', 'flow.cjs', 'process.cjs', 'records.cjs', 'relaunch.cjs', 'utils.cjs', 'window.cjs'], `lib/helper/ 目录必须只含允许的助手子模块；实际：${helperEntries.join(', ')}`)
   const hostEntries = readdirSync(join(root, 'lib', 'host')).sort()
-  assert.deepEqual(hostEntries, ['diagnostics.js', 'execution-service.js', 'platform.js', 'records.js', 'restart-service.js', 'routes.js', 'schedule-core.js', 'schedule-service.js', 'settings-write.js', 'settings.js', 'sweep-service.js'], `lib/host/ 目录必须只含允许的宿主子模块；实际：${hostEntries.join(', ')}`)
+  assert.deepEqual(hostEntries, ['diagnostics.js', 'execution-service.js', 'guard-service.js', 'op-store.js', 'platform.js', 'records.js', 'restart-service.js', 'routes.js', 'schedule-core.js', 'schedule-service.js', 'settings-write.js', 'settings.js', 'state-paths.js', 'sweep-service.js'], `lib/host/ 目录必须只含允许的宿主子模块；实际：${hostEntries.join(', ')}`)
   console.log(`  ok    包布局：${root}`)
 }
 

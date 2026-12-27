@@ -786,23 +786,25 @@ await ok('重启回执：nonce、profile、实例与有效期匹配才接受，�
 // macOS 真机实测只有根 Cookies（无 Network/ 子目录），而 Chromium 新版默认可能用
 // Network/Cookies —— 所以 macOS 两个都探测、取存在的那个；Windows 只有一种布局。
 await ok('Cookie 路径：macOS 双布局探测、Windows 固定 Network/Cookies', async () => {
-  // join 在 Windows 上用反斜杠，断言也必须用 join 拼，否则比的是分隔符而不是行为。
-  const root = join('C:', 'Users', 'x', 'AppData', 'Roaming', '@deepseek-ai', 'dsh-desktop')
-  const winPath = join(root, 'Network', 'Cookies')
-  const rootPath = join(root, 'Cookies')
+  // 统一复用 helper/cookies.cjs 的跨平台实现：win32 走 path.win32.join，darwin 走 path.posix.join。
+  const winRoot = 'C:\\Users\\x\\AppData\\Roaming\\@deepseek-ai\\dsh-desktop'
+  const winPath = `${winRoot}\\Network\\Cookies`
+  const macRoot = '/Users/x/Library/Application Support/@deepseek-ai/dsh-desktop'
+  const macNetworkPath = `${macRoot}/Network/Cookies`
+  const macRootPath = `${macRoot}/Cookies`
   const only = (existing) => (candidate) => candidate === existing
 
-  assert.equal(__test.pickCookieDatabasePath(root, 'win32', () => true), winPath,
+  assert.equal(__test.pickCookieDatabasePath(winRoot, 'win32', () => true), winPath,
     'Windows 永远用 Network/Cookies，不做探测')
-  assert.equal(__test.pickCookieDatabasePath(root, 'win32', () => false), winPath,
+  assert.equal(__test.pickCookieDatabasePath(winRoot, 'win32', () => false), winPath,
     'Windows 路径不存在也照旧返回，交给上层报不可用')
-  assert.equal(__test.pickCookieDatabasePath(root, 'darwin', only(winPath)), winPath,
+  assert.equal(__test.pickCookieDatabasePath(macRoot, 'darwin', only(macNetworkPath)), macNetworkPath,
     'macOS 有 Network/Cookies 时优先用它（新布局）')
-  assert.equal(__test.pickCookieDatabasePath(root, 'darwin', only(rootPath)), rootPath,
+  assert.equal(__test.pickCookieDatabasePath(macRoot, 'darwin', only(macRootPath)), macRootPath,
     'macOS 只有根 Cookies 时用它（0.3.0-rc.1 真机实测就是这种）')
-  assert.equal(__test.pickCookieDatabasePath(root, 'darwin', only(join(root, 'Network', 'Other'))), rootPath,
+  assert.equal(__test.pickCookieDatabasePath(macRoot, 'darwin', only(`${macRoot}/Network/Other`)), macRootPath,
     '两个都不存在时回退根 Cookies，保持旧行为')
-  assert.equal(__test.pickCookieDatabasePath(root, 'darwin', () => { throw new Error('EACCES') }), rootPath,
+  assert.equal(__test.pickCookieDatabasePath(macRoot, 'darwin', () => { throw new Error('EACCES') }), macRootPath,
     '探测抛错按不存在处理，不让体检路径把插件拖崩')
 })
 

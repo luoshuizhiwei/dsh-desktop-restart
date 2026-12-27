@@ -10,6 +10,7 @@ import * as vm from 'node:vm'
 import * as path from 'node:path'
 import * as url from 'node:url'
 import {
+  pickCookieDatabasePath,
   processIdentityState,
   createNoticeStore,
   TERMINAL_OP_RESULTS,
@@ -154,6 +155,7 @@ async function boot({ hostCode = code, submoduleOverrides = {}, noticeFactory = 
     'node:url': { fileURLToPath: url.fileURLToPath },
     './sweep.js': { MIN_ORPHAN_AGE_MS: 86400000, sweepOrphanSnapshots: options => sweepImpl ? sweepImpl(options) : Promise.resolve(sweepResult) },
     './helper.cjs': {
+      pickCookieDatabasePath,
       queryApplicationProcesses: () => { processQueryCalls += 1; return processQueryFails ? null : processList },
       processIdentityState,
       createNoticeStore: options => noticeFactory({...options, ...noticeOptions, send: () => ({status:'failed',code:'notifications-disabled'})}),
