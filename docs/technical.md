@@ -559,7 +559,8 @@ Claude 主题只给它认得的原生菜单结构套样式 —— `body[data-dsh
 - `npm run lint` 退出 0；`npm test` 退出 0（约 31.7s）：smoke 143、host-regression JSON 75/75、lock-stale 12/12、client-regression 计数到 321（含 `all 288 client regression checks passed`）、opt02 7、boot 7 个注册全部渲染、issue3 5、label-order 2、wallclock `withinBudget=true`。
 - 依赖图 25 个模块无环（`CYCLES: []`）；`lib/host/` 14 个模块的本地依赖全为空 `[]`，`lib/helper/` 7 个；`lib/helper.cjs` 41 个导出、`lib/index.js` 的 `inject` / `apply` / `__test`（`__test` 59 键）与 `67a6ee5` 基线逐一相同。
 - 逐函数对照基线：`utils.cjs` 3 个函数源码逐字节一致；`guard-service.js` 6 个函数、`op-store.js` 16 个函数除 1 处空白排版外等价；`state-paths.js` 仅 `resolveProfileDir` 多了 `dshHome` 参数（`index.js` 保留原签名包装）。
-- **尚未验证**：真实宿主重载（只读验证约束下未重启 DSH；待重启 DSH 后补线上只读验证）。本轮改动尚未提交；独立验证报告在 `E:\AgentWork\dsh-desktop-restart\verify-20261227\report-phase-a.md`。
+- **真实宿主重载补验（2026-12-27 23:50 重启后）**：桌面主进程于 23:50:12 重启，host 子进程 `49700` 于 23:50:13 启动（当前界面端口 `55345`）；profile 的 `@luoshuizhiwei/dsh-desktop-restart` 通过 `link:` 指向本仓库。DSH 插件管理器列出 `include:dsh-desktop-restart` 为 `enabled: true`、`fiberPhase: "active"`；对 `/dsh-desktop-restart/api/status` 的无凭证请求返回 `401`（路由已注册，按设计需要平台鉴权）。未在界面点一次真实「重启」（会中断当前会话）。
+- 这批改动已提交为 `50c5077`（2026-12-27）；独立验证报告在 `E:\AgentWork\dsh-desktop-restart\verify-20261227\report-phase-a.md`。
 
 ---
 
