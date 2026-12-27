@@ -1,5 +1,6 @@
 export default [
-  { ignores:['node_modules/**','scripts/fixtures/host-044-index.mjs'] },
+  // src/client/*.js are ordered assembly slices compiled into lib/client.js, which is linted below.
+  { ignores:['node_modules/**','scripts/fixtures/host-044-index.mjs','src/client/**'] },
   {
     files:['lib/**/*.{js,cjs}','scripts/**/*.mjs','eslint.config.mjs'],
     languageOptions:{ecmaVersion:2022,globals:Object.fromEntries([

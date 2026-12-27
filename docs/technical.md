@@ -562,6 +562,20 @@ Claude 主题只给它认得的原生菜单结构套样式 —— `body[data-dsh
 - **真实宿主重载补验（2026-12-27 23:50 重启后）**：桌面主进程于 23:50:12 重启，host 子进程 `49700` 于 23:50:13 启动（当前界面端口 `55345`）；profile 的 `@luoshuizhiwei/dsh-desktop-restart` 通过 `link:` 指向本仓库。DSH 插件管理器列出 `include:dsh-desktop-restart` 为 `enabled: true`、`fiberPhase: "active"`；对 `/dsh-desktop-restart/api/status` 的无凭证请求返回 `401`（路由已注册，按设计需要平台鉴权）。未在界面点一次真实「重启」（会中断当前会话）。
 - 这批改动已提交为 `50c5077`（2026-12-27）；独立验证报告在 `E:\AgentWork\dsh-desktop-restart\verify-20261227\report-phase-a.md`。
 
+#### 第三期：客户端源码分片化（2026-12-28，Antigravity）
+
+目标：把单文件 `lib/client.js`（9530 行 / 583,211 字节）按原有分区（§1–§11）拆成可读的源码分片，**不改变运行时产物字节，也不改任何行为**。
+
+- 新增 `src/client/` 下 21 个有序 JS 分片（`01-shell.js` … `21-entry-registry.js`）与 `src/client/README.md`（维护约定）。
+- 新增 `scripts/build-client.mjs`（零依赖）：按 `CLIENT_PARTS` 固定顺序把分片逐字节拼成 `lib/client.js`，并校验分片文件集合与清单完全一致（缺/多都报错）。
+  - `npm run build:client`：重新拼装 `lib/client.js`；
+  - `node scripts/build-client.mjs --check` / `npm run check:client`：把拼装结果与 `lib/client.js` 逐字节比对，输出 parts / bytes / sha256 摘要。
+- `package.json` 的 `npm test` 首步执行 `build-client.mjs --check`，确保源码分片与产物一致；`files` 发布清单不包含 `src/`，发布包内容不变。
+- `eslint.config.mjs` 忽略 `src/client/**`（分片属于同一个 `window.__ModuleLoader__.load` 工厂闭包，不是独立模块）；`lib/client.js` 仍按原规则 lint，`scripts/client-regression.mjs` 等回归测试继续针对 `lib/client.js`。
+- 本轮 `lib/client.js` 未改（git diff 为空，字节与 HEAD 相同）。
+- **验证（2026-12-28）**：`node scripts/build-client.mjs --check` → `client build check passed: 21 parts, 583211 bytes, sha256=df6933871828`；`npm run lint` 退出 0；`npm test` 退出 0（日志 `E:\AgentWork\dsh-desktop-restart\verify-20261227\logs\npm-test-phase3-20261228.log`）：smoke 143、client 288（`ok` 最高 321）、opt02 7、boot 7、issue3 5、label-order 2、wallclock `withinBudget=true`。
+- 维护约定：以后只改 `src/client/*.js`，改完运行 `npm run build:client`，再跑 `npm run lint` 与 `npm test`；不要直接手改 `lib/client.js`。
+
 ---
 
 ### 常见问题
