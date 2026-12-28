@@ -242,7 +242,8 @@
 				}));
 				const schedOn = versionState.schedule?.on;
 				const hasSchedule = (versionState.scheduleNext !== null && versionState.scheduleNext !== undefined)
-					|| schedOn?.hours === true || schedOn?.restartAt === true || schedOn?.shutdownAt === true;
+					|| schedOn?.hours === true || schedOn?.restartAt === true || schedOn?.shutdownAt === true
+					|| (Array.isArray(versionState.schedule?.plans) && versionState.schedule.plans.some((p) => p?.enabled === true));
 				const forceOn = versionState.schedule?.force === true;
 				const scheduleDotTone = hasSchedule ? (forceOn ? "warn" : "active") : null;
 				const tabs = [
@@ -270,6 +271,7 @@
 						SettingsCore.renderGroup("manual", t("manualGroup"), [
 							React.createElement(BehaviorForm, { key: "behavior-manual", section: "manual" }),
 							React.createElement(IgnoreSubagentsRow, { key: "ignore-subagents", hostValue: versionState.ignoreSubagents }),
+							React.createElement(ShowToastsRow, { key: "show-toasts", hostValue: versionState.showToasts }),
 						]),
 						SettingsCore.renderGroup("history", t("historyGroup"), React.createElement(RestartHistory))),
 					React.createElement("div", {
@@ -279,7 +281,10 @@
 						className: "dshdr-tab-panel",
 						hidden: activeTab !== "schedule",
 					},
-						SettingsCore.renderGroup("schedule", t("scheduleGroup"), React.createElement(BehaviorForm, { section: "schedulePlans" })),
+						SettingsCore.renderGroup("schedule", t("scheduleGroup"), [
+							React.createElement(BehaviorForm, { key: "behavior-schedule", section: "schedulePlans" }),
+							React.createElement(CalendarPlansCard, { key: "calendar-plans", active: activeTab === "schedule" }),
+						]),
 						SettingsCore.renderGroup("schedule-behavior", t("scheduleBehaviorGroup"), React.createElement(BehaviorForm, { section: "scheduleBehavior" }))),
 					React.createElement("div", {
 						id: "dshdr-tabpanel-maintenance",
@@ -304,7 +309,6 @@
 				header: { HeaderRestartButton },
 				footer: { SidebarRestartAction, PanelGlyph },
 				panel: { RestartPanel, GuardSessionLinks, InterruptedNote },
-				settings: { SettingsSection, SettingsSectionIcon, SettingsTitleAction, SettingsRestartRow, BehaviorForm, IgnoreSubagentsRow, AuthCookieHealth, AuthCookieWarning, RestartHistory, RestartHistoryCard, HideContactRow, HideInspectorRow, SweepRow },
+				settings: { SettingsSection, SettingsSectionIcon, SettingsTitleAction, SettingsRestartRow, BehaviorForm, CalendarPlansCard, IgnoreSubagentsRow, ShowToastsRow, AuthCookieHealth, AuthCookieWarning, RestartHistory, RestartHistoryCard, HideContactRow, HideInspectorRow, SweepRow },
 				overlay: { RestartToastOverlay },
 			};
-

@@ -36,6 +36,7 @@ export const CLIENT_PARTS = Object.freeze([
   '14-views-entries.js',
   '15-views-panel.js',
   '16-views-behavior.js',
+  '16b-calendar-plans.js',
   '17-views-maintenance.js',
   '18-views-sweep.js',
   '19-views-settings.js',

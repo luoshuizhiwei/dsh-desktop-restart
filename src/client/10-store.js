@@ -24,10 +24,16 @@
 			let warnExpireMs = RestartStateCore.WARN_EXPIRE_DEFAULT_SEC * 1000;
 
 			function pushToast(text, tone, action, detail) {
+				if (state.showToasts === false) return;
 				if (typeof text !== "string" || text === "") return;
 				if (state.toast !== null && state.toast.text === text) return;
 				toastSeq += 1;
 				update({ toast: RestartStateCore.buildToastEntry(toastSeq, text, tone, action, detail) });
+			}
+
+			function setShowToasts(next) {
+				if (typeof next !== "boolean") return;
+				update(next ? { showToasts: true } : { showToasts: false, toast: null });
 			}
 
 			function dismissToast(key) {
@@ -184,6 +190,7 @@
 					pauseOwner,
 				});
 				warnExpireMs = next.warnExpireMs;
+				if (next.patch.showToasts === false && state.toast !== null) next.patch.toast = null;
 				update(next.patch);
 				if (next.enteringExecution) pushToast(t("toastRestartStarting"));
 				syncPoll();
@@ -370,6 +377,7 @@
 				return {
 					countdownSeconds: state.countdownSeconds,
 					ignoreSubagents: state.ignoreSubagents,
+					showToasts: state.showToasts,
 					schedule: state.schedule,
 					remindersOff: meta.remindersOff,
 					badgesOff: meta.badgesOff,
@@ -556,6 +564,7 @@
 				noteRecovery,
 				getToast,
 				dismissToast,
+				setShowToasts,
 				toastListeners,
 				pausePolling,
 				bindTimer(next) {

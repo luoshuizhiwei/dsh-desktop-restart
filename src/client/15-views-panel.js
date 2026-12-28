@@ -9,7 +9,8 @@
 						? action.scheduleNext : null;
 					const scheduleHasEnabledRule = action.schedule?.on?.hours === true
 						|| action.schedule?.on?.restartAt === true
-						|| action.schedule?.on?.shutdownAt === true;
+						|| action.schedule?.on?.shutdownAt === true
+						|| (Array.isArray(action.schedule?.plans) && action.schedule.plans.some((p) => p?.enabled === true));
 					const scheduleUnavailableLine = action.scheduleUnavailable === true && scheduleHasEnabledRule
 						? t("scheduleUnavailable") : null;
 					const scheduleRollbackFailedLine = action.scheduleRollbackFailed === true
@@ -86,61 +87,115 @@
 								recoveredShort !== "" ? React.createElement("span", { className: "dshdr-fact-sub" }, "· " + recoveredShort) : null)));
 				}
 
-				function renderPendingBanner(action, pendingSchedule, pendingImminent) {
+				function pendingItemTitle(item) {
+					return pendingRuleName(item);
+				}
+
+				function renderPendingBanner(action, pendingSchedule, pendingImminent, moreOpen = false, onToggleMore = null) {
 					if (pendingSchedule === null) return false;
 					const busyAction = action.scheduleAction?.busy === true || action.scheduleAction?.hold === true;
+					const forceMode = typeof pendingSchedule.force === "boolean"
+						? pendingSchedule.force
+						: (action.schedule !== null && action.schedule !== undefined && typeof action.schedule.force === "boolean"
+							? action.schedule.force : null);
+					const pendingCadence = scheduleCadenceOf(pendingSchedule, action.schedule);
+					const pendingName = pendingItemTitle(pendingSchedule);
+					const pendingRuleTag = pendingName !== "" && pendingName !== scheduleKindOf(pendingSchedule.kind) ? " · " + pendingName : "";
+					const pendingNote = pendingSchedule.waitingForIdle === true
+						? t("schedWaitingForIdle")
+						: action.schedulePostponed !== null && action.schedulePostponed !== undefined
+							? t("schedPendingPostponed", { when: nextWhenOf(action.schedulePostponed.until) })
+							: pendingCadence.repeating
+								? t("schedPendingRepeatNote", { cadence: pendingCadence.label })
+								: pendingSchedule.source === "plan" && pendingSchedule.repeat === "once"
+									? t("schedPendingOnceNote")
+									: t("schedPendingNote");
+					const cancelTip = pendingCadence.repeating
+						? t("schedPendingCancelRepeatTip", { cadence: pendingCadence.label })
+						: pendingSchedule.source === "plan" && pendingSchedule.repeat === "once"
+							? t("schedPendingCancelOnceTip")
+							: undefined;
+					const allUpcoming = Array.isArray(action.scheduleNextAll) ? action.scheduleNextAll : [];
+					const moreUpcoming = allUpcoming.length > 1 ? allUpcoming.slice(1, 6) : [];
 					return React.createElement("div", {
 						className: "dshdr-pending" + (pendingImminent ? " dshdr-pending-now" : ""),
 						role: "status",
 						"aria-live": pendingImminent ? "polite" : "off",
 					},
-						React.createElement("span", { className: "dshdr-pending-text" },
-							React.createElement("span", { className: "dshdr-pending-title" },
-								scheduleIsOverdue(pendingSchedule)
-									? t("imminentBannerDue", { kind: scheduleKindOf(pendingSchedule.kind) })
-									: pendingImminent
-										? t("imminentBanner", {
-											sec: String(Math.max(0, Math.ceil(scheduleRemainMsOf(pendingSchedule) / 1000))),
-											kind: scheduleKindOf(pendingSchedule.kind),
-										})
-										: t(pendingSchedule.kind === "shutdown" ? "schedPendingShutdown" : "schedPendingRestart", {
-											when: nextWhenOf(pendingSchedule.at),
-										})),
-							React.createElement("span", { className: "dshdr-pending-note" },
-								pendingSchedule.waitingForIdle === true
-									? t("schedWaitingForIdle")
-									: action.schedulePostponed !== null && action.schedulePostponed !== undefined
-										? t("schedPendingPostponed", { when: nextWhenOf(action.schedulePostponed.until) })
-										: t("schedPendingNote"))),
-						React.createElement("div", { className: "dshdr-pending-btns" },
-							React.createElement("button", {
-								type: "button",
-								className: "dshdr-btn dshdr-pending-chip",
-								"data-variant": "outline",
-								disabled: busyAction,
-								onClick: () => { void postponeSchedule(pendingSchedule, 15); },
-							}, t("schedPostponeShort", { min: "15" })),
-							React.createElement(OfficialButton ?? "button", {
-								type: "button", variant: "primary",
-								className: OfficialButton ? "dshdr-pending-postpone" : "dshdr-btn dshdr-btn-primary dshdr-pending-postpone",
-								"data-variant": "primary",
-								disabled: busyAction,
-								onClick: () => { void postponeSchedule(pendingSchedule, 30); },
-							}, t("schedPostpone", { min: "30" })),
-							React.createElement("button", {
-								type: "button",
-								className: "dshdr-btn dshdr-pending-chip",
-								"data-variant": "outline",
-								disabled: busyAction,
-								onClick: () => { void postponeSchedule(pendingSchedule, 60); },
-							}, t("schedPostponeShort", { min: "60" })),
-							React.createElement(OfficialButton ?? "button", {
-								type: "button", variant: "outline",
-								className: OfficialButton ? "dshdr-pending-cancel" : "dshdr-btn dshdr-pending-cancel",
-								"data-variant": "outline",
-								disabled: busyAction,
-								onClick: () => { void skipScheduledRun(pendingSchedule); },
-							}, t("cancelThisRun"))));
+						React.createElement("div", { className: "dshdr-pending-main" },
+							React.createElement("span", { className: "dshdr-pending-text" },
+								React.createElement("span", { className: "dshdr-pending-title" },
+									scheduleIsOverdue(pendingSchedule)
+										? t("imminentBannerDue", { kind: scheduleKindOf(pendingSchedule.kind) })
+										: pendingImminent
+											? t("imminentBanner", {
+												sec: String(Math.max(0, Math.ceil(scheduleRemainMsOf(pendingSchedule) / 1000))),
+												kind: scheduleKindOf(pendingSchedule.kind),
+											})
+											: t(pendingSchedule.kind === "shutdown" ? "schedPendingShutdown" : "schedPendingRestart", {
+												when: nextWhenOf(pendingSchedule.at),
+											}) + pendingRuleTag,
+									forceMode !== null ? React.createElement("span", {
+										className: "dshdr-pending-mode",
+										"data-force": forceMode ? "1" : "0",
+									}, t(forceMode ? "schedPendingModeForce" : "schedPendingModeWait")) : null),
+								React.createElement("span", { className: "dshdr-pending-note" }, pendingNote)),
+							React.createElement("div", { className: "dshdr-pending-btns" },
+								React.createElement("button", {
+									type: "button",
+									className: "dshdr-btn dshdr-pending-chip",
+									"data-variant": "outline",
+									disabled: busyAction,
+									onClick: () => { void postponeSchedule(pendingSchedule, 15); },
+								}, t("schedPostponeShort", { min: "15" })),
+								React.createElement(OfficialButton ?? "button", {
+									type: "button", variant: "primary",
+									className: OfficialButton ? "dshdr-pending-postpone" : "dshdr-btn dshdr-btn-primary dshdr-pending-postpone",
+									"data-variant": "primary",
+									disabled: busyAction,
+									onClick: () => { void postponeSchedule(pendingSchedule, 30); },
+								}, t("schedPostpone", { min: "30" })),
+								React.createElement("button", {
+									type: "button",
+									className: "dshdr-btn dshdr-pending-chip",
+									"data-variant": "outline",
+									disabled: busyAction,
+									onClick: () => { void postponeSchedule(pendingSchedule, 60); },
+								}, t("schedPostponeShort", { min: "60" })),
+								React.createElement(OfficialButton ?? "button", {
+									type: "button", variant: "outline",
+									className: OfficialButton ? "dshdr-pending-cancel" : "dshdr-btn dshdr-pending-cancel",
+									"data-variant": "outline",
+									title: cancelTip,
+									disabled: busyAction,
+									onClick: () => { void skipScheduledRun(pendingSchedule); },
+								}, t("cancelThisRun")))),
+						moreUpcoming.length > 0 && typeof onToggleMore === "function" ? React.createElement("div", { className: "dshdr-pending-more" },
+							moreOpen ? React.createElement("div", { className: "dshdr-pending-more-list" },
+								...moreUpcoming.map((item, idx) => {
+									const itemTitle = pendingItemTitle(item);
+									const itemCad = scheduleCadenceOf(item, action.schedule).label;
+									const showCad = itemCad !== "" && itemCad !== itemTitle;
+									return React.createElement("div", { key: (item.key ?? "up") + "-" + idx, className: "dshdr-pending-more-row" },
+										React.createElement("span", { className: "dshdr-plan-kind", "data-kind": item.kind }, scheduleKindOf(item.kind)),
+										React.createElement("span", { className: "dshdr-pending-more-name" }, itemTitle),
+										showCad ? React.createElement("span", { className: "dshdr-pending-more-cadence" }, "· " + itemCad) : null,
+										React.createElement("span", { className: "dshdr-pending-more-when" }, nextWhenOf(item.at) + " · " + remainTextOf(scheduleRemainMsOf(item))));
+								})) : null,
+							moreOpen ? React.createElement("div", { className: "dshdr-pending-more-foot" },
+								React.createElement("button", {
+									type: "button",
+									className: "dshdr-pending-more-toggle",
+									"aria-expanded": "true",
+									onClick: onToggleMore,
+								}, t("schedPendingMoreHide") + " ▴"),
+								React.createElement("span", { className: "dshdr-pending-more-hint" }, t("schedPendingMoreHint")))
+								: React.createElement("button", {
+									type: "button",
+									className: "dshdr-pending-more-toggle",
+									"aria-expanded": "false",
+									onClick: onToggleMore,
+								}, t("schedPendingMoreShow", { n: String(allUpcoming.length - 1) }) + " ▾")) : null);
 				}
 
 				function renderActionButton(action, vm) {
@@ -173,6 +228,7 @@
 					try { return window.localStorage.getItem(INTERRUPTED_ACK_KEY) || ""; } catch { return ""; }
 				});
 				const [diag, setDiag] = React.useState({ busy: false, message: "" });
+				const [moreSchedulesOpen, setMoreSchedulesOpen] = React.useState(false);
 				const [refreshFlashed, setRefreshFlashed] = React.useState(false);
 				const refreshArmedRef = React.useRef(false);
 				const refreshWasPendingRef = React.useRef(false);
@@ -324,7 +380,7 @@
 								className: "dshdr-panel-warn",
 								role: "status",
 							}, vm.scheduleUnavailableLine),
-							RestartPanelCore.renderPendingBanner(action, vm.pendingSchedule, vm.pendingImminent),
+							RestartPanelCore.renderPendingBanner(action, vm.pendingSchedule, vm.pendingImminent, moreSchedulesOpen, () => setMoreSchedulesOpen((v) => !v)),
 							action.scheduleAction?.text ? React.createElement("p", {
 								className: "dshdr-panel-note",
 								"data-tone": action.scheduleAction.tone,

@@ -1,4 +1,23 @@
 		// ── §4 纯文案 / 判定 helper（按域分组：4.1–4.5） ─────────────────────
+		// ── §4.0 跨平台客户端识别与快捷键文案统一入口 ────────────────────────
+		/** 识别当前操作端系统（键盘所在端），用于快捷键提示等本地 UI 差异。 */
+		function clientPlatform() {
+			const hint = typeof navigator !== "undefined" && navigator !== null
+				? String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "")
+				: "";
+			if (/mac|darwin/i.test(hint)) return "darwin";
+			if (/win/i.test(hint)) return "win32";
+			return "other";
+		}
+
+		function isMacClient() {
+			return clientPlatform() === "darwin";
+		}
+
+		function formatShortcut(macText, winText) {
+			return isMacClient() ? macText : winText;
+		}
+
 		// ── §4.1 守卫解析与宿主消息 ─────────────────────────────────────────
 		/**
 		 * 把宿主给的中文错误消息换成当前语言的译文（有键可译时）。
@@ -423,7 +442,110 @@
 			const dayDiff = Math.round((new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime() - startOfToday) / 86400000);
 			if (dayDiff === 0) return t("nextRunToday", { at: clock });
 			if (dayDiff === 1) return t("nextRunTomorrow", { at: clock });
+			if (at.getFullYear() !== today.getFullYear()) {
+				return t("nextRunYearDay", { year: String(at.getFullYear()), month: String(at.getMonth() + 1), day: String(at.getDate()), at: clock });
+			}
 			return t("nextRunDay", { month: String(at.getMonth() + 1), day: String(at.getDate()), at: clock });
+		}
+
+		/** 星期索引列表（0=周日..6=周六）转为本地短文案。 */
+		function formatPlanWeekdays(weekdays) {
+			const names = String(t("schedPlanWeekdayNames")).split(",");
+			const prefix = t("schedPlanWeekdayPrefix");
+			const sep = t("schedPlanDayJoin");
+			const list = Array.isArray(weekdays) ? weekdays : [];
+			return list.map((d) => prefix + (names[d] ?? String(d))).join(sep);
+		}
+
+		function isEveryDayWeekdays(weekdays) {
+			if (!Array.isArray(weekdays) || weekdays.length < 7) return false;
+			const set = new Set();
+			for (const d of weekdays) {
+				if (Number.isInteger(d) && d >= 0 && d <= 6) set.add(d);
+			}
+			return set.size === 7;
+		}
+
+		/** 单条日历定时计划的人话规则摘要（含时刻）。 */
+		function formatPlanRepeat(plan) {
+			if (!plan || typeof plan !== "object") return "";
+			const parts = String(plan.date ?? "").split("-");
+			const month = parts.length === 3 ? String(Number(parts[1])) : "";
+			const day = parts.length === 3 ? String(Number(parts[2])) : "";
+			const time = String(plan.time ?? "");
+			const days = formatPlanWeekdays(plan.weekdays);
+			const n = String(plan.every ?? 1);
+			if (plan.repeat === "once") return t("schedPlanSumOnce", { date: String(plan.date ?? ""), time });
+			if (plan.repeat === "daily" || (plan.unit === "day" && Number(plan.every) === 1)) return t("schedPlanSumDaily", { time });
+			if (plan.repeat === "weekly" || (plan.unit === "week" && Number(plan.every) === 1)) {
+				return isEveryDayWeekdays(plan.weekdays) ? t("schedPlanSumDaily", { time }) : t("schedPlanSumWeekly", { days, time });
+			}
+			if (plan.repeat === "monthly" || (plan.unit === "month" && Number(plan.every) === 1)) return t("schedPlanSumMonthly", { day, time });
+			if (plan.repeat === "yearly" || (plan.unit === "year" && Number(plan.every) === 1)) return t("schedPlanSumYearly", { month, day, time });
+			if (plan.unit === "week") return t("schedPlanSumCustomWeek", { n, days, time });
+			if (plan.unit === "month") return t("schedPlanSumCustomMonth", { n, day, time });
+			if (plan.unit === "year") return t("schedPlanSumCustomYear", { n, month, day, time });
+			return t("schedPlanSumCustomDay", { n, time });
+		}
+
+		/** 单条日历定时计划的人话周期摘要（不含时刻，配合右侧对齐时刻芯片展示）。 */
+		function formatPlanCadence(plan) {
+			if (!plan || typeof plan !== "object") return "";
+			const parts = String(plan.date ?? "").split("-");
+			const month = parts.length === 3 ? String(Number(parts[1])) : "";
+			const day = parts.length === 3 ? String(Number(parts[2])) : "";
+			const days = formatPlanWeekdays(plan.weekdays);
+			const n = String(plan.every ?? 1);
+			if (plan.repeat === "once") return t("schedPlanNoTimeOnce", { date: String(plan.date ?? "") });
+			if (plan.repeat === "daily" || (plan.unit === "day" && Number(plan.every) === 1)) return t("schedPlanNoTimeDaily");
+			if (plan.repeat === "weekly" || (plan.unit === "week" && Number(plan.every) === 1)) {
+				return isEveryDayWeekdays(plan.weekdays) ? t("schedPlanNoTimeDaily") : t("schedPlanNoTimeWeekly", { days });
+			}
+			if (plan.repeat === "monthly" || (plan.unit === "month" && Number(plan.every) === 1)) return t("schedPlanNoTimeMonthly", { day });
+			if (plan.repeat === "yearly" || (plan.unit === "year" && Number(plan.every) === 1)) return t("schedPlanNoTimeYearly", { month, day });
+			if (plan.unit === "week") return t("schedPlanNoTimeCustomWeek", { n, days });
+			if (plan.unit === "month") return t("schedPlanNoTimeCustomMonth", { n, day });
+			if (plan.unit === "year") return t("schedPlanNoTimeCustomYear", { n, month, day });
+			return t("schedPlanNoTimeCustomDay", { n });
+		}
+
+		/** 识别定时项是否重复及对应的人话周期标签（覆盖间隔、旧每日与日历计划）。 */
+		function scheduleCadenceOf(item, schedule) {
+			if (!item || typeof item !== "object") return { label: "", repeating: false };
+			if (item.key === "hours" || item.source === "every") {
+				const hrs = Number(schedule?.restartHours);
+				return {
+					label: Number.isFinite(hrs) && hrs > 0 ? t("schedHoursValue", { n: String(hrs) }) : t("schedRestartHours"),
+					repeating: true,
+				};
+			}
+			if (item.key === "restartAt" || item.key === "shutdownAt" || item.source === "daily") {
+				return { label: t("schedPlanNoTimeDaily"), repeating: true };
+			}
+			if (item.source === "plan" && item.repeat) {
+				if (item.repeat === "once") return { label: t("schedPlanRepeatOnce"), repeating: false };
+				return { label: formatPlanCadence(item), repeating: true };
+			}
+			return { label: "", repeating: false };
+		}
+
+		/** 待执行横幅与后续定时列表共用的规则名称兜底。 */
+		function pendingRuleName(item) {
+			const label = typeof item?.label === "string" && item.label.trim() !== "" ? item.label.trim() : "";
+			if (label !== "") return label;
+			if (item?.key === "hours") return t("schedRestartHours");
+			if (item?.key === "restartAt") return t("schedRestartAt");
+			if (item?.key === "shutdownAt") return t("schedShutdownAt");
+			if (item?.source === "plan" && item?.repeat) return formatPlanCadence(item);
+			if (typeof item?.time === "string" && item.time !== "") return item.time;
+			return scheduleKindOf(item?.kind);
+		}
+
+		/** 计划在提示条/汇总里的显示名称（无备注时带上时刻以便区分多条同类计划）。 */
+		function planDisplayName(plan, fallbackKind) {
+			if (plan && typeof plan.label === "string" && plan.label.trim() !== "") return plan.label.trim();
+			const kindText = scheduleKindOf(plan?.kind ?? fallbackKind);
+			return plan && typeof plan.time === "string" && plan.time !== "" ? kindText + " " + plan.time : kindText;
 		}
 
 		/**
@@ -773,13 +895,28 @@
 			} catch { outcome = "unknown"; }
 			const status = await store.refresh();
 			if (outcome === "success" || outcome === "alreadyEnded") {
-				const text = outcome === "alreadyEnded"
-					? t(status?.statusAvailable === true ? "scheduleAlreadyEnded" : "scheduleAlreadyEndedRefreshFailed")
-					: status?.statusAvailable === true
-						? t(action === "postpone" ? "scheduleActionSuccessPostpone" : "scheduleActionSuccessSkip", {
-						kind: scheduleKindOf(item.kind), when: nextWhenOf(item.at),
-						})
-						: t("scheduleActionRefreshFailed");
+				let text = "";
+				if (outcome === "alreadyEnded") {
+					text = t(status?.statusAvailable === true ? "scheduleAlreadyEnded" : "scheduleAlreadyEndedRefreshFailed");
+				} else if (status?.statusAvailable !== true) {
+					text = t("scheduleActionRefreshFailed");
+				} else if (action === "skip") {
+					const cad = scheduleCadenceOf(item, status?.schedule ?? store.schedule);
+					if (cad.repeating) {
+						const rawName = pendingRuleName(item);
+						const name = rawName === cad.label ? scheduleKindOf(item.kind) : rawName;
+						text = t("scheduleActionSuccessSkipRepeat", {
+							kind: scheduleKindOf(item.kind), name, cadence: cad.label, when: nextWhenOf(item.at),
+						});
+						if (typeof status?.scheduleNext?.at === "string" && status.scheduleNext.at !== "") {
+							text += t("scheduleActionSuccessSkipNext", { when: nextWhenOf(status.scheduleNext.at) });
+						}
+					} else {
+						text = t("scheduleActionSuccessSkip", { kind: scheduleKindOf(item.kind), when: nextWhenOf(item.at) });
+					}
+				} else {
+					text = t("scheduleActionSuccessPostpone", { kind: scheduleKindOf(item.kind), when: nextWhenOf(item.at) });
+				}
 				setResult(false, text, status?.statusAvailable === true ? "success" : "warning");
 			} else {
 				const key = outcome === "conflict" ? "scheduleActionConflict" : outcome === "failed" ? "scheduleActionFailed" : "scheduleActionUnknown";

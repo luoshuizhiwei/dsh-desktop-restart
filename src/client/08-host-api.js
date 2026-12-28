@@ -182,6 +182,8 @@
 						// 2026-12-01：下一次定时（逐项 + 最早一条），界面据此常显与临期提醒。
 						scheduleNext: body.scheduleNext ?? null,
 						scheduleNextAll: Array.isArray(body.scheduleNextAll) ? body.scheduleNextAll : [],
+						// 2026-12-28：间隔重启被「取消本次」顺延后的时刻（ISO），界面据此显示「恢复原计划」。
+						scheduleIntervalDeferred: typeof body.scheduleIntervalDeferred === "string" ? body.scheduleIntervalDeferred : null,
 						// 2026-12-03 自查：这里把 /status 的字段逐个挑出来重建，
 						// 新加的字段不写进来就会被静默丢掉 —— 「已推迟到 …」因此不显示。
 						schedulePostponed: body.schedulePostponed ?? null,
@@ -254,6 +256,10 @@
 						// 2026-12-25：是否忽略 origin === "subagent" 的后台隐藏子代理（默认开，存宿主设置文件）。
 						ignoreSubagents: typeof body.ignoreSubagents === "boolean" ? body.ignoreSubagents : undefined,
 						ignoreSubagentsStored: typeof body.ignoreSubagentsStored === "boolean" ? body.ignoreSubagentsStored : undefined,
+						// 2026-12-28：是否弹出重启状态与完成轻提示（默认开，存宿主设置文件）。
+						showToasts: typeof body.showToasts === "boolean" ? body.showToasts : undefined,
+						showToastsStored: typeof body.showToastsStored === "boolean" ? body.showToastsStored : undefined,
+						platform: typeof body.platform === "string" ? body.platform : undefined,
 						// 孤儿快照清理的开关与上次结果（宿主半给的）
 						sweep: body.sweep !== null && typeof body.sweep === "object" ? body.sweep : undefined,
 						// 2026-11-13：删除候选项是独立开关（默认关闭），必须带出来，否则界面永远看不到按钮。
@@ -374,4 +380,3 @@ if (typeof options.request === "string" && options.request !== "") params.push("
 		};
 		})();
 		const { invalidateStatusCache, fetchJSON, savePreference, copyText, fetchStatus, requestRestart } = HostApi;
-

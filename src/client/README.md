@@ -1,6 +1,6 @@
 # 客户端源码分片（`src/client/`）
 
-本目录将原本单文件 9,530 行的 `lib/client.js` 按原有分区（`§1`–`§11`）拆分为 21 个有序源码分片，便于阅读与维护；运行时与 npm 发布产物仍为单一 `lib/client.js`（`package.json` 的 `files` 不包含 `src/`）。
+本目录将原本单文件 9,530 行的 `lib/client.js` 按原有分区（`§1`–`§11`）拆分为 22 个有序源码分片，便于阅读与维护；运行时与 npm 发布产物仍为单一 `lib/client.js`（`package.json` 的 `files` 不包含 `src/`）。其中 `16b-calendar-plans.js` 是从 `16-views-behavior.js` 里分出来的日历定时计划 UI（时间/日期/重复选择器、编辑弹窗与冲突预警），两者同属行为设置这一块、仍共用同一个闭包。
 
 ## 拼装与校验
 

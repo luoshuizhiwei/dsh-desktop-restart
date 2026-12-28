@@ -4563,3 +4563,517 @@ console.log('PASS issue-8-cold-start-and-rebind')
   for (const dispose of bad.disposers) dispose()
   console.log('PASS QUICKWAIT-20261218: waitTurn cannot be combined with an immediate request')
 }
+
+// ── 2026-12-28：issue #11 日历定时计划（仅一次 / 重复 / 边界 / 熔断 / 校验） ──
+{
+  const host = await boot({ restartId: null })
+  const {
+    isValidLocalDate,
+    isValidScheduleKey,
+    normalizePlanInput,
+    planOccursOnDate,
+    nextPlanOccurrence,
+    planFiredKey,
+    scheduleConfigOf,
+    schedulePatch,
+    scheduleDecision,
+    nextScheduleList,
+    localTimeOf,
+    SCHED_MAX_PLANS,
+  } = host.module.namespace.__test
+
+  // 1) 公历日期校验与 key 判定
+  assert.equal(isValidLocalDate('2024-02-29'), true, 'leap year Feb 29 is valid')
+  assert.equal(isValidLocalDate('2026-02-29'), false, 'non-leap year Feb 29 is invalid')
+  assert.equal(isValidLocalDate('2026-04-31'), false, 'April 31 is invalid')
+  assert.equal(isValidLocalDate('2026-13-01'), false, 'month 13 is invalid')
+  assert.equal(isValidLocalDate('2026-4-5'), false, 'unpadded date is rejected')
+  assert.equal(isValidScheduleKey('plan:abc-1_2', 'restart'), true)
+  assert.equal(isValidScheduleKey('plan:abc-1_2', 'shutdown'), true)
+  assert.equal(isValidScheduleKey('plan:bad id', 'restart'), false)
+  assert.equal(isValidScheduleKey('shutdownAt', 'restart'), false)
+  assert.equal(isValidScheduleKey('restartAt', 'shutdown'), false)
+
+  // 2) 月末锚定（31 号遇小月不漂移）
+  const monthly31 = normalizePlanInput({ id: 'm31', kind: 'restart', date: '2026-01-31', time: '04:00', repeat: 'monthly' }).plan
+  assert.equal(planOccursOnDate(monthly31, '2026-01-31'), true)
+  assert.equal(planOccursOnDate(monthly31, '2026-02-28'), true, 'Jan 31 monthly clamps to Feb 28 in non-leap year')
+  assert.equal(planOccursOnDate(monthly31, '2026-03-31'), true, 'Jan 31 monthly restores to Mar 31')
+  assert.equal(planOccursOnDate(monthly31, '2026-03-28'), false, 'Jan 31 monthly must not drift to day 28')
+  assert.equal(planOccursOnDate(monthly31, '2026-04-30'), true, 'Jan 31 monthly clamps to Apr 30')
+  assert.equal(planOccursOnDate(monthly31, '2026-05-31'), true)
+  assert.equal(planOccursOnDate(monthly31, '2027-01-31'), true, 'cross-year monthly stays on 31')
+  assert.equal(planOccursOnDate(monthly31, '2028-02-29'), true, 'Jan 31 monthly clamps to Feb 29 in leap year')
+
+  // 3) 闰年 2 月 29 日每年重复
+  const yearlyLeap = normalizePlanInput({ id: 'y29', kind: 'shutdown', date: '2024-02-29', time: '23:00', repeat: 'yearly' }).plan
+  assert.equal(planOccursOnDate(yearlyLeap, '2024-02-29'), true)
+  assert.equal(planOccursOnDate(yearlyLeap, '2025-02-28'), true, 'non-leap year uses Feb 28')
+  assert.equal(planOccursOnDate(yearlyLeap, '2026-02-28'), true)
+  assert.equal(planOccursOnDate(yearlyLeap, '2028-02-29'), true, 'next leap year restores Feb 29')
+  const nextLeap = nextPlanOccurrence(yearlyLeap, {
+    nowMs: localTimeOf('2025-03-01', '10:00'),
+    startedAtMs: localTimeOf('2025-03-01', '09:00'),
+    fired: new Set(),
+  })
+  assert.equal(nextLeap.date, '2026-02-28')
+
+  // 4) 每周多选与自定义间隔（day / week / month / year）
+  // 2026-12-28 是周一（day=1）
+  const weekly = normalizePlanInput({ id: 'w1', kind: 'restart', date: '2026-12-28', time: '03:00', repeat: 'weekly', weekdays: [5, 1, 1, 3] }).plan
+  assert.equal(JSON.stringify(weekly.weekdays), '[1,3,5]', 'weekdays are deduped and sorted')
+  assert.equal(planOccursOnDate(weekly, '2026-12-28'), true)
+  assert.equal(planOccursOnDate(weekly, '2026-12-29'), false)
+  assert.equal(planOccursOnDate(weekly, '2026-12-30'), true)
+  assert.equal(planOccursOnDate(weekly, '2027-01-01'), true, 'weekly crosses year boundary cleanly')
+  assert.equal(planOccursOnDate(weekly, '2027-01-02'), false)
+
+  const customDay = normalizePlanInput({ id: 'cd', kind: 'restart', date: '2026-12-25', time: '02:00', repeat: 'custom', every: 14, unit: 'day' }).plan
+  assert.equal(planOccursOnDate(customDay, '2026-12-25'), true)
+  assert.equal(planOccursOnDate(customDay, '2027-01-07'), false)
+  assert.equal(planOccursOnDate(customDay, '2027-01-08'), true, 'custom 14-day crosses year boundary')
+
+  const customWeek = normalizePlanInput({ id: 'cw', kind: 'restart', date: '2026-12-28', time: '02:00', repeat: 'custom', every: 2, unit: 'week', weekdays: [1, 4] }).plan
+  assert.equal(planOccursOnDate(customWeek, '2026-12-31'), true)
+  assert.equal(planOccursOnDate(customWeek, '2027-01-04'), false, 'off week skipped for every-2-weeks')
+  assert.equal(planOccursOnDate(customWeek, '2027-01-11'), true, 'on week matches Monday')
+
+  const customMonth = normalizePlanInput({ id: 'cm', kind: 'shutdown', date: '2026-11-30', time: '22:00', repeat: 'custom', every: 3, unit: 'month' }).plan
+  assert.equal(planOccursOnDate(customMonth, '2027-02-28'), true, 'every 3 months from Nov 30 clamps to Feb 28')
+  assert.equal(planOccursOnDate(customMonth, '2027-05-30'), true, 'and restores to May 30')
+
+  const customYear = normalizePlanInput({ id: 'cy', kind: 'restart', date: '2024-02-29', time: '01:00', repeat: 'custom', every: 2, unit: 'year' }).plan
+  assert.equal(planOccursOnDate(customYear, '2025-02-28'), false)
+  assert.equal(planOccursOnDate(customYear, '2026-02-28'), true)
+  assert.equal(planOccursOnDate(customYear, '2028-02-29'), true)
+
+  // 5) 仅一次 + 同刻关闭优先 + 错过记录
+  const onceRestart = normalizePlanInput({ id: 'o1', kind: 'restart', date: '2026-12-28', time: '14:00', repeat: 'once' }).plan
+  const onceShutdown = normalizePlanInput({ id: 'o2', kind: 'shutdown', date: '2026-12-28', time: '14:00', repeat: 'once' }).plan
+  const tieCfg = scheduleConfigOf({ schedPlans: [onceRestart, onceShutdown] })
+  const tieAt = localTimeOf('2026-12-28', '14:00')
+  const tieDecision = scheduleDecision(tieCfg, { nowMs: tieAt + 5000, startedAtMs: tieAt - 60_000, fired: new Set(), missed: [] })
+  assert.equal(tieDecision.action, 'shutdown', 'shutdown plan wins exact tie against restart plan')
+  assert.equal(tieDecision.planKey, 'plan:o2')
+  const tieList = nextScheduleList(tieCfg, { nowMs: tieAt - 60_000, startedAtMs: tieAt - 120_000, fired: new Set() })
+  assert.equal(tieList[0].key, 'plan:o2', 'nextScheduleList sorts shutdown before restart on tie')
+
+  const missedList = []
+  const firedMissed = new Set()
+  const missedDec = scheduleDecision(scheduleConfigOf({ schedPlans: [onceRestart] }), {
+    nowMs: tieAt + 200_000, startedAtMs: tieAt - 60_000, fired: firedMissed, missed: missedList,
+  })
+  assert.equal(missedDec.action, null, 'once plan past 120s window does not catch up')
+  assert.equal(firedMissed.has(planFiredKey(onceRestart, '2026-12-28')), true)
+  assert.equal(missedList.length, 1)
+  assert.equal(missedList[0].reason, 'window-passed')
+
+  // 6) label-only 编辑不递增 revision（保留待执行/推迟）
+  const baseSet = { schedPlans: [onceRestart] }
+  const p1 = schedulePatch(baseSet, { schedPlans: [{ ...onceRestart, label: '改备注' }] })
+  assert.equal(p1.schedRevisions, undefined, 'label-only edit must not bump revision')
+  const p2 = schedulePatch(baseSet, { schedPlans: [{ ...onceRestart, time: '14:05' }] })
+  assert.ok(p2.schedRevisions && p2.schedRevisions['plan:o1'], 'structural edit bumps revision')
+
+  // 7) 坏条目兼容：旧配置 + 损坏 schedPlans 条目不拖崩健康计划
+  const mixed = scheduleConfigOf({
+    schedRestartAt: '06:00',
+    schedPlans: [
+      null,
+      { id: 'bad-date', kind: 'restart', date: '2026-02-29', time: '03:00', repeat: 'once' },
+      { id: 'good', kind: 'restart', date: '2026-12-28', time: '15:00', repeat: 'once' },
+    ],
+  })
+  assert.equal(mixed.on.restartAt, true, 'legacy daily schedule survives corrupt schedPlans')
+  assert.equal(mixed.plans.length, 1, 'corrupt plan entry is skipped safely')
+  assert.equal(mixed.plans[0].id, 'good')
+  assert.ok(SCHED_MAX_PLANS >= 12)
+
+  // 8) 坏输入严格拒绝
+  assert.equal(normalizePlanInput({ kind: 'restart', date: '2026-02-29', time: '03:00', repeat: 'once' }).ok, false)
+  assert.equal(normalizePlanInput({ kind: 'restart', date: '2026-12-28', time: '24:00', repeat: 'once' }).ok, false)
+  assert.equal(normalizePlanInput({ kind: 'restart', date: '2026-12-28', time: '03:00', repeat: 'custom', every: 0, unit: 'day' }).ok, false)
+  assert.equal(normalizePlanInput({ kind: 'restart', date: '2026-12-28', time: '03:00', repeat: 'custom', every: 366, unit: 'day' }).ok, false)
+  assert.equal(normalizePlanInput({ kind: 'restart', date: '2026-12-28', time: '03:00', repeat: 'weekly', weekdays: [] }).ok, false)
+  assert.equal(normalizePlanInput({ kind: 'restart', date: '2026-12-28', time: '03:00', repeat: 'weekly', weekdays: [7] }).ok, false)
+  assert.equal(normalizePlanInput({ kind: 'restart', date: '2026-12-28', time: '03:00', repeat: 'once', label: 'a\nb' }).ok, false)
+  assert.equal(normalizePlanInput({ kind: 'restart', date: '2026-12-28', time: '03:00', repeat: 'once', label: 'x'.repeat(41) }).ok, false)
+  assert.equal(normalizePlanInput({ id: 'bad id', kind: 'restart', date: '2026-12-28', time: '03:00', repeat: 'once' }).ok, false)
+  assert.equal(normalizePlanInput({ kind: 'restart', date: '2020-01-01', time: '03:00', repeat: 'once' }, { checkPastOnce: true, nowMs: tieAt }).ok, false)
+
+  for (const dispose of host.disposers) dispose()
+  console.log('PASS ISSUE11-PURE: calendar dates, month-end/leap anchors, repeat rules, tie-break, missed, corrupt compatibility, and validation')
+}
+{
+  // 9) 端到端 HTTP + 定时器 + 仅一次自动停用 + 推迟/取消 + 1 小时 2 次熔断
+  const schedStatePath = `${stateDir}\\schedule-state-${profileId}.json`
+  files.delete(schedStatePath)
+  const h = await requestFixture4a()
+  const startMs = h.clockNow()
+  const futureDate = new Date(startMs + 2 * 60_000)
+  const dateStr = h.module.namespace.__test.localDateOf(futureDate.getTime())
+  const timeStr = String(futureDate.getHours()).padStart(2, '0') + ':' + String(futureDate.getMinutes()).padStart(2, '0')
+  const save = (obj) => h.prefs('schedPlanSave=' + encodeURIComponent(JSON.stringify(obj)))
+
+  // 校验拒绝
+  assert.equal((await h.prefs('schedPlanSave=not-json')).status, 400)
+  assert.equal((await save({ kind: 'restart', date: '2026-02-29', time: '03:00', repeat: 'once' })).status, 400)
+  assert.equal((await save({ kind: 'restart', date: '2020-01-01', time: '00:00', repeat: 'once' })).status, 400)
+  assert.equal((await h.prefs('schedPlanSave=' + encodeURIComponent(JSON.stringify({ kind: 'restart', date: dateStr, time: timeStr, repeat: 'once' })) + '&countdown=5')).status, 400)
+  assert.equal((await h.prefs('schedPlanToggle=missing&schedPlanEnabled=1')).status, 404)
+  assert.equal((await h.prefs('schedPlanDelete=missing')).status, 404)
+
+  // 保存 1 条强制「仅一次」重启计划
+  await h.prefs('schedForce=1')
+  const created = await save({ id: 'once-force', kind: 'restart', date: dateStr, time: timeStr, repeat: 'once', label: '发版重启' })
+  assert.equal(created.status, 200, JSON.stringify(created.body))
+  assert.equal(created.body.plan.id, 'once-force')
+  const st0 = await h.status()
+  assert.equal(st0.scheduleNext?.key, 'plan:once-force')
+  assert.equal(st0.scheduleNext?.label, '发版重启')
+
+  // 到点前推迟 15 分钟 → enabled 保持 true，occurrence 更新
+  const occ0 = st0.scheduleNext.occurrence
+  const postRes = await h.request('/dsh-desktop-restart/api/schedule', 'POST', `/dsh-desktop-restart/api/schedule?action=postpone&minutes=15&occurrence=${encodeURIComponent(occ0)}`)
+  assert.equal(postRes.status, 200)
+  const stPost = await h.status()
+  assert.equal(stPost.scheduleNext?.source, 'postponed')
+  assert.equal(stPost.scheduleNext?.key, 'plan:once-force')
+  assert.equal(stPost.schedule.plans.find(p => p.id === 'once-force').enabled, true, 'postponed once plan stays enabled')
+
+  // 推进到推迟时刻后执行一次 → fired + 自动停用 enabled=false
+  const waitMs = Math.max(0, Date.parse(stPost.scheduleNext.at) - h.clockNow()) + 1000
+  h.jump(waitMs)
+  const tickTimer = () => h.intervals.find(t => !t.cancelled && t.ms === 30_000)
+  assert.ok(tickTimer(), 'schedule timer is active for calendar plan')
+  await tickTimer().fn()
+  await settle4a()
+  assert.equal(h.spawnCount(), 1, 'forced once plan executes once')
+  const stAfter = await h.status()
+  assert.equal(stAfter.schedule.plans.find(p => p.id === 'once-force').enabled, false, 'once plan auto-disables after execution')
+  // 重新启用过期 once 必须返回 400
+  assert.equal((await h.prefs('schedPlanToggle=once-force&schedPlanEnabled=1')).status, 400)
+  for (const dispose of h.disposers) dispose()
+
+  // skip 一次性计划 → 自动停用；12 条上限拒绝第 13 条；熔断停用 restart 计划、保留 shutdown 计划
+  files.delete(schedStatePath)
+  const hs = await requestFixture4a()
+  const save2 = (obj) => hs.prefs('schedPlanSave=' + encodeURIComponent(JSON.stringify(obj)))
+  const future2 = new Date(hs.clockNow() + 10 * 60_000)
+  const d2 = hs.module.namespace.__test.localDateOf(future2.getTime())
+  const t2 = String(future2.getHours()).padStart(2, '0') + ':' + String(future2.getMinutes()).padStart(2, '0')
+  assert.equal((await save2({ id: 'once-skip', kind: 'shutdown', date: d2, time: t2, repeat: 'once' })).status, 200)
+  const stSkip = await hs.status()
+  const occSkip = stSkip.scheduleNext.occurrence
+  assert.equal((await hs.request('/dsh-desktop-restart/api/schedule', 'POST', `/dsh-desktop-restart/api/schedule?action=skip&occurrence=${encodeURIComponent(occSkip)}`)).status, 200)
+  assert.equal((await hs.status()).schedule.plans.find(p => p.id === 'once-skip').enabled, false, 'skipped once plan auto-disables')
+
+  // 重复计划 skip 保留启用
+  assert.equal((await save2({ id: 'rep-skip', kind: 'shutdown', date: d2, time: t2, repeat: 'daily' })).status, 200)
+  const stRep = await hs.status()
+  assert.equal((await hs.request('/dsh-desktop-restart/api/schedule', 'POST', `/dsh-desktop-restart/api/schedule?action=skip&occurrence=${encodeURIComponent(stRep.scheduleNext.occurrence)}`)).status, 200)
+  assert.equal((await hs.status()).schedule.plans.find(p => p.id === 'rep-skip').enabled, true, 'skipped repeating plan stays enabled')
+
+  // 超过 12 条上限被拒绝（当前已有 once-skip + rep-skip = 2 条）
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await save2({ id: `cap-${i}`, kind: 'shutdown', date: d2, time: t2, repeat: 'daily' })).status, 200)
+  }
+  assert.equal((await save2({ id: 'cap-overflow', kind: 'shutdown', date: d2, time: t2, repeat: 'daily' })).status, 400, '13th plan is rejected')
+
+  // 删除后再验证 1 小时 2 次熔断：停用 restart 计划，保留 shutdown 计划
+  for (let i = 0; i < 10; i++) assert.equal((await hs.prefs(`schedPlanDelete=cap-${i}`)).status, 200)
+  assert.equal((await save2({ id: 'b-restart', kind: 'restart', date: d2, time: t2, repeat: 'daily' })).status, 200)
+  assert.equal((await save2({ id: 'b-shutdown', kind: 'shutdown', date: d2, time: t2, repeat: 'daily' })).status, 200)
+  const nowHit = Date.now()
+  const curState = JSON.parse(files.get(schedStatePath))
+  files.set(schedStatePath, JSON.stringify({ ...curState, hits: [nowHit - 10_000, nowHit - 5_000] }))
+  for (const dispose of hs.disposers) dispose()
+
+  // 重载宿主以读入 hits，再跑一次 tick 验证熔断
+  const h2 = await boot({ restartId: null })
+  const t2Interval = h2.intervals.find(t => !t.cancelled && t.ms === 30_000)
+  assert.ok(t2Interval)
+  await t2Interval.fn()
+  await settle4a()
+  const stBreaker = (await h2.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(stBreaker.schedule.plans.find(p => p.id === 'b-restart').enabled, false, 'breaker disables restart calendar plan')
+  assert.equal(stBreaker.schedule.plans.find(p => p.id === 'b-shutdown').enabled, true, 'breaker preserves shutdown calendar plan')
+  for (const dispose of h2.disposers) dispose()
+  console.log('PASS ISSUE11-E2E: prefs validation, once auto-disable, postpone/skip, 12-plan cap, and breaker semantics')
+}
+
+// ── 2026-12-28：旧「每日定时重启 / 每日定时关闭」并进日历计划（issue #11 收尾） ──
+{
+  const statePath = `${stateDir}\\schedule-state-${profileId}.json`
+  const now0 = new Date()
+  const today = String(now0.getFullYear()) + '-' + String(now0.getMonth() + 1).padStart(2, '0') + '-' + String(now0.getDate()).padStart(2, '0')
+
+  // 没有旧字段：legacyMigrated 直接为 true，迁移是空操作
+  const h0 = await requestFixture4a()
+  assert.equal((await h0.status()).schedule.legacyMigrated, true)
+  const noop = await h0.prefs('schedMigrateLegacy=1')
+  assert.equal(noop.status, 200)
+  assert.equal(noop.body.migrated.length, 0)
+  for (const dispose of h0.disposers) dispose()
+
+  // 旧的每日定时（重启开、关闭关）+ 今天已经触发过的旧 fired 键；先写文件再启动宿主
+  files.set(profileSettingsPath, JSON.stringify({ countdown: 0, schedRestartAt: '04:00', schedRestartAtOn: true, schedShutdownAt: '23:30', schedShutdownAtOn: false }))
+  files.set(statePath, JSON.stringify({ schema: 1, fired: [`${today} 04:00`], hits: [], missed: [] }))
+  const h = await boot({ restartId: null, fakeHelper: true })
+  const before = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(before.schedule.legacyMigrated, false, 'legacy daily values keep the old rows visible before migration')
+  assert.equal(before.schedule.restartAt, '04:00')
+  assert.equal(before.scheduleNext?.kind, 'restart')
+
+  const res = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedMigrateLegacy=1')
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(res.body.migrated.length, 2)
+  const after = (await h.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(after.schedule.legacyMigrated, true, 'legacy rows can be hidden after migration')
+  assert.equal(after.schedule.restartAt, '')
+  assert.equal(after.schedule.shutdownAt, '')
+  assert.equal(after.schedule.on.restartAt, false)
+  const rp = after.schedule.plans.find((p) => p.kind === 'restart')
+  const sp = after.schedule.plans.find((p) => p.kind === 'shutdown')
+  assert.ok(rp && rp.repeat === 'daily' && rp.time === '04:00' && rp.enabled === true, 'enabled daily restart becomes an enabled daily plan')
+  assert.ok(sp && sp.repeat === 'daily' && sp.time === '23:30' && sp.enabled === false, 'disabled daily shutdown is kept as a disabled plan')
+  const firedAfter = JSON.parse(files.get(statePath)).fired
+  assert.ok(firedAfter.includes(h.module.namespace.__test.planFiredKey(rp, today)), 'today fired key carries over to the new plan')
+  const again = await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedMigrateLegacy=1')
+  assert.equal(again.body.migrated.length, 0, 'second migration is a no-op')
+  assert.equal((await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedMigrateLegacy=1&countdown=5')).status, 400, 'mixing other settings is refused')
+  assert.equal((await h.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedMigrateLegacy=0')).status, 400, 'only value 1 is accepted')
+  for (const dispose of h.disposers) dispose()
+
+  // 有进行中的定时等待时返回 deferred，旧设置原样保留
+  files.set(profileSettingsPath, JSON.stringify({ countdown: 0, schedRestartAt: '04:00', schedRestartAtOn: true }))
+  const now2 = Date.now()
+  files.set(statePath, JSON.stringify({ schema: 1, pendingWait: { key: 'restartAt', kind: 'restart', rule: 'restartAt/04:00/', at: now2, sinceMs: now2, paused: false, source: 'daily' } }))
+  const h2 = await boot({ restartId: null, fakeHelper: true })
+  const deferred = await h2.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedMigrateLegacy=1')
+  assert.equal(deferred.status, 200)
+  assert.equal(deferred.body.deferred, true, 'an in-flight legacy wait defers the migration')
+  assert.equal(deferred.body.migrated.length, 0)
+  const stDeferred = (await h2.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(stDeferred.schedule.restartAt, '04:00', 'deferred migration leaves the legacy rule untouched')
+  assert.equal(stDeferred.schedule.plans.length, 0)
+  for (const dispose of h2.disposers) dispose()
+
+  // 满 12 条 / 11 条 + 两条旧规则：整批 deferred=true, reason=plan-limit，不发生半迁移且不白写磁盘
+  const mkPlan = (i) => ({ id: `full-${i}`, enabled: false, kind: 'shutdown', date: today, time: '22:00', repeat: 'daily', every: 1, unit: 'day' })
+  const raw11 = JSON.stringify({
+    countdown: 0,
+    schedRestartAt: '04:00',
+    schedRestartAtOn: true,
+    schedShutdownAt: '23:30',
+    schedShutdownAtOn: true,
+    schedPlans: Array.from({ length: 11 }, (_, i) => mkPlan(i)),
+  })
+  files.set(profileSettingsPath, raw11)
+  files.delete(statePath)
+  const hCap = await boot({ restartId: null, fakeHelper: true })
+  const capRes = await hCap.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedMigrateLegacy=1')
+  assert.equal(capRes.status, 200)
+  assert.equal(capRes.body.deferred, true, '11 plans + 2 legacy rules must defer instead of partial migration')
+  assert.equal(capRes.body.reason, 'plan-limit')
+  assert.equal(files.get(profileSettingsPath), raw11, 'deferred plan-limit migration leaves settings bytes untouched')
+  for (const dispose of hCap.disposers) dispose()
+
+  // saveSchedState 写 fired 失败时：返回 500，绝不提前清空旧字段（防止同日重复触发）
+  const rawSame = JSON.stringify({ countdown: 0, schedRestartAt: '05:00', schedRestartAtOn: true, schedShutdownAt: '05:00', schedShutdownAtOn: true })
+  files.set(profileSettingsPath, rawSame)
+  files.set(statePath, JSON.stringify({ schema: 1, fired: [`${today} 05:00`], hits: [], missed: [] }))
+  const hFailFired = await boot({ restartId: null, fakeHelper: true })
+  failScheduleWrites = true
+  try {
+    const failRes = await hFailFired.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedMigrateLegacy=1')
+    assert.equal(failRes.status, 500, 'failed fired carry-over aborts migration with 500')
+    assert.equal(files.get(profileSettingsPath), rawSame, 'legacy fields stay intact when saving fired fails')
+  } finally {
+    failScheduleWrites = false
+  }
+  // 恢复可写后：同时间重启与关闭共存且当天已触发 → 两者均继承 fired 键
+  const okBoth = await hFailFired.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedMigrateLegacy=1')
+  assert.equal(okBoth.status, 200)
+  assert.equal(okBoth.body.migrated.length, 2)
+  const bothFired = JSON.parse(files.get(statePath)).fired
+  const rBoth = okBoth.body.schedule.plans.find((p) => p.kind === 'restart')
+  const sBoth = okBoth.body.schedule.plans.find((p) => p.kind === 'shutdown')
+  assert.ok(bothFired.includes(hFailFired.module.namespace.__test.planFiredKey(rBoth, today)), 'restart inherits shared fired key')
+  assert.ok(bothFired.includes(hFailFired.module.namespace.__test.planFiredKey(sBoth, today)), 'shutdown inherits shared fired key')
+  for (const dispose of hFailFired.disposers) dispose()
+
+  // scheduleUnavailable 时必须 defer，不能绕过安全暂停
+  files.set(profileSettingsPath, JSON.stringify({ countdown: 0, schedRestartAt: '04:00', schedRestartAtOn: true }))
+  files.set(statePath, '{corrupt json')
+  const hUnavail = await boot({ restartId: null, fakeHelper: true })
+  const unavailRes = await hUnavail.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedMigrateLegacy=1')
+  assert.equal(unavailRes.status, 200)
+  assert.equal(unavailRes.body.deferred, true)
+  assert.equal(unavailRes.body.reason, 'schedule-unavailable')
+  assert.equal(JSON.parse(files.get(profileSettingsPath)).schedRestartAt, '04:00')
+  for (const dispose of hUnavail.disposers) dispose()
+
+  // readSettings 抛错时必须返回 503，不能伪装成 200 空操作
+  files.set(profileSettingsPath, JSON.stringify({ countdown: 0, schedRestartAt: '04:00', schedRestartAtOn: true }))
+  files.delete(statePath)
+  const hReadErr = await boot({ restartId: null, fakeHelper: true })
+  failNextSettingsRead = true
+  try {
+    const errRes = await hReadErr.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedMigrateLegacy=1')
+    assert.equal(errRes.status, 503, 'unreadable settings returns 503 instead of masking as empty migration')
+  } finally {
+    failNextSettingsRead = false
+  }
+  for (const dispose of hReadErr.disposers) dispose()
+
+  // 脏旧值（schedRestartAt: 'bad'）与 legacyMigrated 口径一致，且不写盘
+  const rawDirty = JSON.stringify({ countdown: 0, schedRestartAt: 'bad', schedRestartAtOn: true })
+  files.set(profileSettingsPath, rawDirty)
+  files.delete(statePath)
+  const hDirty = await boot({ restartId: null, fakeHelper: true })
+  assert.equal((await hDirty.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body.schedule.legacyMigrated, true)
+  const dirtyRes = await hDirty.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedMigrateLegacy=1')
+  assert.equal(dirtyRes.status, 200)
+  assert.equal(dirtyRes.body.migrated.length, 0)
+  assert.equal(dirtyRes.body.deferred, false)
+  assert.equal(files.get(profileSettingsPath), rawDirty, 'dirty legacy value triggers no wasted settings write')
+  for (const dispose of hDirty.disposers) dispose()
+  console.log('PASS ISSUE11-MIGRATE: legacy daily restart/shutdown become calendar plans, fired keys carry over safely, plan-limit/unavailable/read-error/dirty-value handled')
+}
+
+// ── 2026-12-28：一键清理已结束的一次性计划（schedPlansClearEnded=1） ──
+{
+  const futureYear = new Date().getFullYear() + 1
+  const rawMixed = JSON.stringify({
+    countdown: 0,
+    schedPlans: [
+      { id: 'past-off', enabled: false, kind: 'shutdown', date: '2020-01-01', time: '22:00', repeat: 'once', every: 1, unit: 'day' },
+      { id: 'future-off', enabled: false, kind: 'restart', date: `${futureYear}-06-01`, time: '04:00', repeat: 'once', every: 1, unit: 'day' },
+      { id: 'future-on', enabled: true, kind: 'restart', date: `${futureYear}-06-02`, time: '04:00', repeat: 'once', every: 1, unit: 'day' },
+      { id: 'repeat-off', enabled: false, kind: 'shutdown', date: '2020-01-01', time: '23:00', repeat: 'daily', every: 1, unit: 'day' },
+    ],
+  })
+  files.set(profileSettingsPath, rawMixed)
+  const hClr = await boot({ restartId: null, fakeHelper: true })
+  assert.equal((await hClr.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedPlansClearEnded=0')).status, 400)
+  assert.equal((await hClr.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedPlansClearEnded=1&countdown=5')).status, 400)
+  const clr1 = await hClr.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedPlansClearEnded=1')
+  assert.equal(clr1.status, 200, JSON.stringify(clr1.body))
+  assert.equal(clr1.body.removed, 1, 'removes only expired disabled once plan')
+  const leftIds = clr1.body.schedule.plans.map((p) => p.id)
+  assert.deepEqual(leftIds, ['future-off', 'future-on', 'repeat-off'])
+  const bytesAfterFirst = files.get(profileSettingsPath)
+  const clr2 = await hClr.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedPlansClearEnded=1')
+  assert.equal(clr2.status, 200)
+  assert.equal(clr2.body.removed, 0, 'second clear is a no-op')
+  assert.equal(files.get(profileSettingsPath), bytesAfterFirst, 'no-op clear does not rewrite settings file')
+  for (const dispose of hClr.disposers) dispose()
+  console.log('PASS ISSUE11-CLEAR-ENDED: clears only expired disabled once plans, guards params, and skips no-op writes')
+}
+
+// ── 2026-12-28：单条计划执行方式覆盖（force）与可配自动重启熔断 ──
+{
+  const schedStatePath = `${stateDir}\\schedule-state-${profileId}.json`
+  files.delete(schedStatePath)
+  files.set(profileSettingsPath, JSON.stringify({ countdown: 0, schedForce: true }))
+  const hOv = await boot({ restartId: null, fakeHelper: true })
+  const futureDate = hOv.module.namespace.__test.localDateOf(Date.now() + 20 * 60_000)
+  const ft = new Date(Date.now() + 20 * 60_000)
+  const timeStr = String(ft.getHours()).padStart(2, '0') + ':' + String(ft.getMinutes()).padStart(2, '0')
+  const savePlan = (obj) => hOv.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedPlanSave=' + encodeURIComponent(JSON.stringify(obj)))
+  assert.equal((await savePlan({ id: 'ov-wait', kind: 'restart', date: futureDate, time: timeStr, repeat: 'daily', force: false })).status, 200)
+  assert.equal((await savePlan({ id: 'ov-bad', kind: 'restart', date: futureDate, time: timeStr, repeat: 'daily', force: 'yes' })).status, 400)
+  const st0 = (await hOv.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.equal(st0.schedule.force, true)
+  assert.equal(st0.scheduleNext?.key, 'plan:ov-wait')
+  assert.equal(st0.scheduleNext?.force, false, 'plan force=false overrides global schedForce=true')
+  // 切换为 1（强制）、auto（跟随全局），并校验参数拒绝
+  assert.equal((await hOv.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedPlanForce=ov-wait&schedPlanForceValue=bad')).status, 400)
+  assert.equal((await hOv.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedPlanForce=missing&schedPlanForceValue=1')).status, 404)
+  assert.equal((await hOv.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedPlanForce=ov-wait&schedPlanForceValue=1')).status, 200)
+  assert.equal((await hOv.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body.scheduleNext?.force, true)
+  assert.equal((await hOv.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedPlanForce=ov-wait&schedPlanForceValue=auto')).status, 200)
+  assert.equal((await hOv.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body.schedule.plans[0].force, undefined)
+
+  // 可配熔断参数校验与关闭熔断不误停用计划
+  assert.equal((await hOv.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedBreakerMax=0')).status, 400)
+  assert.equal((await hOv.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedBreakerWindowMin=10')).status, 400)
+  assert.equal((await hOv.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedBreakerOn=0&schedBreakerMax=3&schedBreakerWindowMin=30')).status, 200)
+  const stBrk = (await hOv.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body
+  assert.deepEqual(stBrk.schedule.breaker, { enabled: false, max: 3, windowMin: 30 })
+  for (const dispose of hOv.disposers) dispose()
+
+  // 关闭熔断时即使 hits >= 3 也不停用 restart 计划；开启后按 max=3 触发
+  const nowHit = Date.now()
+  files.set(schedStatePath, JSON.stringify({ schema: 1, fired: [], hits: [nowHit - 10_000, nowHit - 5_000, nowHit - 2_000], missed: [] }))
+  const hNoBrk = await boot({ restartId: null, fakeHelper: true })
+  const tick1 = hNoBrk.intervals.find(t => !t.cancelled && t.ms === 30_000)
+  assert.ok(tick1)
+  await tick1.fn()
+  await settle4a()
+  assert.equal((await hNoBrk.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body.schedule.plans[0].enabled, true, 'disabled breaker keeps plan enabled')
+  assert.equal((await hNoBrk.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?schedBreakerOn=1')).status, 200)
+  await tick1.fn()
+  await settle4a()
+  assert.equal((await hNoBrk.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')).body.schedule.plans[0].enabled, false, 're-enabled breaker trips at configured max=3')
+  for (const dispose of hNoBrk.disposers) dispose()
+  console.log('PASS ISSUE11-FORCE-BREAKER: per-plan force override (0/1/auto) and configurable breaker thresholds work safely')
+}
+
+// ── 2026-12-28：showToasts 轻提示开关（默认开、非法值/混写/重复参数拒绝、诊断输出） ──
+{
+  files.delete(profileSettingsPath)
+  const hToast = await boot({ restartId: null, fakeHelper: true })
+  try {
+    const st0 = await hToast.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')
+    assert.equal(st0.body.showToasts, true, 'showToasts defaults to true')
+    assert.equal(st0.body.showToastsStored, false, 'showToastsStored is false before explicit write')
+    assert.equal((await hToast.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?showToasts=2')).status, 400)
+    assert.equal((await hToast.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?showToasts=0&hideContact=0')).status, 400)
+    assert.equal((await hToast.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?showToasts=0&showToasts=1')).status, 400)
+    const offRes = await hToast.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?showToasts=0')
+    assert.equal(offRes.status, 200)
+    assert.equal(offRes.body.showToasts, false)
+    assert.equal(offRes.body.showToastsStored, true)
+    const stOff = await hToast.request('/dsh-desktop-restart/api/status', 'GET', '/dsh-desktop-restart/api/status')
+    assert.equal(stOff.body.showToasts, false)
+    const diagOff = await hToast.request('/dsh-desktop-restart/api/diagnostics', 'GET', '/dsh-desktop-restart/api/diagnostics')
+    assert.match(String(diagOff.body.text ?? ''), /重启状态轻提示: 关/u, 'diagnostics summary reports showToasts=false')
+    const onRes = await hToast.request('/dsh-desktop-restart/api/prefs', 'POST', '/dsh-desktop-restart/api/prefs?showToasts=1')
+    assert.equal(onRes.status, 200)
+    assert.equal(onRes.body.showToasts, true)
+    console.log('PASS SHOW-TOASTS: default true, validation, persistence, and diagnostics output work safely')
+  } finally {
+    for (const dispose of hToast.disposers) dispose()
+  }
+}
+
+// ── 2026-12-28：间隔重启被「取消本次」顺延后的恢复（scheduleIntervalDeferred + schedResetInterval=1） ──
+{
+  files.clear()
+  files.set(`${profileDir}\\package.json`, '{}')
+  files.set(profileSettingsPath, JSON.stringify({ schedRestartHours: 9, schedHoursOn: true }))
+  const far = scheduleStart + 10 * 24 * 3_600_000
+  files.set(`${stateDir}\\schedule-state-${profileId}.json`, JSON.stringify({ schema: 1, intervalAfter: { rule: 'hours/9/', at: far } }))
+  const hReset = await scheduleFixture(null)
+  try {
+    const st0 = await hReset.status()
+    assert.equal(st0.scheduleIntervalDeferred, new Date(far).toISOString(), 'status exposes the deferred interval time')
+    assert.equal(Date.parse(st0.scheduleNext.at), far, 'the next interval restart is the deferred time')
+    assert.equal((await hReset.post('prefs', 'schedResetInterval=0')).status, 400, 'reset only accepts 1')
+    assert.equal((await hReset.post('prefs', 'schedResetInterval=1&countdown=5')).status, 400, 'reset cannot be mixed with other keys')
+    const reset = await hReset.post('prefs', 'schedResetInterval=1')
+    assert.equal(reset.status, 200)
+    assert.equal(reset.body.cleared, true, 'reset reports that a deferral was cleared')
+    const st1 = await hReset.status()
+    assert.equal(st1.scheduleIntervalDeferred, null, 'after reset no deferral is reported')
+    assert.equal(Date.parse(st1.scheduleNext.at), scheduleStart + 9 * 3_600_000, 'next interval goes back to boot time + N hours')
+    const again = await hReset.post('prefs', 'schedResetInterval=1')
+    assert.equal(again.status, 200)
+    assert.equal(again.body.cleared, false, 'a second reset is a no-op')
+    console.log('PASS ISSUE11-INTERVAL-RESET: deferred interval is exposed, reset clears it, and validation/no-op work')
+  } finally {
+    for (const dispose of hReset.disposers) dispose()
+  }
+}

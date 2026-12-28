@@ -491,11 +491,7 @@
 					: (activeMs !== null
 						? t("secondsValue", { sec: (activeMs / 1000).toFixed(1) }) + (activeDelta !== null ? " · " + activeDelta.text : "")
 						: historyResultLabelOf(activeRow));
-				const platformHint = typeof navigator !== "undefined"
-					? String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "")
-					: "";
-				const isMac = /mac/i.test(platformHint);
-				const shortcutKeys = isMac ? "⌘+Shift+R" : "Ctrl+Shift+R";
+				const shortcutKeys = formatShortcut("Cmd+Shift+R", "Ctrl+Shift+R");
 				const hasInsightStages = activeRow !== null && stageBreakdownOf(activeRow.stages) !== null;
 				const showSingleInsight = trendData === null;
 				return React.createElement("div", {className:"dshdr-panel-history-card"},
@@ -544,6 +540,9 @@
 				const statsPair = React.useState(null);
 				const stats = statsPair[0];
 				const setStats = statsPair[1];
+				const itemsPair = React.useState([]);
+				const items = itemsPair[0];
+				const setItems = itemsPair[1];
 				const countPair = React.useState(0);
 				const count = countPair[0];
 				const setCount = countPair[1];
@@ -552,7 +551,9 @@
 					fetchStatus().then((status) => {
 						if (!live) return;
 						setStats(status.historyStats ?? null);
-						setCount(typeof status.historyCount === "number" ? status.historyCount : (Array.isArray(status.historyItems) ? status.historyItems.length : 0));
+						const list = Array.isArray(status.historyItems) ? status.historyItems : [];
+						setItems(list);
+						setCount(typeof status.historyCount === "number" ? status.historyCount : list.length);
 					});
 					return () => { live = false; };
 				}, []);
@@ -566,12 +567,37 @@
 					: React.createElement("input", {type:"checkbox", checked: on, "aria-label": t("historyPanelLabel"), onChange: event => toggle(event.target.checked)});
 				const summary = historyCompactSummaryOf(stats);
 				const emptySummary = count > 0 ? t("historyNoValidSamples", { n: count }) : t("historyEmpty");
-				return React.createElement("div", {className:"dshdr-set-row"},
-					React.createElement("span", {className:"dshdr-set-text"},
-						React.createElement("span", {className:"dshdr-set-label"}, t("historyTitle")),
-						React.createElement("span", {className:"dshdr-set-hint"}, summary === "" ? emptySummary : summary),
-						React.createElement("span", {className:"dshdr-set-hint"}, t("historyPanelHint"))),
-					React.createElement("span", {className:"dshdr-set-actions"}, control));
+				const previewItems = items.slice(0, 3);
+				const metric = stats?.metric === "window" || stats?.metric === "readyWait" ? stats.metric : null;
+				return React.createElement("div", {className:"dshdr-history-set-card"},
+					React.createElement("div", {className:"dshdr-set-row"},
+						React.createElement("span", {className:"dshdr-set-text"},
+							React.createElement("span", {className:"dshdr-set-label"}, t("historyTitle")),
+							React.createElement("span", {className:"dshdr-set-hint"}, summary === "" ? emptySummary : summary),
+							React.createElement("span", {className:"dshdr-set-hint"}, t("historyPanelHint"))),
+						React.createElement("span", {className:"dshdr-set-actions"},
+							React.createElement("button", {
+								type: "button",
+								className: "dshdr-history-open-btn",
+								onClick: () => { try { openPanelByLayout(); } catch { /* 面板入口不可用时忽略 */ } },
+							}, t("historyOpenPanel")),
+							control)),
+					previewItems.length > 0 ? React.createElement("div", {className:"dshdr-history-preview"},
+						React.createElement("p", {className:"dshdr-history-preview-title"}, t("historyRecentTitle")),
+						...previewItems.map((row, idx) => {
+							const isOk = row?.result === "ok" && row?.reason !== "stopped-by-schedule";
+							const ms = isOk ? (metric !== null ? metricDurationOf(row, metric) : restartDurationOf(row)) : null;
+							const when = relativeDateTimeOf(row?.at) || localDateTimeOf(row?.at) || String(row?.at ?? "").slice(0, 16) || "—";
+							const delta = historyShortDeltaOf(row, stats);
+							const tone = row?.result === "ok" ? "ok" : (row?.result === "failed" ? "error" : "warn");
+							return React.createElement("div", {key: historyRowKeyOf(row, idx), className:"dshdr-history-preview-row"},
+								React.createElement("span", {className:"dshdr-history-preview-at"}, when),
+								React.createElement("span", {className:"dshdr-history-preview-dur"}, ms !== null ? t("secondsValue", { sec: (ms / 1000).toFixed(1) }) : "—"),
+								delta !== null ? React.createElement("span", {className:"dshdr-fact-pill", "data-delta": delta.tone}, delta.text) : null,
+								React.createElement("span", {className:"dshdr-history-preview-res"},
+									React.createElement("span", {className:"dshdr-history-result-dot", "data-tone": tone, "aria-hidden":"true"}),
+									historyResultLabelOf(row)));
+						})) : null);
 			}
 
 			function HideContactRow() {
@@ -664,7 +690,7 @@
 					React.createElement("span", { className: "dshdr-set-text" },
 						React.createElement("span", { className: "dshdr-set-label" }, label),
 						React.createElement("span", { className: "dshdr-set-hint", "aria-live": "polite" },
-							on ? t("hideInspectorOn") : t("hideInspectorOff")),
+							on ? t("hideInspectorOn", { shortcut: formatShortcut("Cmd+Option+I", "Ctrl+Shift+I") }) : t("hideInspectorOff")),
 						saveError !== "" ? React.createElement("span", { className: "dshdr-set-hint", role: "alert" }, saveError) : null),
 					React.createElement("span", { className: "dshdr-set-actions" }, control));
 			}
@@ -752,6 +778,104 @@
 						onChange: (event) => { void toggle(event.target.checked); },
 					});
 				return React.createElement("div", { className: "dshdr-set-row", "data-setting": "ignoreSubagents" },
+					React.createElement("span", { className: "dshdr-set-text" },
+						React.createElement("span", { className: "dshdr-set-label" }, label),
+						hintText !== "" ? React.createElement("span", { className: "dshdr-set-hint", "aria-live": "polite" }, hintText) : null,
+						saveError !== "" ? React.createElement("span", { className: "dshdr-set-hint", "data-tone": "error", role: "alert" }, saveError) : null),
+					React.createElement("span", { className: "dshdr-set-actions" }, control));
+			}
+
+			/**
+			 * 是否弹出重启状态与完成轻提示（默认开启，存宿主设置文件）。
+			 * @param {{ hostValue?: boolean }} props - 可选的宿主同步值。
+			 * @returns {object} React 元素。
+			 */
+			function ShowToastsRow(props) {
+				const hostValue = props?.hostValue;
+				const lastHostRef = React.useRef(undefined);
+				const [on, setOn] = React.useState(null);
+				const [supported, setSupported] = React.useState(false);
+				const [busy, setBusy] = React.useState(true);
+				const [saveError, setSaveError] = React.useState("");
+				const seqRef = React.useRef(0);
+				React.useEffect(() => {
+					let mounted = true;
+					fetchStatus().then((status) => {
+						if (!mounted) return;
+						if (status.statusAvailable !== true || typeof status.showToasts !== "boolean") {
+							setSupported(false);
+							setSaveError(status.statusAvailable === true ? t("hostTooOld") : (status.statusError || t("statusUnavailable")));
+							setBusy(false);
+							return;
+						}
+						lastHostRef.current = status.showToasts;
+						restartStore.setShowToasts?.(status.showToasts);
+						setOn(status.showToasts);
+						setSupported(true);
+						setSaveError("");
+						setBusy(false);
+					});
+					return () => { mounted = false; };
+				}, []);
+				React.useEffect(() => {
+					if (typeof hostValue !== "boolean" || busy) return;
+					if (lastHostRef.current === hostValue) return;
+					lastHostRef.current = hostValue;
+					restartStore.setShowToasts?.(hostValue);
+					setOn(hostValue);
+					setSupported(true);
+					setSaveError("");
+				}, [hostValue, busy]);
+				const toggle = async (next) => {
+					if (!supported || busy) return;
+					const target = typeof next === "boolean" ? next : on !== true;
+					const seq = ++seqRef.current;
+					setBusy(true);
+					setSaveError("");
+					invalidateStatusCache();
+					try {
+						const body = await savePreference("showToasts=" + (target ? "1" : "0"));
+						if (seq !== seqRef.current) return;
+						if (body.ok === false) throw new Error(body.error || t("localSaveFailed"));
+						if (body.reconciled) {
+							if (body.status?.statusAvailable === true && typeof body.status.showToasts === "boolean") {
+								restartStore.setShowToasts?.(body.status.showToasts);
+								setOn(body.status.showToasts);
+							}
+							setSaveError(body.error);
+							return;
+						}
+						const resolved = typeof body.showToasts === "boolean" ? body.showToasts : target;
+						lastHostRef.current = resolved;
+						restartStore.setShowToasts?.(resolved);
+						setOn(resolved);
+					} catch (cause) {
+						if (seq !== seqRef.current) return;
+						setSaveError(t("localSaveFailed") + String(cause?.message ?? cause));
+					} finally {
+						if (seq === seqRef.current) setBusy(false);
+					}
+				};
+				const label = t("showToastsLabel");
+				const checked = on === true;
+				const hintText = on === null
+					? (saveError !== "" ? "" : t("loading"))
+					: (checked ? t("showToastsOn") : t("showToastsOff"));
+				const control = OfficialSwitch !== null
+					? React.createElement(OfficialSwitch, {
+						checked,
+						disabled: !supported || busy,
+						onChange: toggle,
+						label: label,
+					})
+					: React.createElement("input", {
+						type: "checkbox",
+						checked,
+						disabled: !supported || busy,
+						"aria-label": label,
+						onChange: (event) => { void toggle(event.target.checked); },
+					});
+				return React.createElement("div", { className: "dshdr-set-row", "data-setting": "showToasts" },
 					React.createElement("span", { className: "dshdr-set-text" },
 						React.createElement("span", { className: "dshdr-set-label" }, label),
 						hintText !== "" ? React.createElement("span", { className: "dshdr-set-hint", "aria-live": "polite" }, hintText) : null,

@@ -8803,7 +8803,7 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'LAYOUT20261220') {
   assert.equal(panelMaintenance.props.hidden, true, 'LAYOUT20261220: maintenance tab starts hidden')
   const groupIn = (panel, id) => walk(panel, n => n.props?.['data-group'] === id)
   assert.ok(groupIn(panelGeneral, 'entries'), 'LAYOUT20261220: entries card sits in General tab')
-  assert.ok(groupIn(panelGeneral, 'manual') && walk(groupIn(panelGeneral, 'manual'), n => n.type?.name === 'BehaviorForm' && n.props.section === 'manual') && walk(groupIn(panelGeneral, 'manual'), n => n.type?.name === 'IgnoreSubagentsRow'), 'LAYOUT20261220: manual/guard card holds BehaviorForm and IgnoreSubagentsRow in General tab')
+  assert.ok(groupIn(panelGeneral, 'manual') && walk(groupIn(panelGeneral, 'manual'), n => n.type?.name === 'BehaviorForm' && n.props.section === 'manual') && walk(groupIn(panelGeneral, 'manual'), n => n.type?.name === 'IgnoreSubagentsRow') && walk(groupIn(panelGeneral, 'manual'), n => n.type?.name === 'ShowToastsRow'), 'LAYOUT20261220: manual/guard card holds BehaviorForm, IgnoreSubagentsRow, and ShowToastsRow in General tab')
   assert.ok(groupIn(panelGeneral, 'history') && walk(groupIn(panelGeneral, 'history'), n => n.type?.name === 'RestartHistory'), 'LAYOUT20261220: restart history card sits in General tab')
   assert.ok(groupIn(panelSchedule, 'schedule') && walk(groupIn(panelSchedule, 'schedule'), n => n.type?.name === 'BehaviorForm' && n.props.section === 'schedulePlans'), 'LAYOUT20261220: schedule plans card sits in Schedule tab')
   assert.ok(groupIn(panelSchedule, 'schedule-behavior') && walk(groupIn(panelSchedule, 'schedule-behavior'), n => n.type?.name === 'BehaviorForm' && n.props.section === 'scheduleBehavior'), 'LAYOUT20261220: schedule behavior & reminders card sits in Schedule tab')
@@ -8846,7 +8846,7 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'LAYOUT20261220') {
       visit(root)
       return out
     }
-    assert.deepEqual(fieldKeysOf(behTree), ['force', 'warn', 'badge'], 'LAYOUT20261220: scheduleBehavior renders exactly force/warn/badge')
+    assert.deepEqual(fieldKeysOf(behTree), ['force', 'breaker', 'warn', 'badge'], 'LAYOUT20261220: scheduleBehavior renders force/breaker/warn/badge')
     const planEl = walk(sTree, n => n.type?.name === 'BehaviorForm' && n.props.section === 'schedulePlans')
     const planMount = hIdleForce.render(() => planEl.type(planEl.props)); await flush()
     const planTree = hIdleForce.render(() => planEl.type(planEl.props), planMount.hook).tree
@@ -8868,12 +8868,20 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'LAYOUT20261220') {
     assert.equal(aDot?.props?.['data-tone'], 'warn', 'LAYOUT20261220: active schedule + force=true lights amber warning dot')
     hActiveForce.unmount(aMount.hook); hActiveForce.dispose()
 
-    const hInsp = makeHarness(async () => reply(200, statusBody('off', { hideNodeInspector: true, hideNodeInspectorStored: true })), { language: 'zh-CN' })
-    const iMount = hInsp.render(hInsp.hideInspectorComponent); await flush()
-    const iText = textContent(hInsp.render(hInsp.hideInspectorComponent, iMount.hook).tree)
-    assert.match(iText, /Ctrl\+Shift\+I \/ Cmd\+Option\+I/u, 'LAYOUT20261220: DevTools shortcut reads Ctrl+Shift+I / Cmd+Option+I')
-    assert.doesNotMatch(iText, /Ctrl\/Cmd\+Shift\+\./u, 'LAYOUT20261220: typo Shift+. is gone')
-    hInsp.unmount(iMount.hook); hInsp.dispose()
+    const hInspWin = makeHarness(async () => reply(200, statusBody('off', { hideNodeInspector: true, hideNodeInspectorStored: true })), { language: 'zh-CN', platform: 'Win32' })
+    const iMountWin = hInspWin.render(hInspWin.hideInspectorComponent); await flush()
+    const iTextWin = textContent(hInspWin.render(hInspWin.hideInspectorComponent, iMountWin.hook).tree)
+    assert.match(iTextWin, /Ctrl\+Shift\+I/u, 'LAYOUT20261220: Windows shows Ctrl+Shift+I')
+    assert.doesNotMatch(iTextWin, /Cmd\+Option\+I/u, 'LAYOUT20261220: Windows hides macOS shortcut')
+    assert.doesNotMatch(iTextWin, /Ctrl\/Cmd\+Shift\+\./u, 'LAYOUT20261220: typo Shift+. is gone')
+    hInspWin.unmount(iMountWin.hook); hInspWin.dispose()
+
+    const hInspMac = makeHarness(async () => reply(200, statusBody('off', { hideNodeInspector: true, hideNodeInspectorStored: true })), { language: 'zh-CN', platform: 'MacIntel' })
+    const iMountMac = hInspMac.render(hInspMac.hideInspectorComponent); await flush()
+    const iTextMac = textContent(hInspMac.render(hInspMac.hideInspectorComponent, iMountMac.hook).tree)
+    assert.match(iTextMac, /Cmd\+Option\+I/u, 'LAYOUT20261220: macOS shows Cmd+Option+I')
+    assert.doesNotMatch(iTextMac, /Ctrl\+Shift\+I/u, 'LAYOUT20261220: macOS hides Windows shortcut')
+    hInspMac.unmount(iMountMac.hook); hInspMac.dispose()
 
     // 2026-12-26：多规则汇总条（正常多条 / 重叠优先关闭 / 1 小时内双重启熔断 / 一重启一关闭 / 推迟中 / 开关切换刷新 nextRuns）
     const baseMs = Date.now() + 3 * 3600_000
@@ -8977,7 +8985,7 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'LAYOUT20261220') {
     assert.match(textContent(renderBC()), /目前没有启用的定时计划，暂不会生效/u, 'CROSS-SYNC: force starts muted with zero enabled plans')
     switchFor(renderPC(), 'restartAt').props.onChange({ target: { checked: true } })
     await flush(); await flush(); await flush()
-    assert.match(textContent(renderBC()), /当前已开启：定时到点会直接中断正在跑的任务/u, 'CROSS-SYNC: enabling plan updates force card warning immediately')
+    assert.match(textContent(renderBC()), /当前默认：跟随全局的定时到点会直接中断正在跑的任务/u, 'CROSS-SYNC: enabling plan updates force card warning immediately')
     switchFor(renderBC(), 'warn').props.onChange({ target: { checked: false } })
     await flush(); await flush(); await flush()
     assert.equal(walk(fieldByKey(renderPC(), 'restartAt'), n => String(n.props?.className ?? '').includes('dshdr-field-next'))?.props?.['data-soon'], '0', 'CROSS-SYNC: turning off warn updates imminent flag on plan card immediately')
@@ -9555,7 +9563,7 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'PANEL20261225') {
     h.unmount(m.hook); h.dispose()
   }
 
-  // 5) 隐藏历史卡片时，stageLine 仍保留在概览卡下方
+  // 5) 隐藏历史卡片时，stageLine 仍保留在概览卡下方（面板不再重复提供收起按钮）
   {
     const h = makeHarness(async () => reply(200, statusBody('off', {
       historyStats: sampleStats,
@@ -9567,6 +9575,7 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'PANEL20261225') {
     const m = h.render(h.panelComponent); await flush()
     const tree = h.render(h.panelComponent, m.hook).tree
     assert.equal(walk(tree, n => n.type?.name === 'RestartHistoryCard'), null, 'PANEL20261225: history card stays hidden when switched off')
+    assert.equal(walk(tree, n => n.props?.className === 'dshdr-history-collapsed'), null, 'PANEL20261225: no redundant collapse bar on main panel')
     assert.match(textContent(tree), /各阶段累计耗时/u, 'PANEL20261225: stageLine stays visible below facts when history is hidden')
     h.unmount(m.hook); h.dispose()
   }
@@ -9688,4 +9697,440 @@ if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'REFRESHFLASH20261227'
   assert.equal(disposers[1].called, true, 'REFRESHFLASH: unmounting cancels the active refresh-flash timer')
   h.dispose()
   passed++; console.log(`ok ${passed} - REFRESHFLASH20261227 refresh flash uses std:timer.timeout disposer cleanly`)
+}
+
+// ── 2026-12-28：issue #11 日历定时计划 UI（日期/时间键入、重复下拉、就地编辑、预览/冲突预警、面板多计划、英文） ──
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'ISSUE11PLANS20261228') {
+  const futureYear = new Date().getFullYear() + 1
+  const futureDate = `${futureYear}-01-31`
+  const futureAt = new Date(Date.now() + 10 * 60_000).toISOString()
+  const laterAt = new Date(Date.now() + 45 * 60_000).toISOString()
+  const savedPlans = [
+    { id: 'p-once', enabled: true, kind: 'restart', date: futureDate, time: '04:00', repeat: 'monthly', every: 1, unit: 'month', label: '月末重启' },
+    { id: 'p-done', enabled: false, kind: 'shutdown', date: '2020-01-01', time: '23:00', repeat: 'once', every: 1, unit: 'day' },
+  ]
+  const posts = []
+  const makeScheduleStatus = (plans, extraSched = {}) => statusBody('off', {
+    schedule: { restartHours: 0, restartAt: '04:00', shutdownAt: '', force: false, warn: true, badge: true, on: { hours: false, restartAt: true, shutdownAt: false }, plans, ...extraSched },
+    scheduleNext: { key: 'plan:p-once', kind: 'restart', source: 'plan', force: false, repeat: 'monthly', every: 1, unit: 'month', date: futureDate, time: '04:00', label: '月末重启', at: futureAt, inMs: 600_000, remainSec: 600, imminent: false, occurrence: 'occ-p-once' },
+    scheduleNextAll: [
+      { key: 'plan:p-once', kind: 'restart', source: 'plan', force: false, repeat: 'monthly', every: 1, unit: 'month', date: futureDate, time: '04:00', label: '月末重启', at: futureAt, inMs: 600_000, remainSec: 600, imminent: false, occurrence: 'occ-p-once' },
+      { key: 'restartAt', kind: 'restart', source: 'daily', force: false, at: futureAt, inMs: 600_000, remainSec: 600, imminent: false, occurrence: 'occ-daily' },
+      { key: 'plan:p-later', kind: 'shutdown', source: 'plan', force: true, repeat: 'daily', time: '23:00', at: laterAt, inMs: 2_700_000, remainSec: 2700, imminent: false, occurrence: 'occ-later' },
+    ],
+  })
+
+  // 1) 设置页「定时」页签渲染日历定时计划、就地编辑、编辑器内删除/复制、清理已结束、快捷创建、预览与冲突预警
+  {
+    let curPlans = [...savedPlans]
+    const h = makeHarness(async (url, opts = {}) => {
+      if (opts.method === 'POST') {
+        posts.push(url)
+        if (url.includes('schedPlanDelete=p-done')) curPlans = curPlans.filter(p => p.id !== 'p-done')
+        if (url.includes('schedPlansClearEnded=1')) {
+          const before = curPlans.length
+          curPlans = curPlans.filter(p => p.id !== 'p-done')
+          return reply(200, { ok: true, removed: before - curPlans.length, schedule: makeScheduleStatus(curPlans).schedule })
+        }
+        return reply(200, { ok: true, schedule: makeScheduleStatus(curPlans).schedule })
+      }
+      return reply(200, makeScheduleStatus(curPlans))
+    }, { language: 'zh-CN' })
+    const m = h.render(h.settingsComponent); await flush()
+    let tree = h.render(h.settingsComponent, m.hook).tree
+    const schedTab = buttons(tree).find(b => b.props?.id === 'dshdr-tab-schedule')
+    schedTab.props.onClick()
+    tree = h.render(h.settingsComponent, m.hook).tree
+    const group = walk(tree, n => n.props?.['data-group'] === 'schedule')
+    assert.ok(group, 'ISSUE11: the merged schedule group renders under Schedule tab')
+    const cardEl = walk(group, n => n.type?.name === 'CalendarPlansCard')
+    const cardM = h.render(() => cardEl.type(cardEl.props)); await flush()
+    let cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    const cardText = textContent(cardTree)
+    assert.match(cardText, /月末重启/u, 'ISSUE11: plan label is shown')
+    assert.match(cardText, /· 每月 31 日/u, 'ISSUE11: monthly cadence sits inline next to plan label')
+    assert.equal(walk(walk(cardTree, n => n.props?.['data-plan-id'] === 'p-once'), n => n.props?.className === 'dshdr-plan-summary'), null,
+      'ISSUE11: labeled plan row stays a compact 2-line layout without orphan cadence line')
+    assert.match(cardText, /04:00/u, 'ISSUE11: aligned time chip is shown')
+    assert.match(cardText, /等空闲/u, 'ISSUE11: enabled plan displays wait-for-idle mode')
+    assert.match(cardText, /已结束/u, 'ISSUE11: past disabled once plan displays 已结束')
+    assert.equal(walk(walk(cardTree, n => n.props?.['data-plan-id'] === 'p-done'), n => n.props?.className === 'dshdr-plan-delete'), null,
+      'ISSUE11: resting plan row hides the noisy Delete button')
+
+    // 单条计划行内切换执行方式（schedPlanForce）
+    const modeBtn = walk(walk(cardTree, n => n.props?.['data-plan-id'] === 'p-once'), n => n.props?.className === 'dshdr-plan-mode-btn')
+    assert.ok(modeBtn, 'ISSUE11: execution mode badge is clickable')
+    modeBtn.props.onClick(); await flush()
+    assert.ok(posts.some(u => u.includes('schedPlanForce=p-once&schedPlanForceValue=1')), 'ISSUE11: clicking mode chip toggles per-plan force override')
+    posts.length = 0
+
+    // 快捷预设一键打开新建编辑器并预填一次性未来时间
+    const q1h = buttons(cardTree).find(b => String(b.props?.className ?? '').includes('dshdr-plan-quick-chip') && /1 小时后/u.test(textContent(b)))
+    assert.ok(q1h, 'ISSUE11: quick relative preset chips are rendered')
+    q1h.props.onClick()
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    const newEditor = walk(cardTree, n => n.props?.['data-editing-id'] === 'new')
+    assert.ok(newEditor, 'ISSUE11: quick preset opens new-plan editor pre-filled')
+    assert.match(textContent(walk(newEditor, n => n.props?.className === 'dshdr-plan-preview')), /预计触发：/u,
+      'ISSUE11: editor displays live occurrence preview')
+
+    // 重复选择器为自绘玻璃下拉：切到「每天」后隐藏 DateField；切回「仅一次」显示 DateField
+    const repEl = walk(newEditor, n => n.type?.name === 'RepeatSelect')
+    assert.ok(repEl, 'ISSUE11: repeat mode uses custom RepeatSelect dropdown')
+    const repM = h.render(() => repEl.type(repEl.props))
+    let repTree = repM.tree
+    walk(repTree, n => n.props?.className === 'dshdr-repeat-trigger').props.onClick()
+    repTree = h.render(() => repEl.type(repEl.props), repM.hook).tree
+    assert.ok(walk(repTree, n => n.props?.className === 'dshdr-repeat-panel'), 'ISSUE11: RepeatSelect opens custom listbox dialog')
+    h.unmount(repM.hook)
+    repEl.props.onChange('daily')
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    assert.equal(walk(cardTree, n => n.type?.name === 'DateField'), null, 'ISSUE11: Daily repeat hides Start Date picker')
+    walk(cardTree, n => n.type?.name === 'RepeatSelect').props.onChange('once')
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    const dateEl = walk(cardTree, n => n.type?.name === 'DateField')
+    const timeEl = walk(cardTree, n => n.type?.name === 'TimeField')
+    assert.ok(dateEl && timeEl, 'ISSUE11: Once repeat renders DateField and TimeField')
+    assert.equal(timeEl.props.allowClear, false, 'ISSUE11: plan editor hides Clear time button')
+
+    // DateField 支持直接键入与跨年跳转 + 下周快捷项
+    const dateM = h.render(() => dateEl.type(dateEl.props))
+    let dateTree = dateM.tree
+    walk(dateTree, n => n.props?.className === 'dshdr-date-trigger').props.onClick()
+    dateTree = h.render(() => dateEl.type(dateEl.props), dateM.hook).tree
+    assert.ok(walk(dateTree, n => n.props?.className === 'dshdr-date-panel'), 'ISSUE11: clicking DateField opens custom calendar dialog')
+    assert.ok(walk(dateTree, n => n.props?.className === 'dshdr-date-input'), 'ISSUE11: DateField supports direct YYYY-MM-DD input')
+    assert.ok(buttons(dateTree).find(b => b.props?.['aria-label'] === '下一年'), 'ISSUE11: DateField has year navigation')
+    assert.ok(buttons(dateTree).find(b => b.props?.['aria-label'] === '下个月'), 'ISSUE11: DateField has month navigation')
+    assert.ok(buttons(dateTree).find(b => textContent(b).trim() === '下周'), 'ISSUE11: DateField has Next week quick pick')
+    h.unmount(dateM.hook)
+
+    // 点击第 2 行「编辑」弹出居中对话框（role=dialog），原行仍保留在列表中不挤动页面
+    buttons(cardTree).find(b => textContent(b).trim() === '取消').props.onClick()
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    const doneRow = walk(cardTree, n => n.props?.['data-plan-id'] === 'p-done')
+    walk(doneRow, n => n.props?.className === 'dshdr-field-edit').props.onClick()
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    assert.ok(walk(cardTree, n => n.props?.className === 'dshdr-plan-row' && n.props?.['data-plan-id'] === 'p-done'), 'ISSUE11: editing keeps original plan row stable in list')
+    const modalDialog = walk(cardTree, n => n.props?.role === 'dialog' && n.props?.['data-editing-id'] === 'p-done')
+    assert.ok(modalDialog && modalDialog.props['aria-modal'] === 'true', 'ISSUE11: Edit opens a centered modal dialog instead of expanding inline')
+    let escPrevented = false
+    let escStopped = false
+    let escImmediateStopped = false
+    modalDialog.props.onKeyDown({
+      key: 'Escape',
+      preventDefault() { escPrevented = true },
+      stopPropagation() { escStopped = true },
+      nativeEvent: { stopImmediatePropagation() { escImmediateStopped = true } },
+    })
+    assert.equal(escPrevented && escStopped && escImmediateStopped, true, 'ISSUE11: Escape stops propagation immediately so settings modal stays open')
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    assert.equal(walk(cardTree, n => n.props?.role === 'dialog'), null, 'ISSUE11: Escape closes only the plan editor dialog')
+    walk(walk(cardTree, n => n.props?.className === 'dshdr-plan-row' && n.props?.['data-plan-id'] === 'p-done'), n => n.props?.className === 'dshdr-field-edit').props.onClick()
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    const editModal = walk(cardTree, n => n.props?.role === 'dialog' && n.props?.['data-editing-id'] === 'p-done')
+    const dupBtn = walk(editModal, n => n.props?.className === 'dshdr-plan-dup')
+    assert.ok(dupBtn, 'ISSUE11: editor provides Duplicate action')
+    let delBtn = walk(editModal, n => n.props?.className === 'dshdr-plan-delete')
+    delBtn.props.onClick()
+    assert.equal(posts.length, 0, 'ISSUE11: first click arms delete confirmation without sending POST')
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    delBtn = walk(walk(cardTree, n => n.props?.role === 'dialog'), n => n.props?.className === 'dshdr-plan-delete')
+    assert.match(textContent(delBtn), /确认删除/u)
+    // 复制生成新草稿并修正过期 once 日期
+    walk(walk(cardTree, n => n.props?.role === 'dialog'), n => n.props?.className === 'dshdr-plan-dup').props.onClick()
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    assert.ok(walk(cardTree, n => n.props?.role === 'dialog' && n.props?.['data-editing-id'] === 'new'), 'ISSUE11: Duplicate switches to a fresh unsaved draft')
+    // 取消后重新编辑并两击删除 p-done
+    buttons(cardTree).find(b => textContent(b).trim() === '取消').props.onClick()
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    walk(walk(cardTree, n => n.props?.className === 'dshdr-plan-row' && n.props?.['data-plan-id'] === 'p-done'), n => n.props?.className === 'dshdr-field-edit').props.onClick()
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    walk(walk(cardTree, n => n.props?.role === 'dialog'), n => n.props?.className === 'dshdr-plan-delete').props.onClick()
+    cardTree = h.render(() => cardEl.type(cardEl.props), cardM.hook).tree
+    walk(walk(cardTree, n => n.props?.role === 'dialog'), n => n.props?.className === 'dshdr-plan-delete').props.onClick(); await flush()
+    assert.ok(posts.some(u => u.includes('schedPlanDelete=p-done')), 'ISSUE11: second click inside editor deletes the plan')
+
+    // 计划汇总覆盖日历计划与旧每日计划同刻重叠
+    const planFormEl = walk(tree, n => n.type?.name === 'BehaviorForm' && n.props?.section === 'schedulePlans')
+    const pfM = h.render(() => planFormEl.type(planFormEl.props)); await flush()
+    const pfTree = h.render(() => planFormEl.type(planFormEl.props), pfM.hook).tree
+    const sumNode = walk(pfTree, n => n.props?.className === 'dshdr-sched-summary')
+    assert.ok(sumNode && /月末重启/u.test(textContent(sumNode)) && /重叠/u.test(textContent(sumNode)),
+      'ISSUE11: schedule summary covers calendar plan overlap with daily restart')
+    h.unmount(pfM.hook); h.unmount(cardM.hook); h.unmount(m.hook); h.dispose()
+  }
+
+  // 1b) 一键清理已结束按钮 + 重启面板多计划折叠抽屉 + 英文文案校验
+  {
+    const clearPosts = []
+    let curPlans = [...savedPlans]
+    const h = makeHarness(async (url, opts = {}) => {
+      if (opts.method === 'POST') {
+        clearPosts.push(url)
+        if (url.includes('schedPlansClearEnded=1')) {
+          curPlans = curPlans.filter(p => p.id !== 'p-done')
+          return reply(200, { ok: true, removed: 1, schedule: makeScheduleStatus(curPlans).schedule })
+        }
+        return reply(200, { ok: true })
+      }
+      return reply(200, makeScheduleStatus(curPlans, { force: true }))
+    }, { language: 'en-US' })
+    const m = h.render(h.panelComponent); await flush()
+    let pTree = h.render(h.panelComponent, m.hook).tree
+    const banner = walk(pTree, n => String(n.props?.className ?? '').split(/\s+/u).includes('dshdr-pending'))
+    assert.ok(banner && /月末重启/u.test(textContent(banner)), 'ISSUE11: pending banner shows calendar plan label')
+    assert.match(textContent(banner), /Wait idle/u, 'ISSUE11: pending banner shows per-run effective mode (Wait idle overrides global force=true)')
+    assert.match(textContent(banner), /repeats Monthly on day 31; cancel skips this run only/u, 'ISSUE11: pending banner clarifies repeating rule cancel semantics')
+    const moreBtn = walk(banner, n => n.props?.className === 'dshdr-pending-more-toggle')
+    assert.ok(moreBtn && /2 more scheduled/u.test(textContent(moreBtn)), 'ISSUE11: panel shows collapsible count for remaining scheduled runs')
+    moreBtn.props.onClick()
+    pTree = h.render(h.panelComponent, m.hook).tree
+    const moreWrap = walk(pTree, n => n.props?.className === 'dshdr-pending-more')
+    const moreList = walk(moreWrap, n => n.props?.className === 'dshdr-pending-more-list')
+    const moreFoot = walk(moreWrap, n => n.props?.className === 'dshdr-pending-more-foot')
+    assert.ok(moreList && /Daily/u.test(textContent(moreList)) && !/Shutdown\s+Shutdown/u.test(textContent(moreList)),
+      'ISSUE11: expanding upcoming schedules shows cadence instead of repeating kind label')
+    assert.ok(moreFoot && moreWrap.children.indexOf(moreList) < moreWrap.children.indexOf(moreFoot),
+      'ISSUE11: collapse toggle sits at the bottom after the expanded list')
+    assert.ok(walk(moreFoot, n => n.props?.className === 'dshdr-pending-more-toggle' && /Hide upcoming/u.test(textContent(n))),
+      'ISSUE11: bottom footer contains Hide upcoming toggle')
+    const skipBtn = buttons(banner).find(b => /Cancel this run/u.test(textContent(b)))
+    assert.ok(skipBtn?.props?.title && /Skips this occurrence only/u.test(skipBtn.props.title),
+      'ISSUE11: cancel button tooltip clarifies repeating skip')
+    skipBtn.props.onClick(); await flush(); await flush()
+    pTree = h.render(h.panelComponent, m.hook).tree
+    assert.match(textContent(pTree), /Skipped this restart .*repeating rule.*Next:/u,
+      'ISSUE11: skipping repeating rule explains it repeats and shows next run')
+
+    const sm = h.render(h.settingsComponent); await flush()
+    const stTree = h.render(h.settingsComponent, sm.hook).tree
+    const group = walk(stTree, n => n.props?.['data-group'] === 'schedule')
+    const cardEl = walk(group, n => n.type?.name === 'CalendarPlansCard')
+    const cm = h.render(() => cardEl.type(cardEl.props)); await flush()
+    let enTree = h.render(() => cardEl.type(cardEl.props), cm.hook).tree
+    const enText = textContent(enTree)
+    assert.match(enText, /Monthly on day 31/u, 'ISSUE11: English cadence renders cleanly')
+    assert.match(enText, /Ended/u, 'ISSUE11: English ended badge renders cleanly')
+    assert.match(enText, /Run directly/u, 'ISSUE11: English direct execution mode renders when force=true')
+    const clearBtn = walk(enTree, n => n.props?.className === 'dshdr-plans-clear-ended')
+    assert.ok(clearBtn && /Clear ended \(1\)/u.test(textContent(clearBtn)), 'ISSUE11: Clear ended button shows count')
+    clearBtn.props.onClick(); await flush()
+    assert.ok(clearPosts.some(u => u.includes('schedPlansClearEnded=1')), 'ISSUE11: Clear ended sends schedPlansClearEnded=1')
+    enTree = h.render(() => cardEl.type(cardEl.props), cm.hook).tree
+    assert.match(textContent(enTree), /Cleared 1 ended one-time schedule/u, 'ISSUE11: Clear ended confirms removed count')
+    // 行为设置卡片渲染可配自动重启熔断行
+    const behEl = walk(stTree, n => n.type?.name === 'BehaviorForm' && n.props?.section === 'scheduleBehavior')
+    assert.ok(behEl, 'ISSUE11: scheduleBehavior form exists')
+    const bm = h.render(() => behEl.type(behEl.props)); await flush()
+    const bTree = h.render(() => behEl.type(behEl.props), bm.hook).tree
+    const breakerField = walk(bTree, n => n.props?.['data-field'] === 'breaker')
+    assert.ok(breakerField, 'ISSUE11: configurable breaker row renders under Behavior & reminders')
+    walk(breakerField, n => n.props?.className === 'dshdr-field-edit').props.onClick()
+    const bEditTree = h.render(() => behEl.type(behEl.props), bm.hook).tree
+    assert.ok(walk(bEditTree, n => n.props?.className === 'dshdr-breaker-editor'), 'ISSUE11: breaker edit expands onto dedicated full-width sub-bar')
+    h.unmount(bm.hook)
+    h.unmount(cm.hook); h.unmount(sm.hook); h.unmount(m.hook); h.dispose()
+  }
+
+  // 2) showToasts 开关：写入 0/1 并立即抑制正在启动的轻提示
+  {
+    let toastStored = true
+    const toastPosts = []
+    let opPhase = 'idle'
+    const h = makeHarness(async (url, opts = {}) => {
+      if (opts.method === 'POST' && url.includes('showToasts=')) {
+        toastPosts.push(url)
+        toastStored = url.includes('showToasts=1')
+        return reply(200, { ok: true, showToasts: toastStored, showToastsStored: true })
+      }
+      return reply(200, statusBody('off', {
+        showToasts: toastStored,
+        showToastsStored: true,
+        ...(opPhase === 'executing' ? { restartOp: { id: 'op-t1', phase: 'executing', result: 'pending', stages: {}, ageMs: 100, needsManualCheck: false, busy: true } } : {}),
+      }))
+    }, { language: 'zh-CN' })
+    const sm = h.render(h.settingsComponent); await flush()
+    const stTree = h.render(h.settingsComponent, sm.hook).tree
+    const tRowEl = walk(stTree, n => n.type?.name === 'ShowToastsRow')
+    assert.ok(tRowEl, 'SHOWTOASTS: ShowToastsRow renders in Settings')
+    const tm = h.render(() => tRowEl.type(tRowEl.props)); await flush()
+    let tTree = h.render(() => tRowEl.type(tRowEl.props), tm.hook).tree
+    const sw = walk(tTree, n => n.props?.role === 'switch' || n.type?.displayName === 'Switch' || typeof n.props?.checked === 'boolean')
+    assert.equal(sw.props.checked, true, 'SHOWTOASTS: defaults to enabled')
+    sw.props.onChange({ target: { checked: false } }); await flush()
+    assert.ok(toastPosts.some(u => u.includes('showToasts=0')), 'SHOWTOASTS: toggling off sends showToasts=0')
+    tTree = h.render(() => tRowEl.type(tRowEl.props), tm.hook).tree
+    assert.match(textContent(tTree), /不再弹出顶部轻提示/u, 'SHOWTOASTS: hint updates to off copy')
+    // 进入执行态不应弹出轻提示
+    opPhase = 'executing'
+    const pm = h.render(h.panelComponent); await flush()
+    const tmOverlay = h.render(h.overlayComponent ?? (() => null))
+    const overlayTree = h.render(h.overlayComponent ?? (() => null), tmOverlay.hook).tree
+    assert.equal(walk(overlayTree, n => n.props?.className === 'dshdr-toast'), null, 'SHOWTOASTS: toast stays suppressed when showToasts=false')
+    h.unmount(tmOverlay.hook); h.unmount(pm.hook); h.unmount(tm.hook); h.unmount(sm.hook); h.dispose()
+  }
+  passed++; console.log(`ok ${passed} - ISSUE11PLANS20261228 inline edit, RepeatSelect, DateField input/year nav, preview, quick presets, clear ended, panel drawer, and i18n`)
+}
+
+// ── 2026-12-28：合并后的设置页（issue #11 收尾）——旧每日定时并入日历计划，统一计数与 4 列时刻芯片对齐 ──
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'ISSUE11MERGE20261228') {
+  const posts3 = []
+  let migrated = false
+  const legacyPlan = { id: 'legacy-restartAt', enabled: true, kind: 'restart', date: '2026-12-28', time: '04:00', repeat: 'daily', every: 1, unit: 'day' }
+  const pausedPlan = { id: 'paused-weekly', enabled: false, kind: 'shutdown', date: '2026-12-28', time: '23:00', repeat: 'weekly', every: 1, unit: 'week', weekdays: [1, 3] }
+  const statusNow = () => statusBody('off', {
+    schedule: { restartHours: 6, restartAt: migrated ? '' : '04:00', shutdownAt: '', force: false, warn: true, badge: true,
+      on: { hours: true, restartAt: !migrated, shutdownAt: false }, plans: migrated ? [legacyPlan, pausedPlan] : [], legacyMigrated: migrated },
+    scheduleNext: null,
+    scheduleNextAll: [],
+  })
+  const h = makeHarness(async (url, opts = {}) => {
+    if (opts.method === 'POST') {
+      posts3.push(url)
+      if (url.includes('schedMigrateLegacy=1')) {
+        migrated = true
+        return reply(200, { ok: true, migrated: [legacyPlan], deferred: false, schedule: statusNow().schedule })
+      }
+      return reply(200, { ok: true })
+    }
+    return reply(200, statusNow())
+  }, { language: 'zh-CN' })
+  const m = h.render(h.settingsComponent); await flush()
+  const tree0 = h.render(h.settingsComponent, m.hook).tree
+  const group0 = walk(tree0, (n) => n.props?.['data-group'] === 'schedule')
+  assert.ok(group0, 'ISSUE11-MERGE: one merged schedule group')
+  // 1) 在「常规」页签挂载隐藏的卡片时不应触发迁移 POST
+  const cardInactive = walk(group0, (n) => n.type?.name === 'CalendarPlansCard')
+  assert.equal(cardInactive.props.active, false, 'ISSUE11-MERGE: card stays inactive on General tab')
+  const ci = h.render(() => cardInactive.type(cardInactive.props)); await flush()
+  h.render(() => cardInactive.type(cardInactive.props), ci.hook); await flush()
+  assert.equal(posts3.filter((u) => u.includes('schedMigrateLegacy=1')).length, 0, 'ISSUE11-MERGE: general tab does not silently migrate legacy rules')
+  // 2) 切到「定时」页签后触发迁移，且并发双渲染只发一次 POST
+  buttons(tree0).find((b) => b.props?.id === 'dshdr-tab-schedule').props.onClick()
+  const treeActive = h.render(h.settingsComponent, m.hook).tree
+  const cardEl = walk(walk(treeActive, (n) => n.props?.['data-group'] === 'schedule'), (n) => n.type?.name === 'CalendarPlansCard')
+  assert.equal(cardEl.props.active, true)
+  const cm = h.render(() => cardEl.type(cardEl.props)); await flush()
+  h.render(() => cardEl.type(cardEl.props), cm.hook); await flush()
+  assert.equal(posts3.filter((u) => u.includes('schedMigrateLegacy=1')).length, 1, 'ISSUE11-MERGE: switching to schedule tab migrates once')
+  assert.equal(walk(treeActive, (n) => n.props?.['data-group'] === 'calendar-plans'), null, 'ISSUE11-MERGE: the separate calendar-plans card is gone')
+
+  // 3) 校验界面优化：无备注计划用周期文案做标题且时刻独立对齐第 2 列、无重复「已停用」徽标、统一计数含间隔重启
+  const ctree = h.render(() => cardEl.type(cardEl.props), cm.hook).tree
+  const legRow = walk(ctree, (n) => n.props?.['data-plan-id'] === 'legacy-restartAt')
+  assert.ok(legRow, 'ISSUE11-MERGE: migrated legacy plan renders')
+  assert.equal(textContent(walk(legRow, (n) => n.props?.className === 'dshdr-plan-label')), '每天', 'ISSUE11-MERGE: unlabeled plan shows localized cadence headline')
+  assert.equal(textContent(walk(legRow, (n) => n.props?.className === 'dshdr-plan-time-col')), '04:00', 'ISSUE11-MERGE: plan time chip aligns in column 2')
+  assert.equal(walk(legRow, (n) => n.props?.className === 'dshdr-plan-summary'), null, 'ISSUE11-MERGE: unlabeled plan does not duplicate rule summary')
+  const pauseRow = walk(ctree, (n) => n.props?.['data-plan-id'] === 'paused-weekly')
+  assert.equal(walk(pauseRow, (n) => n.props?.className === 'dshdr-plan-badge'), null, 'ISSUE11-MERGE: disabled repeating plan omits redundant 已停用 badge')
+  assert.ok(walk(legRow, (n) => n.props?.className === 'dshdr-plan-time-col') && walk(legRow, (n) => n.props?.className === 'dshdr-plan-edit-col') && walk(legRow, (n) => n.props?.className === 'dshdr-plan-sw-col'),
+    'ISSUE11-MERGE: plan row uses fixed time/edit/switch grid columns aligned with .dshdr-field')
+  assert.match(h.cssText(), /\.dshdr-plan-row\{[^}]*grid-template-columns:minmax\(0,1fr\) 120px 60px 36px/u, 'ISSUE11-MERGE: plan row matches .dshdr-field 4-column grid')
+  const foot = walk(ctree, (n) => n.props?.className === 'dshdr-plans-foot')
+  assert.ok(foot && /已启用 2 条（含间隔重启）· 共 3 条/u.test(textContent(foot)) && /添加定时/u.test(textContent(foot)),
+    'ISSUE11-MERGE: unified count includes enabled interval restart and Add button sits in the card footer')
+
+  // 4) 英文兜底标题与统一计数文案
+  const hEn = makeHarness(async () => reply(200, statusNow()), { language: 'en-US' })
+  const mEn = hEn.render(hEn.settingsComponent); await flush()
+  const cElEn = walk(hEn.render(hEn.settingsComponent, mEn.hook).tree, (n) => n.type?.name === 'CalendarPlansCard')
+  const cmEn = hEn.render(() => cElEn.type(cElEn.props)); await flush()
+  const enTree = hEn.render(() => cElEn.type(cElEn.props), cmEn.hook).tree
+  assert.equal(textContent(walk(walk(enTree, (n) => n.props?.['data-plan-id'] === 'legacy-restartAt'), (n) => n.props?.className === 'dshdr-plan-label')), 'Daily')
+  assert.match(textContent(walk(enTree, (n) => n.props?.className === 'dshdr-plans-foot')), /2 active \(incl\. interval\) · 3 total/u)
+  hEn.unmount(cmEn.hook); hEn.unmount(mEn.hook); hEn.dispose()
+
+  const tree1 = h.render(h.settingsComponent, m.hook).tree
+  const formEl = walk(walk(tree1, (n) => n.props?.['data-group'] === 'schedule'), (n) => n.type?.name === 'BehaviorForm')
+  const fm = h.render(() => formEl.type(formEl.props)); await flush()
+  const ftree = h.render(() => formEl.type(formEl.props), fm.hook).tree
+  assert.equal(walk(ftree, (n) => n.props?.['data-field'] === 'restartAt'), null, 'ISSUE11-MERGE: legacy restartAt row is hidden after migration')
+  assert.equal(walk(ftree, (n) => n.props?.['data-field'] === 'shutdownAt'), null, 'ISSUE11-MERGE: legacy shutdownAt row is hidden after migration')
+  assert.ok(walk(ftree, (n) => n.props?.['data-field'] === 'hours'), 'ISSUE11-MERGE: the interval row stays in the same card')
+  h.unmount(ci.hook); h.unmount(cm.hook); h.unmount(fm.hook); h.unmount(m.hook); h.dispose()
+  passed++; console.log(`ok ${passed} - ISSUE11MERGE20261228 unified count, 4-col time chip alignment, tab-gated migration, fallback title, no duplicate badge`)
+}
+
+// ── 2026-12-28：间隔重启被顺延后的说明与「恢复原计划」（issue #11 收尾优化） ──
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'ISSUE11INTERVALRESET20261228') {
+  const deferredAt = new Date(Date.now() + 5 * 8 * 24 * 3_600_000).toISOString()
+  let deferredNow = deferredAt
+  const posts = []
+  const statusDeferred = () => statusBody('off', {
+    schedule: { restartHours: 9, restartAt: '', shutdownAt: '', force: false, warn: true, badge: true, on: { hours: true, restartAt: false, shutdownAt: false } },
+    scheduleNext: { key: 'hours', kind: 'restart', source: 'every', at: deferredNow, inMs: 600000, remainSec: 600, imminent: false, occurrence: 'occ-hours' },
+    scheduleNextAll: [{ key: 'hours', kind: 'restart', source: 'every', at: deferredNow, inMs: 600000, remainSec: 600, imminent: false, occurrence: 'occ-hours' }],
+    scheduleIntervalDeferred: deferredNow,
+  })
+  const h = makeHarness(async (url, opts = {}) => {
+    if (opts.method === 'POST') {
+      posts.push(url)
+      if (url.includes('schedResetInterval=1')) { deferredNow = null; return reply(200, { ok: true, cleared: true }) }
+      return reply(200, { ok: true })
+    }
+    return reply(200, statusDeferred())
+  }, { language: 'zh-CN' })
+  const sec = h.render(h.settingsComponent); await flush()
+  const formEl = walk(h.render(h.settingsComponent, sec.hook).tree, (n) => n.props?.['data-group'] === 'schedule' && n.type?.name === 'BehaviorForm') ?? walk(walk(h.render(h.settingsComponent, sec.hook).tree, (n) => n.props?.['data-group'] === 'schedule'), (n) => n.type?.name === 'BehaviorForm')
+  const fm = h.render(() => formEl.type(formEl.props)); await flush()
+  let tree = h.render(() => formEl.type(formEl.props), fm.hook).tree
+  const hoursField = walk(tree, (n) => n.props?.['data-field'] === 'hours')
+  assert.ok(hoursField, 'RESET: hours field renders')
+  const deferredLine = walk(hoursField, (n) => String(n.props?.className ?? '').includes('dshdr-interval-deferred'))
+  assert.ok(deferredLine, 'RESET: deferred interval hint is shown under the interval row')
+  assert.match(textContent(deferredLine), /间隔重启已顺延到/u, 'RESET: hint says the interval is deferred')
+  const resetBtn = walk(deferredLine, (n) => String(n.props?.className ?? '').includes('dshdr-interval-reset'))
+  assert.ok(resetBtn && /恢复原计划/u.test(textContent(resetBtn)), 'RESET: reset button is offered')
+  resetBtn.props.onClick(); await flush()
+  assert.ok(posts.some((u) => u.includes('schedResetInterval=1')), 'RESET: clicking reset sends schedResetInterval=1')
+  tree = h.render(() => formEl.type(formEl.props), fm.hook).tree
+  assert.equal(walk(tree, (n) => String(n.props?.className ?? '').includes('dshdr-interval-deferred')), null, 'RESET: hint disappears after the deferral is cleared')
+  assert.match(textContent(walk(tree, (n) => n.props?.['data-field'] === 'hours')), /9/u, 'RESET: the interval value itself is kept')
+  h.unmount(fm.hook); h.unmount(sec.hook); h.dispose()
+
+  // 英文文案
+  deferredNow = deferredAt
+  const hEn = makeHarness(async () => reply(200, statusDeferred()), { language: 'en-US' })
+  const sEn = hEn.render(hEn.settingsComponent); await flush()
+  const fEn = walk(walk(hEn.render(hEn.settingsComponent, sEn.hook).tree, (n) => n.props?.['data-group'] === 'schedule'), (n) => n.type?.name === 'BehaviorForm')
+  const fmEn = hEn.render(() => fEn.type(fEn.props)); await flush()
+  const tEn = hEn.render(() => fEn.type(fEn.props), fmEn.hook).tree
+  const dEn = walk(walk(tEn, (n) => n.props?.['data-field'] === 'hours'), (n) => String(n.props?.className ?? '').includes('dshdr-interval-deferred'))
+  assert.match(textContent(dEn), /Interval restart deferred to/u, 'RESET: English hint text')
+  assert.match(textContent(walk(dEn, (n) => String(n.props?.className ?? '').includes('dshdr-interval-reset'))), /Restore original schedule/u, 'RESET: English reset label')
+  hEn.unmount(fmEn.hook); hEn.unmount(sEn.hook); hEn.dispose()
+  passed++; console.log(`ok ${passed} - ISSUE11INTERVALRESET20261228 deferred interval hint, reset button, and English copy`)
+}
+
+// ── 2026-12-28：新建计划与已有计划完全相同时，编辑器在保存前给出重复预警 ──
+if (!process.env.DSHDR_CASE || process.env.DSHDR_CASE === 'ISSUE11DUP20261228') {
+  const existing = { id: 'p-daily', enabled: true, kind: 'restart', date: '2026-12-28', time: '04:00', repeat: 'daily', every: 1, unit: 'day' }
+  const h = makeHarness(async () => reply(200, statusBody('off', {
+    schedule: { restartHours: 0, restartAt: '', shutdownAt: '', force: false, warn: true, badge: true, on: { hours: false, restartAt: false, shutdownAt: false }, plans: [existing], legacyMigrated: true },
+    scheduleNext: null, scheduleNextAll: [],
+  })), { language: 'zh-CN' })
+  const m = h.render(h.settingsComponent); await flush()
+  const tree1 = h.render(h.settingsComponent, m.hook).tree
+  buttons(tree1).find((b) => b.props?.id === 'dshdr-tab-schedule').props.onClick()
+  const tree2 = h.render(h.settingsComponent, m.hook).tree
+  const cardEl = walk(walk(tree2, (n) => n.props?.['data-group'] === 'schedule'), (n) => n.type?.name === 'CalendarPlansCard')
+  const cm = h.render(() => cardEl.type(cardEl.props)); await flush()
+  let cardTree = h.render(() => cardEl.type(cardEl.props), cm.hook).tree
+  buttons(cardTree).find((b) => /添加定时/u.test(textContent(b))).props.onClick()
+  cardTree = h.render(() => cardEl.type(cardEl.props), cm.hook).tree
+  walk(cardTree, (n) => n.type?.name === 'RepeatSelect').props.onChange('daily')
+  cardTree = h.render(() => cardEl.type(cardEl.props), cm.hook).tree
+  walk(cardTree, (n) => n.type?.name === 'TimeField').props.onChange('04:00')
+  cardTree = h.render(() => cardEl.type(cardEl.props), cm.hook).tree
+  const warns = (function collect(n, out) {
+    if (!n || typeof n !== 'object') return out
+    if (String(n.props?.className ?? '').includes('dshdr-plan-warn')) out.push(textContent(n))
+    for (const c of (Array.isArray(n.children) ? n.children : [n.children])) collect(c, out)
+    return out
+  })(cardTree, [])
+  assert.ok(warns.some((w) => /完全相同的计划/u.test(w)), 'ISSUE11-DUP: duplicate plan warning shown before saving')
+  h.unmount(cm.hook); h.unmount(m.hook); h.dispose()
+  passed++; console.log(`ok ${passed} - ISSUE11DUP20261228 duplicate plan warning before saving`)
 }

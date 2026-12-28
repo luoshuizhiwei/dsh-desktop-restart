@@ -98,6 +98,21 @@ DSH 做改动对比时会在系统临时目录留下快照副本，异常退出�
   （最多 30 分钟），等不到才跳过这一次。
 - **定时关闭**：只能设每天固定时间。有任务在跑时**同样先等空闲**（最多 30 分钟），
   等不到才跳过 —— 不会一有活就放弃。关闭后不会自动重开，第二天需要你手动打开。
+- **定时计划（`schedPlans`，issue #11；2026-12-28 合并为一张卡片）**：设置页只有一张「定时计划」卡片 ——
+  顶部保留「每隔 N 小时重启」一行（`schedRestartHours`，按运行时长算，不是日历时间），下面是最多 12 条日历计划，
+  可自选操作（重启 / 关闭）、具体年月日与时间（自绘深色 `DateField` + `TimeField`）以及重复方式：
+  - `once`（仅一次）：到点只执行一次；执行、错过、超时或跳过后自动记入 `fired`（`plan:<id>@YYYY-MM-DD HH:MM`）并自动停用（`enabled: false`）。等待空闲或推迟期间保持启用，不提前取消。
+  - `daily`（每天）、`weekly`（每周多选星期，默认锚点星期）、`monthly`（每月）、`yearly`（每年）、`custom`（每 1–365 天/周/月/年，周模式支持多选星期）。
+  - **日历边界规则**：
+    - 月末锚定：`plan.date` 的日作为锚点，小月自动取当月最后一天、大月恢复（例：`2026-01-31` 每月 → `02-28` → `03-31` → `04-30` → `05-31`）。
+    - 闰年 2 月 29 日：`2024-02-29` 每年 → `2025/2026/2027-02-28` → `2028-02-29`。
+    - 跨年：按本地公历连续计算；界面显示跨年时刻时自动带年份。
+    - 时区 / 夏令时：均按本机本地时间触发；日/周步进基于 UTC 整数日序号计算，避免跨 DST 漂移；秋季拨慢重复时刻依赖 `fired` 键最多触发一次；春季拨快不存在的时刻随 JS `Date#setHours` 顺延。
+  - **与现有安全边界一致**：等空闲 30 分钟、提前 60 秒提醒、推迟/取消本次、120 秒执行窗口错过不补跑并记录 `missed`、同刻冲突关闭优先、安装/更新硬拦、平台鉴权；自动重启熔断（默认 1 小时内 2 次，可在「执行与提醒」里改次数/窗口或关闭）触发时，除停用 `hours` 与 `restartAt` 外，也会停用所有 `kind === 'restart'` 的日历计划（`shutdown` 计划仍保留）。
+  - **写入接口与升级兼容**：通过 `POST /dsh-desktop-restart/api/prefs` 的 `schedPlanSave` / `schedPlanToggle`+`schedPlanEnabled` / `schedPlanForce`+`schedPlanForceValue`（`0|1|auto`）/ `schedPlanDelete` / `schedPlansClearEnded=1` 原子操作计划（`schedPlansClearEnded=1` 仅清理已过期且已停用的一次性计划，无匹配不写盘），严格校验公历日期、时间、间隔、星期与过期 `once`；每条日历计划支持可选 `force` 布尔值覆盖全局 `schedForce`（缺省跟随全局）。「执行与提醒」提供可配「自动重启熔断」（`schedBreakerOn` 默认开、`schedBreakerWindowMin` 15–240 默认 60、`schedBreakerMax` 1–10 默认 2）；旧 `sched*` 设置与 `schedule-state-<profile>.json` 无缝兼容，损坏的单个 `schedPlans` 条目会在解析时安全跳过，不影响其它计划。
+  - **旧「每日定时」并入（`schedMigrateLegacy=1`）**：升级后首次切到「设置 → 定时」页签时客户端自动调用（带并发防重锁；未切到定时页签时不静默触发），宿主把 `schedRestartAt` / `schedShutdownAt`（连同开关状态）转成 `repeat: 'daily'` 的日历计划（id 为 `legacy-restartAt` / `legacy-shutdownAt`，日期锚点为迁移当天），并清空旧字段。迁移**先**将当天已触发的旧 `fired` 键（`YYYY-MM-DD HH:MM`）持久化为新计划 `fired` 键（失败则不清空旧字段，防止同日重复触发），**再**原子写设置文件清空旧值。若存在进行中的定时等待 / 推迟 / 重启请求、`scheduleUnavailable`、`scheduleRollbackFailed`，或现有计划数 + 待迁有效旧规则数超过 12 条（整批不半迁移），迁移返回 `deferred: true`（附 `reason`）且不写盘、旧字段原样保留；设置文件不可读返回 `503`。`/status` 的 `schedule.legacyMigrated` 为 `true`（旧字段无有效 `HH:MM` 值）时界面不再显示旧的两行。
+  - **卡片交互与展示**：与上方「间隔重启」共用 4 列固定网格（内容 / 对齐时刻芯片 / 编辑 / 开关），「删除」（两击确认）与「复制」收进编辑弹窗底部左侧；点某条计划的「编辑」会打开**居中编辑弹窗**（`ReactDOM.createPortal`，原列表行不动），支持 `Esc` 关闭（子选择器弹窗打开时优先关闭子弹窗）。重复方式使用自绘深色下拉 `RepeatSelect`；选「每天」时隐藏「开始日期」；`DateField` 支持 `YYYY-MM-DD` 直接输入、年/月跳转与「今天 / 明天 / 下周」快捷项，`TimeField` 弹窗顶部支持 `HH:MM` 直接输入。编辑器实时预览接下来 3 次触发时刻，并在保存前提示重叠、相隔 <1 分钟、1 小时内可能触发熔断，以及「已有完全相同的计划」的风险。列表支持快捷相对时间创建（30 分钟后 / 1 小时后 / 2 小时后 / 今晚 23:00 / 明天 04:00）、行内「等空闲 / 直接执行」标签、统一计数（含间隔重启）及「清理已结束」按钮。重启面板的待执行条在存在多条后续定时时提供可折叠的「还有 N 条后续定时」列表。
+- **间隔重启顺延的恢复（2026-12-28）**：反复点「取消本次」会把间隔重启的 `intervalAfter` 越推越远。`/status` 的 `scheduleIntervalDeferred` 给出当前顺延时刻时，「间隔重启」行下会显示「已顺延到 … · 恢复原计划」；点它调用 `POST /dsh-desktop-restart/api/prefs?schedResetInterval=1`（只能单独传、值必须为 1）清掉 `intervalAfter`，下一次间隔按「启动满 N 小时 / 上次自动重启 + 4 小时」重算。
 - **允许强制执行**（默认关）：上面「等空闲」是指定时间到了、但有任务在跑时的默认做法。
   打开后，定时重启和关闭都可能打断正在生成的内容。插件正在安装或更新时，仍会阻止关停。
 - **执行前提醒**（默认开）：到点前 60 秒，面板上会出现「42 秒后关闭」并逐秒倒数，
@@ -566,7 +581,7 @@ Claude 主题只给它认得的原生菜单结构套样式 —— `body[data-dsh
 
 目标：把单文件 `lib/client.js`（9530 行 / 583,211 字节）按原有分区（§1–§11）拆成可读的源码分片，**不改变运行时产物字节，也不改任何行为**。
 
-- 新增 `src/client/` 下 21 个有序 JS 分片（`01-shell.js` … `21-entry-registry.js`）与 `src/client/README.md`（维护约定）。
+- 新增 `src/client/` 下 21 个有序 JS 分片（`01-shell.js` … `21-entry-registry.js`）与 `src/client/README.md`（维护约定）。2026-12-28 起又从 `16-views-behavior.js` 拆出 `16b-calendar-plans.js`（日历定时计划 UI），当前共 22 个分片。
 - 新增 `scripts/build-client.mjs`（零依赖）：按 `CLIENT_PARTS` 固定顺序把分片逐字节拼成 `lib/client.js`，并校验分片文件集合与清单完全一致（缺/多都报错）。
   - `npm run build:client`：重新拼装 `lib/client.js`；
   - `node scripts/build-client.mjs --check` / `npm run check:client`：把拼装结果与 `lib/client.js` 逐字节比对，输出 parts / bytes / sha256 摘要。

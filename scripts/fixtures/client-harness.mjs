@@ -113,7 +113,11 @@ function makeHarness(fetchHandler, options = {}) {
     document,
     MutationObserver: options.dom?.MutationObserver,
     // 2026-12-11：可选剪贴板桩（诊断摘要「已复制」路径要能测）。
-    navigator: { language: options.language ?? 'en-US', ...(typeof options.clipboard === 'function' ? { clipboard: { writeText: options.clipboard } } : {}) },
+    navigator: {
+      language: options.language ?? 'en-US',
+      ...(typeof options.platform === 'string' ? { platform: options.platform } : {}),
+      ...(typeof options.clipboard === 'function' ? { clipboard: { writeText: options.clipboard } } : {}),
+    },
     fetch,
     console,
     Symbol,
